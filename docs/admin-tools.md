@@ -83,20 +83,23 @@ than one call's budget - in a few calls (see *Call budget* below):
    cannot be refreshed, or is still refused after the refresh, fails the step at once with a re-login message instead of 15 retries;
 3. `install_blueprint` - the newest `System.Ai.Starter` of the tenant's blueprint catalogs (or `starterBlueprintId`), which brings
    `System.Ai.Builder` (the knowledge pages and, from Starter 1.1 / Builder 1.2, the builder agent) as a dependency; skipped when a starter
-   is already installed. It runs **before** any enable (AB#8452): the platform then enables Communication and AI Services for the blueprint
-   itself (AB#9578), and only in that case does the communication controller deploy the default site and Mesh Adapter
+   is already installed. It runs **before** any enable (AB#8452): the platform then enables Communication for the blueprint itself
+   (AB#9578; AI Services only on some clusters, not on test-2), and only in that case does the communication controller deploy the default site and Mesh Adapter
    (`StarterDeploymentService`);
 4. `enable_communication` - the tool reads the tenant's features until the platform enabled Communication (only Communication: the tool
    never waits for AI Services, which one of its own later steps enables, AB#10080). The wait ends after 15 reads 3 s apart, 45 s after the
    starter's install time (`InstalledAt`, so the wait is bounded across calls) or when the call budget runs low. `done` "enabled by the
    platform"; when the platform's time is over the tool enables it itself (`done`, "fallback"); when only the budget ended the wait, the
-   call returns its progress and the next call continues the wait; `skipped` when it was enabled when the call started;
+   call returns its progress and the next call continues the wait; `skipped` when it was on when the call started - before the starter
+   install, or (a resumed starter tenant) after it, by the platform or an earlier call's fallback;
 5. `deploy_defaults` (AB#8452) - makes sure the default site and adapter are deployed, also on the fallback path where the controller deploys
    nothing. Invariant: only the shape of a fresh tenant by the controller's rule (exactly one Cloud site hosting exactly one workload, an
    adapter; read from the tenant repository with the caller's rights, `StarterDefaults`), only what is `Undeployed`, never an
-   undeploy, and never a tenant whose Communication was enabled when this call started (`skipped`, its sites are left as they are). On the
-   platform path it first waits for the controller (up to 20 reads, 3 s apart, and only while 5 s of the call budget are left for the deploy
-   calls) and deploys only what is still `Undeployed` afterwards; on the fallback
+   undeploy, and never a tenant whose Communication was enabled before the starter install (`skipped`, its sites are left as they are). On
+   the platform path - also a resumed starter tenant whose Communication is on (AB#10080) - it first waits for the controller: up to 20
+   reads 3 s apart, until 45 s + 60 s after the starter's `InstalledAt` (`PlatformEnableGrace` + `ControllerDeployGrace`, bounded across
+   calls), and only while 5 s of the call budget are left. When only the budget ends the wait, the call returns its progress (it never
+   deploys beside a controller that still has time); afterwards it deploys only what is still `Undeployed`. On the fallback
    path it deploys at once (`RtDeploymentSite.Deploy`, then `RtAdapter.Deploy`). The adapter comes Online once the operator rolled it out;
 6. `enable_ai` - `done` "by the platform" when the platform enabled AI Services meanwhile, else enabled by this call at once (no wait: not
    every cluster enables AI for the starter - test-2 does not - and `enable_ai` is idempotent); `skipped` when it was enabled when the call
@@ -123,11 +126,13 @@ most `CallBudget` (35 s) on its steps and returns within about 45 s: a step star
 20 s, every other step 10 s; a started step is never cut off). When the next step cannot start, the call returns **progress, not an error**:
 `isSuccess=true`, `inProgress=true`, `nextStep` (the step the next call starts with), the finished steps as they are and the rest
 `pending`, and a message saying to call again. Call `create_tenant starter=true` again with the same `childTenantId` until `inProgress`
-is false; a fresh tenant typically needs two calls (create and provision, then the rest). A budget stop only falls where the resume guard
-lets the next call continue, and neither the budget nor a client cancel splits two units: `create_tenant` with `provision_admin` (a created
-but unprovisioned tenant would need `provision_current_user_as_admin`), and `enable_communication` with `deploy_defaults` (see the known
-limit below). Both ignore the request's cancellation and are bounded by their attempts and the budget; the wait for Communication and the
-gaps between the other steps stop on a cancel, and the step that would come next is reported as failed ("cancelled").
+is false. Where a call stops depends on the platform's timing: before `install_blueprint` when create and provision took more than 15 s,
+in the wait for Communication when the platform is slow to enable it, in the controller wait of `deploy_defaults`, or before a later step.
+A budget stop only falls where the resume guard lets the next call continue, and neither the budget nor a client cancel splits two units:
+`create_tenant` with `provision_admin` (a created but unprovisioned tenant would need `provision_current_user_as_admin`), and the fallback
+enable of `enable_communication` with `deploy_defaults`. Both ignore the request's cancellation and are bounded by their attempts and the
+budget (so does the controller wait); the wait for Communication and the gaps between the other steps stop on a cancel, and the step that
+would come next is reported as failed ("cancelled").
 
 `starterSteps` lists every step with `done`, `skipped`, `failed`, `notRun` or `pending`; on a failure `failedStep` names the step and the steps
 after it are `notRun`. Calling the tool again with the same `childTenantId` completes the remaining steps and skips the finished ones (each step detects
@@ -135,10 +140,10 @@ by the tenant's state whether it is done: the caller's access, the installed sta
 the error text says so only where the resume guard allows it: nothing after a refused `create_tenant`, "run `provision_current_user_as_admin`,
 then call again" after `provision_admin` and after a `create_tenant` that was cancelled or timed out (the tenant may exist), "call again"
 after every later step. A tenant token that runs out within the margin is first exchanged again from the home token; the home token is
-refreshed only when that does not help. Known limit: when
-`deploy_defaults` itself failed, a repeated call sees Communication as enabled before the call and leaves the site and adapter alone; its
-`verify_ready` then fails and says so. Deploy them by hand (octo-cli `DeployDeploymentSite`, then `DeployWorkload`; MCP `deploy_workload`
-for the adapter). `starterBlueprintId` must name a `System.Ai.Starter` blueprint; another id is refused before anything is created.
+refreshed only when that does not help. When `deploy_defaults` itself failed, a repeated call takes the platform path on the resumed
+starter tenant and deploys what is still `Undeployed` once the controller's time is over (AB#10080; before, it left them alone and
+`verify_ready` failed). A tenant whose Communication was on before the starter install keeps its sites as they are; if `verify_ready`
+fails there, deploy them by hand (octo-cli `DeployDeploymentSite`, then `DeployWorkload`; MCP `deploy_workload` for the adapter). `starterBlueprintId` must name a `System.Ai.Starter` blueprint; another id is refused before anything is created.
 
 The steps in the child run with the caller's token for the child (RFC 8693 exchange), and identity issues that only for a user. So `starter=true`
 is **refused before anything is created** for a client-credentials caller and together with `scratch=true`; no half-provisioned tenant is left.

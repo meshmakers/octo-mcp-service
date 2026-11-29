@@ -69,6 +69,7 @@ public class StarterTenantToolsTests : ToolTestBase
         StarterTenantSequence.InstallReserve = TimeSpan.FromSeconds(20);
         StarterTenantSequence.DeployReserve = TimeSpan.FromSeconds(5);
         StarterTenantSequence.PlatformEnableGrace = TimeSpan.FromSeconds(45);
+        StarterTenantSequence.ControllerDeployGrace = TimeSpan.FromSeconds(60);
         StarterTenantSequence.RetryDelay = TimeSpan.Zero;
         StarterTenantSequence.WaitDelay = TimeSpan.Zero;
         StarterTenantSequence.EnableWaitAttempts = 3;
@@ -501,12 +502,13 @@ public class StarterTenantToolsTests : ToolTestBase
     }
 
     /// <summary>
-    ///     Finding 3, the known limit: a resumed starter tenant whose Communication is on but whose site and adapter are
-    ///     still Undeployed (an earlier deploy_defaults failed). deploy_defaults leaves them alone, and verify_ready fails
-    ///     and says to deploy them by hand instead of claiming "app-ready".
+    ///     Finding 3 / AB#10080 (Kassandra round 1, finding 1): a resumed starter tenant whose Communication is on but
+    ///     whose site and adapter are still Undeployed (an earlier deploy_defaults failed, or the platform's enable landed
+    ///     between two calls and the controller did not deploy). Communication came after the starter, so deploy_defaults
+    ///     takes the platform path; the controller's time is over (no install time recorded), so it deploys them.
     /// </summary>
     [Fact]
-    public async Task Starter_ResumedWithUndeployedDefaults_FailsAtVerifyReady_InsteadOfClaimingReady()
+    public async Task Starter_ResumedWithUndeployedDefaults_DeploysThemOnThePlatformPath()
     {
         _children.Add(new TenantDto { TenantId = Child, Database = Database });
         _installations.Add(new BlueprintInstallationDto { BlueprintId = "System.Ai.Starter-1.2.0" });
@@ -515,13 +517,31 @@ public class StarterTenantToolsTests : ToolTestBase
 
         var result = await CreateStarter();
 
-        result.IsSuccess.Should().BeFalse();
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
         Outcomes(result).Should().Equal("create_tenant=skipped", "provision_admin=skipped", "install_blueprint=skipped",
-            "enable_communication=skipped", "deploy_defaults=skipped", "enable_ai=skipped", "default_spend_cap=skipped",
-            "verify_ready=failed");
-        result.ErrorMessage.Should().Contain("Undeployed").And.Contain("by hand").And.NotContain("app-ready");
-        DeployCalls.Should().BeEmpty();
+            "enable_communication=skipped", "deploy_defaults=done", "enable_ai=skipped", "default_spend_cap=skipped",
+            "verify_ready=done");
+        result.StarterSteps.Single(s => s.Step == "enable_communication").Detail.Should().Contain("after the starter install");
+        DeployCalls.Should().Equal("SystemCommunicationDeploymentSiteDeploy", "SystemCommunicationAdapterDeploy");
         MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    /// <summary>
+    ///     A tenant whose Communication was on before the starter install (the starter goes in now) keeps its sites as
+    ///     they are: deploy_defaults is skipped.
+    /// </summary>
+    [Fact]
+    public async Task Starter_CommunicationOnBeforeTheStarterInstall_DeployDefaultsLeavesTheSitesAlone()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _features = Status(true, false);
+
+        var result = await CreateStarter();
+
+        Outcomes(result).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped", "install_blueprint=done",
+            "enable_communication=skipped", "deploy_defaults=skipped"]);
+        result.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("before the starter install");
+        DeployCalls.Should().BeEmpty();
     }
 
     /// <summary>
@@ -585,7 +605,6 @@ public class StarterTenantToolsTests : ToolTestBase
 
     /// <summary>Round 2, finding 4: only Pending or Deployed site and adapter count as ready.</summary>
     [Theory]
-    [InlineData(0)]
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(null)]
@@ -1512,12 +1531,12 @@ public class StarterTenantToolsTests : ToolTestBase
     }
 
     /// <summary>
-    ///     AB#10080 (1, 3): the budget runs low while deploy_defaults waits for the controller. enable_communication and
-    ///     deploy_defaults are one unit, so the wait ends and the step deploys what is Undeployed instead of stopping
-    ///     between them (a repeated call would leave the site alone); the call then stops before enable_ai.
+    ///     AB#10080 (1, 4; Kassandra round 1, finding 2): the budget runs low while deploy_defaults waits for the
+    ///     controller, which still has time. The call stops with progress instead of deploying beside the controller; the
+    ///     controller deploys late, between the calls, and the next call deploys nothing.
     /// </summary>
     [Fact]
-    public async Task Starter_BudgetRunsLowInTheDeployWait_DeploysAndStopsBeforeEnableAi()
+    public async Task Starter_BudgetRunsLowInTheDeployWait_StopsWithProgress_AndTheControllerDeploysAlone()
     {
         _controllerDeploysAfterReads = null;
         StarterTenantSequence.DeployWaitAttempts = 20;
@@ -1526,16 +1545,73 @@ public class StarterTenantToolsTests : ToolTestBase
 
         var first = await CreateStarter();
 
-        AssertProgress(first, "enable_ai");
-        first.StarterSteps.Single(s => s.Step == "deploy_defaults").Outcome.Should().Be("done");
-        DeployCalls.Should().Equal("SystemCommunicationDeploymentSiteDeploy", "SystemCommunicationAdapterDeploy");
+        AssertProgress(first, "deploy_defaults");
+        first.StarterSteps.Single(s => s.Step == "enable_communication").Outcome.Should().Be("done");
+        DeployCalls.Should().BeEmpty("the controller still had time; deploying now would race it");
 
+        // The controller deploys late, between the two calls.
         _siteReadTakes = TimeSpan.Zero;
+        _controllerDeploysAfterReads = 0;
+
         var second = await CreateStarter();
 
         second.IsSuccess.Should().BeTrue(second.ErrorMessage);
-        Outcomes(second).Should().NotContain(o => o.EndsWith("=pending") || o.EndsWith("=failed"));
-        DeployCalls.Should().HaveCount(2, "nothing is deployed twice");
+        Outcomes(second).Should().ContainInConsecutiveOrder("enable_communication=skipped", "deploy_defaults=skipped");
+        second.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("already deployed");
+        DeployCalls.Should().BeEmpty("no double deploy");
+    }
+
+    /// <summary>
+    ///     AB#10080 (Kassandra round 1, finding 1): call 1 stops in the Communication wait, the platform's enable lands
+    ///     between the calls and the controller has not deployed yet. Call 2 sees Communication on, but on a starter
+    ///     tenant that is the platform path: it waits for the controller instead of skipping deploy_defaults, deploys
+    ///     nothing itself and completes.
+    /// </summary>
+    [Fact]
+    public async Task Starter_PlatformEnableLandsBetweenTheCalls_TheNextCallWaitsForTheController()
+    {
+        StarterTenantSequence.EnableWaitAttempts = 10;
+        _platformEnables = false;
+        _installTakes = TimeSpan.FromSeconds(20);
+        _featureReadTakes = TimeSpan.FromSeconds(3);
+
+        AssertProgress(await CreateStarter(), "enable_communication");
+
+        _featureReadTakes = TimeSpan.Zero;
+        PlatformEnables();
+        _controllerDeploysAfterReads = _siteReads + 2; // the guard reads once, deploy_defaults waits one read
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        Outcomes(second).Should().ContainInConsecutiveOrder("enable_communication=skipped", "deploy_defaults=skipped");
+        second.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("already deployed by the platform");
+        DeployCalls.Should().BeEmpty();
+        MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    /// <summary>
+    ///     AB#10080: on the platform path the controller wait is bounded across calls - once the controller's deadline
+    ///     since the install is over, deploy_defaults deploys what it left Undeployed.
+    /// </summary>
+    [Fact]
+    public async Task Starter_ControllerNeverDeploys_TheCallAfterItsDeadlineDeploys()
+    {
+        _controllerDeploysAfterReads = null;
+        StarterTenantSequence.DeployWaitAttempts = 20;
+        _installTakes = TimeSpan.FromSeconds(14);
+        _siteReadTakes = TimeSpan.FromSeconds(3);
+
+        AssertProgress(await CreateStarter(), "deploy_defaults");
+
+        _siteReadTakes = TimeSpan.Zero;
+        _clock.Advance(StarterTenantSequence.PlatformEnableGrace + StarterTenantSequence.ControllerDeployGrace);
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        second.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("had not deployed them");
+        DeployCalls.Should().Equal("SystemCommunicationDeploymentSiteDeploy", "SystemCommunicationAdapterDeploy");
     }
 
     /// <summary>

@@ -12,7 +12,10 @@
   `pending`; the next call continues there. The tool waits only for the platform's Communication enable - bounded by 15
   reads, 45 s after the starter's `InstalledAt` (so across calls) and the budget - and enables AI Services itself at once
   when the platform has not. `create_tenant` + `provision_admin` and `enable_communication` + `deploy_defaults` run as
-  units that a client cancel does not split. The resume guard is unchanged.
+  units that a client cancel does not split. A resumed starter tenant whose Communication is on takes the platform path
+  of `deploy_defaults` (wait for the controller up to 105 s after `InstalledAt`, a budget stop there is progress, then
+  deploy what is still Undeployed), which replaces the earlier known limit for starter tenants. The resume guard is
+  unchanged.
 
 - **`create_tenant starter=true` survives an expiring session token and resumes a tenant stopped at `provision_admin`
   (AB#10080, Feature AB#8452).** Before anything is created and again before `provision_admin` the caller's tokens must
