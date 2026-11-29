@@ -59,7 +59,8 @@ An agent can work in and clean up the scratch tenants it creates without a human
 
 ## Starter tenant: `create_tenant starter=true`
 
-`create_tenant starter=true` (`StarterTenantSequence`) leaves a new child tenant app-ready in one call:
+`create_tenant starter=true` (`StarterTenantSequence`) leaves a new child tenant app-ready, in one call or - when the steps need longer
+than one call's budget - in a few calls (see *Call budget* below):
 
 1. `create_tenant` - create the child. An existing child is resumed (`skipped`) only when an earlier starter call can have left it so:
    the caller already reaches it (the tool never provisions the caller into a tenant it did not just create), and either `System.Ai.Starter`
@@ -85,16 +86,21 @@ An agent can work in and clean up the scratch tenants it creates without a human
    is already installed. It runs **before** any enable (AB#8452): the platform then enables Communication and AI Services for the blueprint
    itself (AB#9578), and only in that case does the communication controller deploy the default site and Mesh Adapter
    (`StarterDeploymentService`);
-4. `enable_communication` - the tool reads the tenant's features until the platform enabled Communication and
-   AI Services (up to 30 reads, 3 s apart). `done` "enabled by the platform"; when the platform did not enable it in time the tool enables it
-   itself (`done`, "fallback"); `skipped` when it was enabled before the install;
+4. `enable_communication` - the tool reads the tenant's features until the platform enabled Communication (only Communication: the tool
+   never waits for AI Services, which one of its own later steps enables, AB#10080). The wait ends after 15 reads 3 s apart, 45 s after the
+   starter's install time (`InstalledAt`, so the wait is bounded across calls) or when the call budget runs low. `done` "enabled by the
+   platform"; when the platform's time is over the tool enables it itself (`done`, "fallback"); when only the budget ended the wait, the
+   call returns its progress and the next call continues the wait; `skipped` when it was enabled when the call started;
 5. `deploy_defaults` (AB#8452) - makes sure the default site and adapter are deployed, also on the fallback path where the controller deploys
    nothing. Invariant: only the shape of a fresh tenant by the controller's rule (exactly one Cloud site hosting exactly one workload, an
    adapter; read from the tenant repository with the caller's rights, `StarterDefaults`), only what is `Undeployed`, never an
-   undeploy, and never a tenant whose Communication was enabled before this call (`skipped`, its sites are left as they are). On the platform
-   path it first waits for the controller (up to 20 reads, 3 s apart) and deploys only what is still `Undeployed` afterwards; on the fallback
+   undeploy, and never a tenant whose Communication was enabled when this call started (`skipped`, its sites are left as they are). On the
+   platform path it first waits for the controller (up to 20 reads, 3 s apart, and only while 5 s of the call budget are left for the deploy
+   calls) and deploys only what is still `Undeployed` afterwards; on the fallback
    path it deploys at once (`RtDeploymentSite.Deploy`, then `RtAdapter.Deploy`). The adapter comes Online once the operator rolled it out;
-6. `enable_ai` - enabled by the platform, or by this call when the platform did not in time (fallback); `skipped` when it was enabled before;
+6. `enable_ai` - `done` "by the platform" when the platform enabled AI Services meanwhile, else enabled by this call at once (no wait: not
+   every cluster enables AI for the starter - test-2 does not - and `enable_ai` is idempotent); `skipped` when it was enabled when the call
+   started;
 7. `default_spend_cap` (AB#9572) - only when the parent is the system tenant (the platform operator's starter path): asks the AI service
    (`IAiServicesClient.ApplyStarterDefaultSpendCapAsync`, `POST system/v1/aiSpendCaps/{tenantId}/starterDefault`, caller's token for the
    system tenant, role `TenantManagement`) for the cluster's default monthly LLM cap on the central key. The request has no amount; the AI
@@ -110,11 +116,21 @@ An agent can work in and clean up the scratch tenants it creates without a human
 
 When no step failed but step 7 left the tenant without a cap, the message says the tenant is set up but **not app-ready for LLM use** (LLM
 gateway closed until an `AiBudgetAdmin` sets a cap); "app-ready" is only claimed with a central-key cap above 0: a kept entry with key source None or a cap of 0
-keeps the gateway closed and the message says so. The waits (steps 2, 4, 5) take the MCP
-request's cancellation token, so a client that gives up stops the sequence.
+keeps the gateway closed and the message says so.
 
-`starterSteps` lists every step with `done`, `skipped`, `failed` or `notRun`; on a failure `failedStep` names the step and the steps after it are
-`notRun`. Calling the tool again with the same `childTenantId` completes the remaining steps and skips the finished ones (each step detects
+**Call budget** (AB#10080). MCP clients give up on a tool call after 60 s, and the server cancels the handler with it. So one call spends at
+most `CallBudget` (35 s) on its steps and returns within about 45 s: a step starts only while its reserve is left (`install_blueprint`
+20 s, every other step 10 s; a started step is never cut off). When the next step cannot start, the call returns **progress, not an error**:
+`isSuccess=true`, `inProgress=true`, `nextStep` (the step the next call starts with), the finished steps as they are and the rest
+`pending`, and a message saying to call again. Call `create_tenant starter=true` again with the same `childTenantId` until `inProgress`
+is false; a fresh tenant typically needs two calls (create and provision, then the rest). A budget stop only falls where the resume guard
+lets the next call continue, and neither the budget nor a client cancel splits two units: `create_tenant` with `provision_admin` (a created
+but unprovisioned tenant would need `provision_current_user_as_admin`), and `enable_communication` with `deploy_defaults` (see the known
+limit below). Both ignore the request's cancellation and are bounded by their attempts and the budget; the wait for Communication and the
+gaps between the other steps stop on a cancel, and the step that would come next is reported as failed ("cancelled").
+
+`starterSteps` lists every step with `done`, `skipped`, `failed`, `notRun` or `pending`; on a failure `failedStep` names the step and the steps
+after it are `notRun`. Calling the tool again with the same `childTenantId` completes the remaining steps and skips the finished ones (each step detects
 by the tenant's state whether it is done: the caller's access, the installed starter, the enabled capabilities, the deployed site and adapter);
 the error text says so only where the resume guard allows it: nothing after a refused `create_tenant`, "run `provision_current_user_as_admin`,
 then call again" after `provision_admin` and after a `create_tenant` that was cancelled or timed out (the tenant may exist), "call again"

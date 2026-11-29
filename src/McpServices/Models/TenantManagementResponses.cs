@@ -66,6 +66,16 @@ public class CreateTenantResponse : TenantManagementResponse
 
     /// <summary>With <c>starter=true</c>: the step that failed, null when every step is done or skipped.</summary>
     public string? FailedStep { get; set; }
+
+    /// <summary>
+    ///     With <c>starter=true</c> (AB#10080): true when the call stopped before <see cref="NextStep" /> to stay within the
+    ///     MCP call budget - a success, not an error; the remaining steps are <c>pending</c>. Call the tool again with the
+    ///     same childTenantId to continue.
+    /// </summary>
+    public bool InProgress { get; set; }
+
+    /// <summary>With <see cref="InProgress" />: the step the next call starts with.</summary>
+    public string? NextStep { get; set; }
 }
 
 /// <summary>
@@ -81,8 +91,9 @@ public class StarterStepDto
     public string Step { get; set; } = string.Empty;
 
     /// <summary>
-    ///     <c>done</c> (the step ran now), <c>skipped</c> (it was already done, e.g. by an earlier call), <c>failed</c>
-    ///     or <c>notRun</c> (an earlier step failed).
+    ///     <c>done</c> (the step ran now), <c>skipped</c> (it was already done, e.g. by an earlier call), <c>failed</c>,
+    ///     <c>notRun</c> (an earlier step failed) or <c>pending</c> (the call budget was used up; the next call runs it,
+    ///     AB#10080).
     /// </summary>
     public string Outcome { get; set; } = string.Empty;
 
