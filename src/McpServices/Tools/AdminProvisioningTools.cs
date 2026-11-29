@@ -167,7 +167,8 @@ public sealed class AdminProvisioningTools
                 {
                     IsSuccess = false,
                     TenantId = ctx.TenantId,
-                    ErrorMessage = IdentityMethodCall.SafeText(outcome.Error)
+                    ErrorMessage = IdentityMethodCall.SafeText(outcome.Error),
+                    TokenExpired = outcome.IsTokenExpired
                 };
             }
 

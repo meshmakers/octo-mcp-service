@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- **`create_tenant starter=true` survives an expiring session token and resumes a tenant stopped at `provision_admin`
+  (AB#10080, Feature AB#8452).** Before anything is created and again before `provision_admin` the caller's tokens must
+  stay valid for 2 minutes: a stored session token is refreshed (`McpSessionContext.ForceRefreshSessionAsync`, also when
+  the local clock still holds it valid), a request token the server cannot renew is refused before the tenant is created.
+  A `METHOD_FORBIDDEN` `token-expired` answer of the provisioning refreshes the stored token once and retries at once;
+  without a refreshable token it fails at once with a re-login message instead of 15 retries with the same token. The
+  resume guard counts the platform's five base blueprints of every new tenant (`System.UI.TenantCockpit`,
+  `System.UI.EntityForms`, `System.TenantMode`, `System.Identity.Bootstrap`, `System.Notification.Bootstrap`) as no
+  installation, so a tenant left at `provision_admin` resumes after `provision_current_user_as_admin`; any further
+  blueprint is still refused. The error text promises a resume only where the guard allows one.
+
 - **`dry_run_pipeline` of an HTTP-triggered pipeline (AB#10015).** The tool description now says how a
   `FromHttpRequest@2` pipeline is dry-run (input = request body, the caller must be allowed to call the route) and
   `execute_pipeline` says such a pipeline runs only through its route; the run itself is fixed in the communication

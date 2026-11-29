@@ -93,6 +93,45 @@ public sealed class CkMethodFake
         return this;
     }
 
+    /// <summary>
+    ///     The first <paramref name="failures" /> method calls fail with <paramref name="code" /> and
+    ///     <paramref name="parameters" />, every later call succeeds with <paramref name="result" /> (AB#10080: a refusal for
+    ///     an expired token, then success with a fresh one).
+    /// </summary>
+    public CkMethodFake FailsFirstThenSucceeds(int failures, string code, string message,
+        IReadOnlyDictionary<string, string>? parameters = null, object? result = null)
+    {
+        var extensions = new Map { ["code"] = code };
+        if (parameters is { Count: > 0 })
+        {
+            extensions["parameters"] = parameters.ToDictionary(p => p.Key, p => (object?)p.Value);
+        }
+
+        var calls = 0;
+        _tenantClient
+            .Setup(c => c.SendMutationAsync<It.IsAnyType>(It.IsAny<GraphQLRequest>()))
+            .Returns(new InvocationFunc(invocation =>
+            {
+                Requests.Add((GraphQLRequest)invocation.Arguments[0]!);
+                if (calls++ < failures)
+                {
+                    throw new QlQueryErrorException(message, [new GraphQLError { Message = message, Extensions = extensions }]);
+                }
+
+                var responseType = invocation.Method.GetGenericArguments()[0];
+                var response = (CkMethodCallResponse)Activator.CreateInstance(responseType, nonPublic: true)!;
+                response.InvocationId = "inv-1";
+                if (result != null)
+                {
+                    responseType.GetProperty("Result")?.SetValue(response, result);
+                }
+
+                return typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(responseType)
+                    .Invoke(null, [response])!;
+            }));
+        return this;
+    }
+
     /// <summary>No live handler: the identity service is too old or the bus exposure is off.</summary>
     public CkMethodFake HandlerNotAvailable() => Fails("METHOD_HANDLER_NOT_AVAILABLE", "No live handler.");
 

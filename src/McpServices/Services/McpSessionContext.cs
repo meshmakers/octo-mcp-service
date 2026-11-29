@@ -15,6 +15,22 @@ namespace Meshmakers.Octo.Backend.McpServices.Services;
 /// <param name="Error">Actionable error message, or null.</param>
 internal readonly record struct SessionAccessToken(string? AccessToken, string? Error);
 
+/// <summary>Outcome of <see cref="McpSessionContext.ForceRefreshSessionAsync" /> (AB#10080).</summary>
+internal enum SessionRefreshOutcome
+{
+    /// <summary>The stored session token was replaced by a fresh one from the identity service.</summary>
+    Refreshed,
+
+    /// <summary>
+    ///     The server holds no refresh token for this caller: the token came with the request (<c>Authorization: Bearer</c>
+    ///     of the MCP client) or the session has no refresh token. Only the client can get a fresh one.
+    /// </summary>
+    NotRefreshable,
+
+    /// <summary>The identity service refused the refresh (refresh token revoked or expired, or unreachable).</summary>
+    Failed
+}
+
 /// <summary>
 ///     Helpers for resolving the MCP session token-store key and the access token stored for it.
 ///     Centralised so individual tool classes do not duplicate the header lookup + token-store dance.
@@ -211,7 +227,7 @@ internal static class McpSessionContext
 
             if (tokens?.RefreshToken != null)
             {
-                var refreshed = await TryRefreshAsync(server, sessionKey, tokens.RefreshToken, cancellationToken);
+                var refreshed = await TryRefreshAsync(server, sessionKey, tokens.RefreshToken, null, cancellationToken);
                 if (refreshed != null)
                 {
                     var error = VerifyBinding(caller!, refreshed);
@@ -437,10 +453,73 @@ internal static class McpSessionContext
         return exchanged?.AccessToken;
     }
 
+    /// <summary>
+    ///     AB#10080: drops the caller's cached cross-tenant token of <paramref name="tenantId" />, so the next call
+    ///     exchanges a fresh one from the home token. Nothing happens without an identifiable caller (no cache then).
+    /// </summary>
+    internal static void DropCachedTenantToken(McpServer server, string? tenantId)
+    {
+        var caller = McpCallerPrincipal.FromServer(server);
+        var sessionKey = caller is { HasAgentScope: false, StoreKeyPrefix: not null } ? TryGetSessionKey(server) : null;
+        if (sessionKey != null && !string.IsNullOrWhiteSpace(tenantId))
+        {
+            server.Services!.GetRequiredService<IMcpSessionTokenStore>().RemoveTenantTokens(sessionKey, tenantId);
+        }
+    }
+
+    /// <summary>
+    ///     AB#10080: refreshes the caller's stored session token although it is not expired by the local clock - for a
+    ///     backend that refused the token as expired (<c>METHOD_FORBIDDEN</c> reason <c>token-expired</c>, or a token
+    ///     that expires before a long sequence ends). The cached cross-tenant token of <paramref name="tenantId" />, which
+    ///     was exchanged from the old token, is dropped too, so the next call exchanges again. Never refreshes a token that
+    ///     came with the request (the MCP client's bearer): only the client can renew that one.
+    /// </summary>
+    /// <param name="server">MCP server instance — provides DI access and the request principal.</param>
+    /// <param name="tenantId">Tenant whose cached exchanged token is dropped; null or the home tenant: none.</param>
+    /// <param name="cancellationToken">Cancellation token forwarded to the refresh grant.</param>
+    internal static async Task<SessionRefreshOutcome> ForceRefreshSessionAsync(
+        McpServer server,
+        string? tenantId,
+        CancellationToken cancellationToken = default)
+    {
+        var caller = McpCallerPrincipal.FromServer(server);
+        var sessionKey = caller is { HasAgentScope: false, StoreKeyPrefix: not null } ? TryGetSessionKey(server) : null;
+        if (sessionKey == null)
+        {
+            return SessionRefreshOutcome.NotRefreshable;
+        }
+
+        var tokenStore = server.Services!.GetRequiredService<IMcpSessionTokenStore>();
+        if (!string.IsNullOrWhiteSpace(tenantId))
+        {
+            tokenStore.RemoveTenantTokens(sessionKey, tenantId);
+        }
+
+        var tokens = tokenStore.GetTokens(sessionKey);
+        if (tokens?.RefreshToken == null)
+        {
+            return SessionRefreshOutcome.NotRefreshable;
+        }
+
+        var refreshed = await TryRefreshAsync(server, sessionKey, tokens.RefreshToken, tokens.AccessToken,
+            cancellationToken);
+        return refreshed != null ? SessionRefreshOutcome.Refreshed : SessionRefreshOutcome.Failed;
+    }
+
+    /// <summary>Refreshes the stored session token under the per-session lock; null when the refresh failed.</summary>
+    /// <param name="server">MCP server instance — provides DI access.</param>
+    /// <param name="sessionKey">Caller-bound store key.</param>
+    /// <param name="refreshToken">Refresh token read before the lock (the stored one wins when it rotated).</param>
+    /// <param name="staleAccessToken">
+    ///     A token a backend refused although the local clock holds it valid (AB#10080): it is refreshed unless a
+    ///     concurrent caller already replaced it. Null: refresh only an expired token.
+    /// </param>
+    /// <param name="cancellationToken">Cancellation token forwarded to the refresh grant.</param>
     private static async Task<string?> TryRefreshAsync(
         McpServer server,
         string sessionKey,
         string refreshToken,
+        string? staleAccessToken,
         CancellationToken cancellationToken)
     {
         var semaphore = RefreshLocks.GetOrAdd(sessionKey, _ => new SemaphoreSlim(1, 1));
@@ -450,9 +529,11 @@ internal static class McpSessionContext
             var tokenStore = server.Services!.GetRequiredService<IMcpSessionTokenStore>();
 
             // Re-read after acquiring the lock — a concurrent caller may have already refreshed
-            // while we were waiting. Standard double-checked-locking pattern.
+            // while we were waiting. Standard double-checked-locking pattern. A forced refresh
+            // (staleAccessToken) is skipped only when the stored token is no longer the refused one.
             var current = tokenStore.GetTokens(sessionKey);
-            if (current != null && !current.IsExpired)
+            if (current != null && !current.IsExpired &&
+                (staleAccessToken == null || !string.Equals(current.AccessToken, staleAccessToken, StringComparison.Ordinal)))
             {
                 return current.AccessToken;
             }

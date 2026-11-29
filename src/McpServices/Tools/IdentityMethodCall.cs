@@ -12,7 +12,25 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     <see cref="IdentityMethodCall.SafeText" />.
 /// </param>
 /// <param name="ErrorCode">The code of the refusal (declared or platform error); <c>null</c> on success.</param>
-internal sealed record IdentityMethodOutcome<T>(bool IsSuccess, T? Value, string? Error, string? ErrorCode = null);
+/// <param name="ErrorParameters">
+///     The parameters of the refusal (e.g. <c>reason</c> of <c>METHOD_FORBIDDEN</c>, AB#10080); <c>null</c> on success or
+///     for a method the identity service does not offer.
+/// </param>
+internal sealed record IdentityMethodOutcome<T>(bool IsSuccess, T? Value, string? Error, string? ErrorCode = null,
+    IReadOnlyDictionary<string, string>? ErrorParameters = null)
+{
+    /// <summary>
+    ///     The <c>reason</c> value of a <c>METHOD_FORBIDDEN</c> refusal for an expired caller token (octo-common-services
+    ///     <c>CkMethodTokenReasons.TokenExpired</c>): retry with a fresh token.
+    /// </summary>
+    internal const string TokenExpiredReason = "token-expired";
+
+    /// <summary>The refusal says the caller token is expired (<c>METHOD_FORBIDDEN</c>, reason <c>token-expired</c>).</summary>
+    internal bool IsTokenExpired =>
+        !IsSuccess && string.Equals(ErrorCode, "METHOD_FORBIDDEN", StringComparison.Ordinal) &&
+        ErrorParameters != null && ErrorParameters.TryGetValue("reason", out var reason) &&
+        string.Equals(reason, TokenExpiredReason, StringComparison.Ordinal);
+}
 
 /// <summary>
 ///     Identity wave 2: runs an identity write through a generated CK method client of <c>System.Identity</c>. There is no
@@ -62,7 +80,8 @@ internal static class IdentityMethodCall
 
             return successCodes.Contains(result.Error!.Code, StringComparer.Ordinal)
                 ? new IdentityMethodOutcome<T>(true, default, null)
-                : new IdentityMethodOutcome<T>(false, default, Describe(result.Error), result.Error.Code);
+                : new IdentityMethodOutcome<T>(false, default, Describe(result.Error), result.Error.Code,
+                    result.Error.Parameters);
         }
         catch (Exception ex) when (IsMethodUnavailable(ex))
         {
@@ -71,7 +90,7 @@ internal static class IdentityMethodCall
         }
         catch (CkMethodCallException ex)
         {
-            return new IdentityMethodOutcome<T>(false, default, Describe(ex.Error), ex.Code);
+            return new IdentityMethodOutcome<T>(false, default, Describe(ex.Error), ex.Code, ex.Error.Parameters);
         }
     }
 

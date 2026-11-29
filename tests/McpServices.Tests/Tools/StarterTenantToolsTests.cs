@@ -69,8 +69,13 @@ public class StarterTenantToolsTests : ToolTestBase
         MockTenantResolution.Setup(t => t.ResolveTenantId(Child)).Returns(Child);
 
         MockAssetClient.Setup(c => c.GetTenantsAsync()).ReturnsAsync(() => _children.ToArray());
+        // AB#10080: like the platform, a new tenant carries its five base blueprints before any caller acts.
         MockAssetClient.Setup(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()))
-            .Callback((string id, string db) => _children.Add(new TenantDto { TenantId = id, Database = db }))
+            .Callback((string id, string db) =>
+            {
+                _children.Add(new TenantDto { TenantId = id, Database = db });
+                GivenBaseBlueprints();
+            })
             .Returns(Task.CompletedTask);
         MockAssetClient.Setup(c => c.GetTenantFeaturesStatusAsync()).ReturnsAsync(() =>
         {
@@ -141,6 +146,67 @@ public class StarterTenantToolsTests : ToolTestBase
     }
 
     private bool _platformEnabledCommunication;
+
+    /// <summary>The five blueprints the platform's services apply to every new child tenant (AB#10080).</summary>
+    private static readonly string[] BaseBlueprints =
+    [
+        "System.UI.TenantCockpit-1.4.0", "System.UI.EntityForms-1.1.0", "System.TenantMode-1.0.0",
+        "System.Notification.Bootstrap-1.0.0", "System.Identity.Bootstrap-1.0.0"
+    ];
+
+    private void GivenBaseBlueprints() =>
+        _installations.AddRange(BaseBlueprints.Select(id => new BlueprintInstallationDto { BlueprintId = id }));
+
+    // AB#10080: a stateful session store and the refresh grant, for the token tests.
+    private McpSessionTokens? _session;
+    private readonly Mock<ISessionTokenRefresher> _refresher = new();
+
+    private string SessionToken(DateTime expiresAtUtc) =>
+        TestJwt.CreateFull(DefaultTenantId, DefaultCallerSubjectId, null, expiresAtUtc, DefaultCallerRole);
+
+    /// <summary>The session store holds a token (with or without refresh token); a refresh grant answers a 1 h token.</summary>
+    private void GivenSession(DateTime expiresAtUtc, string? refreshToken)
+    {
+        _session = new McpSessionTokens
+        {
+            AccessToken = SessionToken(expiresAtUtc), RefreshToken = refreshToken, ExpiresAtUtc = expiresAtUtc
+        };
+        MockTokenStore.Setup(s => s.GetTokens(It.IsAny<string>())).Returns(() => _session);
+        MockTokenStore.Setup(s => s.SetTokens(It.IsAny<string>(), It.IsAny<McpSessionTokens>()))
+            .Callback((string _, McpSessionTokens t) => _session = t);
+        MockTokenStore.Setup(s => s.RemoveTokens(It.IsAny<string>())).Callback(() => _session = null);
+        _refresher.Setup(r => r.RefreshAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new McpSessionTokens
+            {
+                AccessToken = SessionToken(DateTime.UtcNow.AddHours(1)),
+                RefreshToken = "rotated",
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+            });
+        TestServiceProvider.RegisterService(_refresher.Object);
+    }
+
+    /// <summary>The caller has no token for the child until it is provisioned (the first exchanges fail).</summary>
+    private void GivenNoAccessUntilProvisioned()
+    {
+        var provisioned = false;
+        MockTokenExchanger
+            .Setup(e => e.ExchangeForTenantAsync(It.IsAny<string>(), Child, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string subjectToken, string _, CancellationToken _) =>
+            {
+                // Only a provisioning request that succeeded gives access (Kassandra round 1, finding 4).
+                provisioned |= ProvisionCalls > ProvisionFailures;
+                return provisioned
+                    ? new McpSessionTokens { AccessToken = subjectToken, ExpiresAtUtc = DateTime.UtcNow.AddHours(1) }
+                    : null;
+            });
+    }
+
+    /// <summary>How many provisioning requests are refused before one succeeds (int.MaxValue: all).</summary>
+    private int ProvisionFailures { get; set; }
+
+    private static readonly Dictionary<string, string> TokenExpiredReason = new() { ["reason"] = "token-expired" };
+
+    private int ProvisionCalls => CkMethods.OperationNames.Count(n => n != null && n.Contains("ProvisionCurrentUser"));
 
     private const string SiteId = "6a0000000000000000000001";
     private const string AdapterRtId = "6a0000000000000000000002";
@@ -329,7 +395,8 @@ public class StarterTenantToolsTests : ToolTestBase
 
         result.IsSuccess.Should().BeFalse();
         result.FailedStep.Should().Be("create_tenant");
-        result.ErrorMessage.Should().Contain("exists").And.Contain("not a starter tenant");
+        result.ErrorMessage.Should().Contain("exists").And.Contain("not a starter tenant")
+            .And.NotContain("again for the same tenant", "AB#10080: a refused tenant cannot be resumed");
         result.Database.Should().Be("other_db", "the skip path reports the existing tenant's database");
         Outcomes(result).Should().Equal("create_tenant=failed", "provision_admin=notRun", "install_blueprint=notRun",
             "enable_communication=notRun", "deploy_defaults=notRun", "enable_ai=notRun", "default_spend_cap=notRun",
@@ -518,6 +585,306 @@ public class StarterTenantToolsTests : ToolTestBase
         result.ErrorMessage.Should().Contain("timed out");
         result.CreatedTenantId.Should().Be(Child);
         Outcomes(result).Should().ContainInConsecutiveOrder("install_blueprint=failed", "enable_communication=notRun");
+    }
+
+    /// <summary>
+    ///     AB#10080 F1: identity refuses the provisioning as token-expired although the local clock holds the stored token
+    ///     valid - the sequence refreshes the session token once, retries at once and completes; no 15 retries with the
+    ///     same token.
+    /// </summary>
+    [Fact]
+    public async Task Starter_TokenExpiredAtProvisioning_RefreshesTheSessionToken_AndContinues()
+    {
+        GivenSession(DateTime.UtcNow.AddMinutes(30), "refresh-1");
+        GivenNoAccessUntilProvisioned();
+        var refused = _session!.AccessToken;
+        ProvisionFailures = 1;
+        CkMethods.FailsFirstThenSucceeds(1, "METHOD_FORBIDDEN", "Forbidden", TokenExpiredReason,
+            new RtAdminProvisioningResultRecordDto { SourceTenantId = DefaultTenantId, Outcome = "created" });
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        Outcomes(result).Should().StartWith(["create_tenant=done", "provision_admin=done", "install_blueprint=done"]);
+        _refresher.Verify(r => r.RefreshAsync("refresh-1", It.IsAny<CancellationToken>()), Times.Once);
+        ProvisionCalls.Should().Be(2, "one refused attempt, then one with the refreshed token");
+        _session!.AccessToken.Should().NotBe(refused);
+    }
+
+    /// <summary>
+    ///     AB#10080 F1: a token-expired refusal that cannot be refreshed (no refresh token: the token came with the request)
+    ///     fails provision_admin at once with a re-login message and says how to resume.
+    /// </summary>
+    [Fact]
+    public async Task Starter_TokenExpiredAtProvisioning_NotRefreshable_FailsAtOnce_WithReLogin()
+    {
+        GivenSession(DateTime.UtcNow.AddMinutes(30), refreshToken: null);
+        GivenNoAccessUntilProvisioned();
+        ProvisionFailures = int.MaxValue;
+        CkMethods.Fails("METHOD_FORBIDDEN", "Forbidden", TokenExpiredReason);
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeFalse();
+        result.FailedStep.Should().Be("provision_admin");
+        ProvisionCalls.Should().Be(1, "a retry with the same expired token cannot succeed");
+        result.ErrorMessage.Should().Contain("expired").And.Contain("cannot refresh").And.Contain("Re-authenticate")
+            .And.Contain("provision_current_user_as_admin");
+        _refresher.Verify(r => r.RefreshAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>AB#10080 F1: still refused after one refresh (clock skew) - fails at once, no refresh loop.</summary>
+    [Fact]
+    public async Task Starter_TokenStillExpiredAfterARefresh_FailsAtOnce_AfterOneRefresh()
+    {
+        GivenSession(DateTime.UtcNow.AddMinutes(30), "refresh-1");
+        GivenNoAccessUntilProvisioned();
+        ProvisionFailures = int.MaxValue;
+        CkMethods.Fails("METHOD_FORBIDDEN", "Forbidden", TokenExpiredReason);
+
+        var result = await CreateStarter();
+
+        result.FailedStep.Should().Be("provision_admin");
+        result.ErrorMessage.Should().Contain("still refused after a refresh");
+        ProvisionCalls.Should().Be(2);
+        _refresher.Verify(r => r.RefreshAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     AB#10080 F1: a stored session token that expires within the margin is refreshed before anything is created,
+    ///     so it cannot expire on the way to provision_admin.
+    /// </summary>
+    [Fact]
+    public async Task Starter_SessionTokenExpiringSoon_IsRefreshedBeforeAnythingIsCreated()
+    {
+        GivenSession(DateTime.UtcNow.AddSeconds(70), "refresh-1");
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        _refresher.Verify(r => r.RefreshAsync("refresh-1", It.IsAny<CancellationToken>()), Times.Once);
+        JwtClaimReader.TryReadExpiry(_session!.AccessToken).Should().BeAfter(DateTime.UtcNow.AddMinutes(30));
+    }
+
+    /// <summary>
+    ///     AB#10080 F1: a token the server cannot refresh that expires within the margin is refused before anything is
+    ///     created - no tenant is left behind at provision_admin.
+    /// </summary>
+    [Fact]
+    public async Task Starter_UnrefreshableTokenExpiringSoon_IsRefusedBeforeAnythingIsCreated()
+    {
+        GivenSession(DateTime.UtcNow.AddSeconds(70), refreshToken: null);
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("Nothing was created").And.Contain("Re-authenticate");
+        result.StarterSteps.Should().BeEmpty();
+        MockAssetClient.Verify(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    /// <summary>
+    ///     AB#10080 F2: a first call that stopped at provision_admin leaves a tenant with only the platform's five base
+    ///     blueprints and no site. After provision_current_user_as_admin the second call resumes: it skips create and
+    ///     provision and runs install_blueprint and every later step.
+    /// </summary>
+    [Fact]
+    public async Task Starter_ResumeAfterAStopAtProvisionAdmin_SkipsCreateAndProvision_AndCompletes()
+    {
+        GivenSession(DateTime.UtcNow.AddMinutes(30), refreshToken: null);
+        GivenNoAccessUntilProvisioned();
+        ProvisionFailures = int.MaxValue;
+        CkMethods.Fails("METHOD_FORBIDDEN", "Forbidden", TokenExpiredReason);
+
+        var first = await CreateStarter();
+        first.FailedStep.Should().Be("provision_admin");
+        _installations.Select(i => i.BlueprintId).Should().BeEquivalentTo(BaseBlueprints);
+
+        // provision_current_user_as_admin by the caller: from now on the exchange for the child works.
+        MockTokenExchanger
+            .Setup(e => e.ExchangeForTenantAsync(It.IsAny<string>(), Child, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string subjectToken, string _, CancellationToken _) =>
+                new McpSessionTokens { AccessToken = subjectToken, ExpiresAtUtc = DateTime.UtcNow.AddHours(1) });
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        Outcomes(second).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped", "install_blueprint=done"]);
+        Outcomes(second).Should().NotContain(o => o.EndsWith("=failed") || o.EndsWith("=notRun"));
+        MockAssetClient.Verify(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+        MockAssetClient.Verify(c => c.ApplyBlueprintAsync(Child, It.IsAny<string>(), It.IsAny<bool>()), Times.Once);
+    }
+
+    /// <summary>AB#10080 F2: the install failed on the first call; the second call resumes and installs once more.</summary>
+    [Fact]
+    public async Task Starter_ResumeAfterAFailedInstall_InstallsTheStarter_AndCompletes()
+    {
+        MockAssetClient.Setup(c => c.ApplyBlueprintAsync(Child, It.IsAny<string>(), false))
+            .ThrowsAsync(new InvalidOperationException("catalog unreachable"));
+
+        var first = await CreateStarter();
+        first.FailedStep.Should().Be("install_blueprint");
+        first.ErrorMessage.Should().Contain("Call create_tenant with starter=true again");
+
+        MockAssetClient.Setup(c => c.ApplyBlueprintAsync(Child, It.IsAny<string>(), false))
+            .Callback((string _, string id, bool _) =>
+            {
+                PlatformEnables();
+                _installations.Add(new BlueprintInstallationDto { BlueprintId = id });
+            })
+            .ReturnsAsync((string tenant, string id, bool _) => new BlueprintApplyResultDto
+            {
+                Success = true, TenantId = tenant, BlueprintId = id, ApplicationMode = "Install", ArchiveActivations = []
+            });
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        Outcomes(second).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped", "install_blueprint=done"]);
+        MockAssetClient.Verify(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     AB#10080 F2, no double install: the starter went in but the call stopped right after it (a timeout); the second
+    ///     call resumes, skips install_blueprint and installs nothing again.
+    /// </summary>
+    [Fact]
+    public async Task Starter_ResumeAfterAStopRightAfterTheInstall_DoesNotInstallTwice()
+    {
+        var reads = 0;
+        MockAssetClient.Setup(c => c.GetTenantFeaturesStatusAsync()).ReturnsAsync(() =>
+            ++reads == 2 ? throw new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout") : _features);
+
+        var first = await CreateStarter();
+        first.FailedStep.Should().Be("enable_communication");
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        Outcomes(second).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped", "install_blueprint=skipped"]);
+        MockAssetClient.Verify(c => c.ApplyBlueprintAsync(Child, It.IsAny<string>(), It.IsAny<bool>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     AB#10080 F2: the base blueprints alone do not make a tenant resumable - a tenant with one more blueprint is still
+    ///     refused, names it, and promises no resume.
+    /// </summary>
+    [Fact]
+    public async Task Starter_ExistingTenantWithBaseBlueprintsAndAnotherBlueprint_IsRefused()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        GivenBaseBlueprints();
+        _installations.Add(new BlueprintInstallationDto { BlueprintId = "Samples.PipelineBasics-2.0.0" });
+
+        var result = await CreateStarter();
+
+        result.FailedStep.Should().Be("create_tenant");
+        result.ErrorMessage.Should().Contain("1 blueprint installation(s) besides the platform's base blueprints")
+            .And.Contain("Samples.PipelineBasics-2.0.0")
+            .And.NotContain("again for the same tenant", "a refused tenant cannot be resumed");
+        AssertNothingChanged();
+    }
+
+    /// <summary>AB#10080 F2: a base blueprint name used as a prefix (System.UI.TenantCockpitExtra) is not a base blueprint.</summary>
+    [Fact]
+    public async Task Starter_ExistingTenantWithALookAlikeOfABaseBlueprint_IsRefused()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _installations.Add(new BlueprintInstallationDto { BlueprintId = "System.UI.TenantCockpitExtra-1.0.0" });
+
+        var result = await CreateStarter();
+
+        result.FailedStep.Should().Be("create_tenant");
+        AssertNothingChanged();
+    }
+
+    /// <summary>
+    ///     Kassandra round 1, finding 1: a create_tenant that timed out may have created the tenant, which the guard
+    ///     resumes only after provision_current_user_as_admin - the text says so instead of a plain "call again".
+    /// </summary>
+    [Fact]
+    public async Task Starter_CreateTimesOut_SaysToProvisionFirst_ThenCallAgain()
+    {
+        MockAssetClient.Setup(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ThrowsAsync(new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout"));
+
+        var result = await CreateStarter();
+
+        result.FailedStep.Should().Be("create_tenant");
+        result.ErrorMessage.Should().Contain("timed out").And.Contain("provision_current_user_as_admin")
+            .And.NotContain("again for the same tenant to complete the remaining steps");
+    }
+
+    /// <summary>
+    ///     Kassandra round 1, finding 4: the parent is not the home tenant and its cached exchanged token runs out within
+    ///     the margin - it is exchanged again; the home token is not refreshed.
+    /// </summary>
+    [Fact]
+    public async Task Starter_NonHomeParentWithAnExpiringExchangedToken_IsExchangedAgain_WithoutAHomeRefresh()
+    {
+        const string parent = "parent-x";
+        GivenSession(DateTime.UtcNow.AddHours(1), "refresh-1");
+        MockTenantResolution.Setup(t => t.ResolveTenantId(parent)).Returns(parent);
+        var cache = new Dictionary<string, McpSessionTokens>();
+        MockTokenStore.Setup(s => s.GetTenantTokens(It.IsAny<string>(), It.IsAny<string>()))
+            .Returns((string _, string tenant) => cache.GetValueOrDefault(tenant));
+        MockTokenStore.Setup(s => s.SetTenantTokens(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<McpSessionTokens>()))
+            .Callback((string _, string tenant, McpSessionTokens t) => cache[tenant] = t);
+        MockTokenStore.Setup(s => s.RemoveTenantTokens(It.IsAny<string>(), It.IsAny<string>()))
+            .Callback((string _, string tenant) => cache.Remove(tenant));
+        var parentExchanges = 0;
+        MockTokenExchanger
+            .Setup(e => e.ExchangeForTenantAsync(It.IsAny<string>(), parent, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                var expires = ++parentExchanges == 1 ? DateTime.UtcNow.AddSeconds(70) : DateTime.UtcNow.AddHours(1);
+                return new McpSessionTokens
+                {
+                    AccessToken = TestJwt.CreateFull(parent, DefaultCallerSubjectId, null, expires, DefaultCallerRole),
+                    ExpiresAtUtc = expires
+                };
+            });
+
+        var result = await TenantManagementTools.CreateTenant(MockServer.Object, Child, Database, tenantId: parent,
+            starter: true, cancellationToken: TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        parentExchanges.Should().BeGreaterThanOrEqualTo(2, "the expiring exchanged token was dropped and exchanged again");
+        MockTokenStore.Verify(s => s.RemoveTenantTokens(It.IsAny<string>(), parent), Times.AtLeastOnce);
+        _refresher.Verify(r => r.RefreshAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never,
+            "the home token is fresh");
+    }
+
+    /// <summary>
+    ///     Kassandra round 1, finding 4: no session store, only the MCP client's request bearer, and it expires within the
+    ///     margin - refused before anything is created (the server cannot renew it).
+    /// </summary>
+    [Fact]
+    public async Task Starter_RequestBearerExpiringSoon_WithoutASessionStore_IsRefusedBeforeAnythingIsCreated()
+    {
+        GivenUnauthenticated();
+        TestHttpContext.Request.Headers.Authorization =
+            "Bearer " + SessionToken(DateTime.UtcNow.AddSeconds(70));
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("Nothing was created").And.Contain("cannot refresh");
+        MockAssetClient.Verify(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    /// <summary>Kassandra round 1, finding 3: a base blueprint with a pre-release version still counts as a base blueprint.</summary>
+    [Fact]
+    public async Task Starter_ExistingTenantWithPreReleaseBaseBlueprints_IsResumed()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _installations.Add(new BlueprintInstallationDto { BlueprintId = "System.TenantMode-1.0.0-preview.3" });
+        _installations.Add(new BlueprintInstallationDto { BlueprintId = "System.Identity.Bootstrap-1.0.0-20261129" });
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        Outcomes(result).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped", "install_blueprint=done"]);
     }
 
     private void AssertNothingChanged()
