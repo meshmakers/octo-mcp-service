@@ -131,7 +131,8 @@ most `CallBudget` (35 s) on its steps and returns within about 45 s: a step star
 is false. Where a call stops depends on the platform's timing: before `install_blueprint` when create and provision took more than 15 s,
 in the wait for Communication when the platform is slow to enable it, in the controller wait of `deploy_defaults`, or before a later step.
 A budget stop only falls where the resume guard lets the next call continue, and neither the budget nor a client cancel splits two units:
-`create_tenant` with `provision_admin` (a created but unprovisioned tenant would need `provision_current_user_as_admin`), and the fallback
+`create_tenant` with `provision_admin` (a created but unprovisioned tenant would need `provision_current_user_as_admin`; its attempts may
+run past the 35 s budget up to 40 s after the call started, so the call stays within 45 s), and the fallback
 enable of `enable_communication` with `deploy_defaults`. Both ignore the request's cancellation and are bounded by their attempts and the
 budget (so does the controller wait); the wait for Communication and the gaps between the other steps stop on a cancel, and the step that
 would come next is reported as failed ("cancelled").

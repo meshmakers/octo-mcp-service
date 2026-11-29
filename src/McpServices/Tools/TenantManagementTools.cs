@@ -138,7 +138,8 @@ public sealed class TenantManagementTools
         "System.Ai.Starter first (the newest in the catalogs; it brings System.Ai.Builder, the OctoMesh knowledge pages " +
         "and the builder agent), enable_communication (the platform enables it for the blueprint; the tool enables it " +
         "itself only when the platform did not in time), deploy_defaults (the default site and Mesh Adapter of a fresh " +
-        "tenant, only what is Undeployed, never on a tenant that had Communication before), enable_ai, " +
+        "tenant, only what is Undeployed, never on a tenant whose Communication was on when this call installed the " +
+        "starter), enable_ai, " +
         "default_spend_cap (AB#9572: the cluster's default monthly LLM cap, only when the parent is the system " +
         "tenant, else skipped with the reason and the tenant stays at key source None), then verify_ready checks that the builder agent, its mandate " +
         "and the knowledge page app-index are there (AB#9573). Every call returns within about 45 s (AB#10080): when the " +

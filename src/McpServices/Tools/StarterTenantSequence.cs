@@ -27,8 +27,9 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     enabled Communication within <see cref="EnableWaitAttempts" /> reads, <see cref="WaitDelay" /> apart, or
 ///     <see cref="PlatformEnableGrace" /> after the starter install, the sequence enables it itself (fallback); the controller then sees an enabled tenant and deploys nothing, so the step
 ///     <c>deploy_defaults</c> deploys what is still Undeployed. On the platform path <c>deploy_defaults</c> first waits for
-///     the controller and deploys only what it left Undeployed. A tenant whose Communication was already enabled before
-///     the starter install is never touched by <c>deploy_defaults</c>.
+///     the controller and deploys only what it left Undeployed. A tenant whose Communication was on when this call
+///     installed the starter is never touched by <c>deploy_defaults</c>; a tenant whose starter was installed before
+///     this call counts as a resumed starter tenant (the order of the two is not visible).
 ///     </para>
 ///     <para>
 ///     Every step first checks whether it is already done and is then <c>skipped</c>, so calling the tool again for the
@@ -175,6 +176,16 @@ internal static class StarterTenantSequence
 
     /// <summary>AB#10080: the budget <c>deploy_defaults</c> keeps for its deploy calls after the wait for the controller.</summary>
     internal static TimeSpan DeployReserve { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    ///     AB#10080: the hard limit of the <c>create_tenant</c> + <c>provision_admin</c> unit, counted from the start of the
+    ///     call. The unit only runs as the first step of a call that creates the tenant (a resumed tenant is already
+    ///     reached, the guard never provisions into it), so the provisioning attempts may run a little past
+    ///     <see cref="CallBudget" /> up to here - an interrupted provisioning cannot be resumed by the next call (the
+    ///     caller would not reach the tenant) - while the call still returns within 45 s (one more attempt of about a
+    ///     second after the limit). The next step then stops the call with progress.
+    /// </summary>
+    internal static TimeSpan ProvisionHardLimit { get; set; } = TimeSpan.FromSeconds(40);
 
     /// <summary>The clock of the budget and the grace; tests replace it.</summary>
     internal static TimeProvider Clock { get; set; } = TimeProvider.System;
@@ -713,6 +724,9 @@ internal static class StarterTenantSequence
         /// <summary>What is left of <see cref="CallBudget" />.</summary>
         public TimeSpan Remaining => CallBudget - (Clock.GetUtcNow() - StartedAt);
 
+        /// <summary>The time since the call started.</summary>
+        public TimeSpan Elapsed => Clock.GetUtcNow() - StartedAt;
+
         /// <summary>Whether at least <paramref name="reserve" /> of the budget is left.</summary>
         public bool Allows(TimeSpan reserve) => Remaining >= reserve;
 
@@ -806,7 +820,8 @@ internal static class StarterTenantSequence
         {
             steps.Add(Skipped(CommunicationStep, communicationBeforeStarter
                 ? "Communication was already enabled before the starter install"
-                : "Communication was enabled after the starter install, by the platform or an earlier call"));
+                : "Communication was on and the starter was already installed when this call started (a resumed " +
+                  "starter tenant; the order of the two is not visible)"));
             return !communicationBeforeStarter;
         }
 
@@ -879,7 +894,7 @@ internal static class StarterTenantSequence
     /// <summary>
     ///     Step <c>deploy_defaults</c> (AB#8452). Invariant: it deploys only the shape of a fresh tenant, by the
     ///     controller's rule (exactly one Cloud site hosting exactly one workload, an adapter), only what is <c>Undeployed</c>, never undeploys, and never touches a
-    ///     tenant whose Communication was enabled before the starter install. On the platform path (also a resumed
+    ///     tenant whose Communication was on when this call installed the starter. On the platform path (also a resumed
     ///     starter tenant with Communication on, AB#10080) it first waits for the controller's own deploy until
     ///     <paramref name="controllerDeadline" /> and deploys only what is still Undeployed after it; when the budget ends
     ///     the wait first, the call stops with progress (never an early deploy beside the controller). On the fallback
@@ -1136,9 +1151,9 @@ internal static class StarterTenantSequence
                 lastError = provisioned.ErrorMessage;
             }
 
-            // AB#10080: the attempts end with the call budget too (the step cannot pause: the next call would find a
-            // tenant the caller does not reach).
-            if (attempt < AccessAttempts && !run.Allows(RetryDelay))
+            // AB#10080: the attempts end at the unit's hard limit, not at the call budget (the step cannot pause: the next
+            // call would find a tenant the caller does not reach).
+            if (attempt < AccessAttempts && run.Elapsed + RetryDelay >= ProvisionHardLimit)
             {
                 break;
             }

@@ -70,6 +70,7 @@ public class StarterTenantToolsTests : ToolTestBase
         StarterTenantSequence.DeployReserve = TimeSpan.FromSeconds(5);
         StarterTenantSequence.PlatformEnableGrace = TimeSpan.FromSeconds(45);
         StarterTenantSequence.ControllerDeployGrace = TimeSpan.FromSeconds(60);
+        StarterTenantSequence.ProvisionHardLimit = TimeSpan.FromSeconds(40);
         StarterTenantSequence.RetryDelay = TimeSpan.Zero;
         StarterTenantSequence.WaitDelay = TimeSpan.Zero;
         StarterTenantSequence.EnableWaitAttempts = 3;
@@ -521,7 +522,7 @@ public class StarterTenantToolsTests : ToolTestBase
         Outcomes(result).Should().Equal("create_tenant=skipped", "provision_admin=skipped", "install_blueprint=skipped",
             "enable_communication=skipped", "deploy_defaults=done", "enable_ai=skipped", "default_spend_cap=skipped",
             "verify_ready=done");
-        result.StarterSteps.Single(s => s.Step == "enable_communication").Detail.Should().Contain("after the starter install");
+        result.StarterSteps.Single(s => s.Step == "enable_communication").Detail.Should().Contain("a resumed starter tenant");
         DeployCalls.Should().Equal("SystemCommunicationDeploymentSiteDeploy", "SystemCommunicationAdapterDeploy");
         MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
     }
@@ -1631,6 +1632,54 @@ public class StarterTenantToolsTests : ToolTestBase
         Outcomes(result).Should().ContainInConsecutiveOrder("install_blueprint=done", "enable_communication=skipped",
             "deploy_defaults=skipped");
         result.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("before the starter install");
+    }
+
+    /// <summary>The caller reaches the child only from the <paramref name="firstWorkingExchange" />-th exchange on.</summary>
+    private void GivenAccessFromExchange(int firstWorkingExchange)
+    {
+        var exchanges = 0;
+        MockTokenExchanger
+            .Setup(e => e.ExchangeForTenantAsync(It.IsAny<string>(), Child, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string subjectToken, string _, CancellationToken _) =>
+                ++exchanges < firstWorkingExchange
+                    ? null
+                    : new McpSessionTokens { AccessToken = subjectToken, ExpiresAtUtc = DateTime.UtcNow.AddHours(1) });
+        CkMethods.Succeeds(new RtAdminProvisioningResultRecordDto
+        {
+            SourceTenantId = DefaultTenantId, SourceUserName = "alice", Outcome = "created"
+        });
+    }
+
+    /// <summary>
+    ///     AB#10080 (review app, minor): the create used up the call budget, but identity needs more attempts - the
+    ///     provisioning goes on past the budget (up to the unit's hard limit of 40 s), so no created but unprovisioned tenant is
+    ///     left; the call then stops with progress before the install.
+    /// </summary>
+    [Fact]
+    public async Task Starter_CreateUsesUpTheBudget_ProvisioningStillRetries_ThenProgress()
+    {
+        GivenAccessFromExchange(3);
+        _createTakes = TimeSpan.FromSeconds(36);
+
+        var result = await CreateStarter();
+
+        AssertProgress(result, "install_blueprint");
+        Outcomes(result).Should().StartWith(["create_tenant=done", "provision_admin=done"]);
+        ProvisionCalls.Should().Be(2);
+    }
+
+    /// <summary>AB#10080: the provisioning attempts end at the unit's hard limit, so the call stays within 45 s.</summary>
+    [Fact]
+    public async Task Starter_ProvisioningPastTheHardLimit_FailsAtProvisionAdmin()
+    {
+        GivenAccessFromExchange(int.MaxValue);
+        _createTakes = TimeSpan.FromSeconds(41);
+
+        var result = await CreateStarter();
+
+        result.FailedStep.Should().Be("provision_admin");
+        result.ErrorMessage.Should().Contain("1 attempts").And.Contain("provision_current_user_as_admin");
+        ProvisionCalls.Should().Be(1);
     }
 
     /// <summary>
