@@ -34,9 +34,17 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     Every step first checks whether it is already done and is then <c>skipped</c>, so calling the tool again for the
 ///     same tenant after a failure completes the remaining steps without repeating finished ones. An existing tenant is
 ///     only resumed when an earlier starter call can have left it so (the caller reaches it, and the starter is installed
-///     with no parked site, or it has no installation and no site at all); any other existing tenant fails at
-///     <c>create_tenant</c> with "exists". The first failing step stops the sequence; the steps after it are
-///     <c>notRun</c>. The waits take the request's cancellation token.
+///     with no parked site, or it has only the platform's base blueprints (<see cref="BaseBlueprintNames" />) and
+///     dependencies and no site, AB#10080); any other existing tenant fails at <c>create_tenant</c> with "exists". The
+///     first failing step stops the sequence; the steps after it are <c>notRun</c>. The waits take the request's
+///     cancellation token.
+///     </para>
+///     <para>
+///     The session token (AB#10080): before anything is created (<see cref="EnsureFreshSessionAsync" />) and again before
+///     <c>provision_admin</c> the caller's token must stay valid for <see cref="FreshTokenMargin" />; a stored session
+///     token is refreshed when it does not, a token that came with the request is refused (only the MCP client can renew
+///     it). A <c>token-expired</c> refusal of the provisioning refreshes the stored token once and retries; when it
+///     cannot be refreshed, the step fails at once instead of retrying with the same token.
 ///     </para>
 ///     <para>
 ///     The steps in the child run with the caller's token for the child (RFC 8693 exchange), which identity issues only
@@ -59,6 +67,26 @@ internal static class StarterTenantSequence
 
     private static readonly string[] Steps =
         [CreateStep, ProvisionStep, BlueprintStep, CommunicationStep, DeployStep, AiStep, SpendCapStep, ReadyStep];
+
+    /// <summary>
+    ///     AB#10080: the blueprints the platform's services apply to every new child tenant on their own (service-managed,
+    ///     by blueprint name, any version): platform services (System.UI.TenantCockpit, System.UI.EntityForms,
+    ///     System.TenantMode) and identity (System.Identity.Bootstrap, System.Notification.Bootstrap). A fresh tenant
+    ///     carries them before any caller acts, so for the resume guard they count as "no installation". Exact names, not
+    ///     prefixes: any other blueprint (also a later service-managed one) makes the tenant not resumable (fail closed).
+    /// </summary>
+    internal static readonly IReadOnlySet<string> BaseBlueprintNames = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "System.UI.TenantCockpit", "System.UI.EntityForms", "System.TenantMode", "System.Identity.Bootstrap",
+        "System.Notification.Bootstrap"
+    };
+
+    /// <summary>
+    ///     AB#10080: how long the caller's token must stay valid before the sequence creates the tenant and before it
+    ///     provisions the caller; a token that expires sooner is refreshed (stored session token) or refused (request
+    ///     token).
+    /// </summary>
+    internal static TimeSpan FreshTokenMargin { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
     ///     Reads the ready state of the child with the caller's rights: null when ready, else what is missing. Tests
@@ -182,10 +210,103 @@ internal static class StarterTenantSequence
 
         response.IsSuccess = false;
         response.FailedStep = failed.Step;
-        response.ErrorMessage = $"Step '{failed.Step}' failed for tenant '{childTenantId}': {failed.Detail} " +
-                                "Call create_tenant with starter=true again for the same tenant to complete the " +
-                                "remaining steps; finished steps are skipped.";
+        response.ErrorMessage = $"Step '{failed.Step}' failed for tenant '{childTenantId}': {failed.Detail}" +
+                                ResumeHint(failed.Step, childTenantId);
     }
+
+    /// <summary>
+    ///     AB#10080: what the caller can do after a failed step - only what the resume guard (<see cref="NotResumableAsync" />)
+    ///     allows. A failed <c>create_tenant</c> resumes nothing (its detail says why); after <c>provision_admin</c> the
+    ///     caller may not reach the tenant yet, and the guard never provisions into an existing tenant, so the caller
+    ///     provisions itself first.
+    /// </summary>
+    internal static string ResumeHint(string failedStep, string childTenantId) => failedStep switch
+    {
+        CreateStep => "",
+        ProvisionStep => $" Run provision_current_user_as_admin for '{childTenantId}' (re-authenticate first when the " +
+                         "token expired), then call create_tenant with starter=true again for the same tenant: it " +
+                         "resumes from install_blueprint and skips the finished steps.",
+        _ => " Call create_tenant with starter=true again for the same tenant to complete the remaining steps; " +
+             "finished steps are skipped."
+    };
+
+    /// <summary>
+    ///     AB#10080: makes sure the caller's tokens stay valid for <see cref="FreshTokenMargin" />: the session (home) token
+    ///     and the token for <paramref name="tenantId" /> (the parent the starter calls run in; an exchanged token when it
+    ///     is not the home tenant). When one expires sooner, a stored session token is refreshed (also one the local clock
+    ///     still holds valid) and the cached exchanged token of the tenant dropped; a token that came with the request (the
+    ///     MCP client's bearer) cannot be renewed by the server and is refused. Returns null when the tokens are fresh
+    ///     enough (or carry no readable expiry, or there is none: the caller reports "not authenticated" itself), else
+    ///     the reason.
+    /// </summary>
+    internal static async Task<string?> EnsureFreshSessionAsync(McpServer server, string? tenantId,
+        CancellationToken cancellationToken = default)
+    {
+        var tenant = ResolveTenantOrNull(server, tenantId);
+        var expiresAt = await EarliestSoonExpiryAsync(server, tenant, cancellationToken);
+        if (expiresAt == null)
+        {
+            return null;
+        }
+
+        var outcome = await McpSessionContext.ForceRefreshSessionAsync(server, tenant, cancellationToken);
+        if (outcome == SessionRefreshOutcome.Refreshed)
+        {
+            expiresAt = await EarliestSoonExpiryAsync(server, tenant, cancellationToken);
+            if (expiresAt == null)
+            {
+                return null;
+            }
+        }
+
+        var when = expiresAt.Value <= DateTime.UtcNow ? $"expired at {expiresAt.Value:u}" : $"expires at {expiresAt.Value:u}";
+        return $"the session's access token {when}, too soon for the starter steps (they need it for at least " +
+               $"{FreshTokenMargin.TotalMinutes:0} min), and {NotRefreshedText(outcome)}";
+    }
+
+    /// <summary>
+    ///     The earliest expiry within <see cref="FreshTokenMargin" /> of the home token and the token for
+    ///     <paramref name="tenant" />; null when neither expires that soon (or none can be read).
+    /// </summary>
+    private static async Task<DateTime?> EarliestSoonExpiryAsync(McpServer server, string? tenant,
+        CancellationToken cancellationToken)
+    {
+        var tokens = new List<string?> { (await McpSessionContext.ResolveAccessTokenAsync(server, cancellationToken)).AccessToken };
+        if (!string.IsNullOrWhiteSpace(tenant))
+        {
+            tokens.Add((await McpSessionContext.ResolveAccessTokenAsync(server, tenant, cancellationToken)).AccessToken);
+        }
+
+        return tokens
+            .Select(t => t == null ? null : JwtClaimReader.TryReadExpiry(t))
+            .Where(at => at != null && at.Value - DateTime.UtcNow < FreshTokenMargin)
+            .Min();
+    }
+
+    private static string? ResolveTenantOrNull(McpServer server, string? tenantId)
+    {
+        try
+        {
+            return server.Services?.GetService<ITenantResolutionService>()?.ResolveTenantId(tenantId) ?? tenantId;
+        }
+        catch (Exception)
+        {
+            // No route tenant: only the home token is checked.
+            return tenantId;
+        }
+    }
+
+    /// <summary>Why the server could not renew the token, and what the caller does.</summary>
+    private static string NotRefreshedText(SessionRefreshOutcome outcome) => outcome switch
+    {
+        SessionRefreshOutcome.NotRefreshable =>
+            "the MCP server cannot refresh it (the token came with the request, the server holds no refresh token for " +
+            "it). Re-authenticate (reconnect the MCP client so it sends a fresh token, or run authenticate) and call again",
+        SessionRefreshOutcome.Failed =>
+            "the identity service refused to refresh it (the session expired). Re-authenticate (authenticate) and call again",
+        _ => "even the refreshed token does not stay valid long enough; check the clocks of the MCP server and identity"
+    };
+
 
     /// <summary>Runs the steps until one fails; returns the installed starter blueprint id when it got that far.</summary>
     private static async Task<string?> RunStepsAsync(McpServer server, IAssetServicesClient parentAssetClient,
@@ -315,9 +436,10 @@ internal static class StarterTenantSequence
     ///     Invariant: an existing tenant is only resumed when an earlier <c>create_tenant starter=true</c> can have left it
     ///     so - the caller already reaches it (the caller is never provisioned into a tenant it did not just create), and
     ///     either the starter is installed and no site is parked (Communication on, or no site yet), or the tenant has no
-    ///     blueprint installation and no deployment site at all. A tenant parked with disable_communication (sites kept,
-    ///     Communication off) and every other existing tenant are refused. Returns null when the tenant is resumable, else
-    ///     the reason; any read error refuses (fail closed).
+    ///     blueprint installation besides the platform's base blueprints (<see cref="BaseBlueprintNames" />, AB#10080) and
+    ///     dependencies, and no deployment site at all - what create_tenant leaves. A tenant parked with
+    ///     disable_communication (sites kept, Communication off) and every other existing tenant are refused. Returns null
+    ///     when the tenant is resumable, else the reason; any read error refuses (fail closed).
     /// </summary>
     private static async Task<string?> NotResumableAsync(McpServer server, string childTenantId,
         CancellationToken cancellationToken)
@@ -348,8 +470,10 @@ internal static class StarterTenantSequence
                 return null;
             }
 
-            // Dependencies only (e.g. System.Ai.Builder recorded by a failed starter install) count as no installation.
-            if (installations.All(i => i.IsDependency) && defaults.SiteCount == 0)
+            // The platform's base blueprints of every new tenant and dependencies only (e.g. System.Ai.Builder recorded by
+            // a failed starter install) count as no installation (AB#10080).
+            var foreign = installations.Where(i => !i.IsDependency && !IsBaseBlueprint(i.BlueprintId)).ToList();
+            if (foreign.Count == 0 && defaults.SiteCount == 0)
             {
                 return null;
             }
@@ -357,7 +481,8 @@ internal static class StarterTenantSequence
             return starterInstalled
                 ? $"{StarterBlueprintName} is installed, but Communication is off while {defaults.SiteCount} " +
                   "deployment site(s) exist (parked with disable_communication)"
-                : $"it has {installations.Count(i => !i.IsDependency)} blueprint installation(s) without {StarterBlueprintName} and " +
+                : $"it has {foreign.Count} blueprint installation(s) besides the platform's base blueprints and without " +
+                  $"{StarterBlueprintName} ({string.Join(", ", foreign.Select(i => i.BlueprintId).Take(5))}) and " +
                   $"{defaults.SiteCount} deployment site(s)";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -746,10 +871,43 @@ internal static class StarterTenantSequence
             return true;
         }
 
+        // AB#10080: the provisioning runs with the caller's token for the parent; it must not expire during the attempts.
+        var stale = await EnsureFreshSessionAsync(server, parentTenantId, cancellationToken);
+        if (stale != null)
+        {
+            steps.Add(Failed(ProvisionStep, stale + "."));
+            return false;
+        }
+
         string? lastError = null;
+        var refreshed = false;
         for (var attempt = 1; attempt <= AccessAttempts; attempt++)
         {
             var provisioned = await AdminProvisioningTools.ProvisionCurrentUser(server, childTenantId, parentTenantId);
+            if (provisioned.TokenExpired)
+            {
+                // Identity refused the token as expired: a retry with the same token cannot succeed. Refresh the stored
+                // session token once and retry at once; a request token, a refused refresh or a token still expired
+                // after the refresh (clock skew) fails at once.
+                var outcome = refreshed
+                    ? SessionRefreshOutcome.Failed
+                    : await McpSessionContext.ForceRefreshSessionAsync(server, parentTenantId, cancellationToken);
+                if (outcome == SessionRefreshOutcome.Refreshed)
+                {
+                    refreshed = true;
+                    lastError = provisioned.ErrorMessage;
+                    continue;
+                }
+
+                steps.Add(Failed(ProvisionStep,
+                    $"identity refused the session's access token as expired (attempt {attempt}) and " +
+                    (refreshed
+                        ? "it was still refused after a refresh; check the clocks of the MCP server and identity, " +
+                          "re-authenticate (authenticate) and call again"
+                        : NotRefreshedText(outcome)) + "."));
+                return false;
+            }
+
             if (provisioned.IsSuccess)
             {
                 access = await McpSessionContext.ResolveAccessTokenAsync(server, childTenantId);
@@ -842,6 +1000,22 @@ internal static class StarterTenantSequence
                 return newestId;
             }
         }
+    }
+
+    /// <summary>A blueprint id (<c>Name-Version</c>) of <see cref="BaseBlueprintNames" />.</summary>
+    private static bool IsBaseBlueprint(string? blueprintId)
+    {
+        if (string.IsNullOrEmpty(blueprintId))
+        {
+            return false;
+        }
+
+        // The name ends before the version: the last '-' followed by a digit (names carry no '-').
+        var dash = blueprintId.LastIndexOf('-');
+        var name = dash > 0 && dash + 1 < blueprintId.Length && char.IsDigit(blueprintId[dash + 1])
+            ? blueprintId[..dash]
+            : blueprintId;
+        return BaseBlueprintNames.Contains(name);
     }
 
     private static bool IsStarter(string? blueprintId) =>

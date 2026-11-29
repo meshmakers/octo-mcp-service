@@ -71,6 +71,16 @@ internal static class JwtClaimReader
             .ToList();
     }
 
+    /// <summary>
+    ///     Reads the expiry (<c>exp</c>) of an access token as UTC, or null when the token is not a parseable JWT or
+    ///     carries no expiry (AB#10080: the starter flow checks the real expiry of a request bearer it cannot refresh).
+    /// </summary>
+    public static DateTime? TryReadExpiry(string accessToken)
+    {
+        var jwt = TryRead(accessToken);
+        return jwt?.Payload.Expiration is { } exp ? DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime : null;
+    }
+
     private static string? TryReadSingleClaim(string accessToken, string claimType)
     {
         var jwt = TryRead(accessToken);

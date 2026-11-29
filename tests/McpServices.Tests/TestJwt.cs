@@ -23,7 +23,12 @@ internal static class TestJwt
     ///     claims. A token WITHOUT <c>sub</c> models a client-credentials service token (AI Adapter
     ///     worker, mesh-adapter) — tenant-bound by the tenant gate since AB#9189.
     /// </summary>
-    public static string CreateFull(string? tenantId, string? subjectId, string? clientId, params string[] roles)
+    public static string CreateFull(string? tenantId, string? subjectId, string? clientId, params string[] roles) =>
+        CreateFull(tenantId, subjectId, clientId, null, roles);
+
+    /// <summary>As <see cref="CreateFull(string?, string?, string?, string[])" />, with an <c>exp</c> claim (AB#10080).</summary>
+    public static string CreateFull(string? tenantId, string? subjectId, string? clientId, DateTime? expiresAtUtc,
+        params string[] roles)
     {
         var claims = new List<Claim>();
         if (tenantId != null)
@@ -43,7 +48,7 @@ internal static class TestJwt
 
         claims.AddRange(roles.Select(r => new Claim("role", r)));
 
-        var token = new JwtSecurityToken(claims: claims);
+        var token = new JwtSecurityToken(claims: claims, expires: expiresAtUtc);
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
 }

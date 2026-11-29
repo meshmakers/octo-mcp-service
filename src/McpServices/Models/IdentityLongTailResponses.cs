@@ -189,4 +189,12 @@ public class AdminProvisioningResponse : IdentityLongTailResponse
 
     /// <summary>provision_current_user_as_admin: source user name of the mapping that was written.</summary>
     public string? SourceUserName { get; set; }
+
+    /// <summary>
+    ///     AB#10080: identity refused the caller's token as expired (<c>METHOD_FORBIDDEN</c>, reason <c>token-expired</c>).
+    ///     Internal and not serialized: <c>create_tenant starter=true</c> refreshes the session token on it instead of
+    ///     retrying with the same token.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool TokenExpired { get; set; }
 }

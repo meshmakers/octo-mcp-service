@@ -383,6 +383,69 @@ public class McpSessionContextTests
         McpSessionContext.GetCallerLabel(_mockServer.Object).Should().Be("anonymous");
     }
 
+    /// <summary>
+    ///     AB#10080: a backend refused the stored token as expired although the local clock holds it valid - the forced
+    ///     refresh replaces it, writes the new tokens back and drops the cached exchanged token of the named tenant.
+    /// </summary>
+    [Fact]
+    public async Task ForceRefreshSessionAsync_WithRefreshToken_RefreshesAFreshLookingToken_AndDropsTheTenantCache()
+    {
+        var sessionKey = TestSessionKey();
+        var stale = BoundToken();
+        _mockTokenStore.Setup(s => s.GetTokens(sessionKey)).Returns(new McpSessionTokens
+        {
+            AccessToken = stale, RefreshToken = "valid-refresh", ExpiresAtUtc = DateTime.UtcNow.AddMinutes(10)
+        });
+        var refreshed = new McpSessionTokens
+        {
+            AccessToken = TestJwt.CreateFull(HomeTenant, CallerSubject, clientId: null, "Reader", "Refreshed"),
+            RefreshToken = "rotated-refresh",
+            ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+        };
+        _mockRefresher.Setup(r => r.RefreshAsync("valid-refresh", It.IsAny<CancellationToken>())).ReturnsAsync(refreshed);
+
+        var outcome = await McpSessionContext.ForceRefreshSessionAsync(_mockServer.Object, "parent-tenant",
+            TestContext.Current.CancellationToken);
+
+        outcome.Should().Be(SessionRefreshOutcome.Refreshed);
+        _mockTokenStore.Verify(s => s.SetTokens(sessionKey, refreshed), Times.Once);
+        _mockTokenStore.Verify(s => s.RemoveTenantTokens(sessionKey, "parent-tenant"), Times.Once,
+            "the exchanged token of the tenant came from the refused token");
+    }
+
+    /// <summary>AB#10080: a token that came with the request (no stored refresh token) cannot be renewed by the server.</summary>
+    [Fact]
+    public async Task ForceRefreshSessionAsync_WithoutRefreshToken_IsNotRefreshable_AndCallsNoIdentity()
+    {
+        _mockTokenStore.Setup(s => s.GetTokens(It.IsAny<string>())).Returns((McpSessionTokens?)null);
+        _httpContext.Request.Headers.Authorization = "Bearer client-bearer";
+
+        var outcome = await McpSessionContext.ForceRefreshSessionAsync(_mockServer.Object, null,
+            TestContext.Current.CancellationToken);
+
+        outcome.Should().Be(SessionRefreshOutcome.NotRefreshable);
+        _mockRefresher.Verify(r => r.RefreshAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>AB#10080: a refused refresh is reported as failed and the stale tokens are dropped.</summary>
+    [Fact]
+    public async Task ForceRefreshSessionAsync_RefreshRefused_IsFailed_AndRemovesTheTokens()
+    {
+        var sessionKey = TestSessionKey();
+        _mockTokenStore.Setup(s => s.GetTokens(sessionKey)).Returns(new McpSessionTokens
+        {
+            AccessToken = BoundToken(), RefreshToken = "revoked", ExpiresAtUtc = DateTime.UtcNow.AddMinutes(10)
+        });
+        _mockRefresher.Setup(r => r.RefreshAsync("revoked", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((McpSessionTokens?)null);
+
+        var outcome = await McpSessionContext.ForceRefreshSessionAsync(_mockServer.Object, null,
+            TestContext.Current.CancellationToken);
+
+        outcome.Should().Be(SessionRefreshOutcome.Failed);
+        _mockTokenStore.Verify(s => s.RemoveTokens(sessionKey), Times.Once);
+    }
+
     private void GivenUserPrincipal(string tenantId, string subjectId)
     {
         _httpContext.User = new ClaimsPrincipal(new ClaimsIdentity(

@@ -145,7 +145,10 @@ public sealed class TenantManagementTools
         "failure failedStep names the step, and calling the tool again with the same childTenantId completes the " +
         "remaining steps and skips the finished ones; an existing tenant is only resumed when an earlier starter call can " +
         "have left it so (the caller reaches it, and System.Ai.Starter is installed with no parked site, or it has no " +
-        "blueprint installation and no deployment site), any other existing tenant fails with 'exists'. verify_ready " +
+        "blueprint installation besides the platform's five base blueprints and no deployment site), any other existing " +
+        "tenant fails with 'exists'; after a failure at provision_admin run provision_current_user_as_admin, then call " +
+        "again. A session token that would expire within 2 minutes is refreshed first; a request token the server " +
+        "cannot refresh is refused before anything is created (re-authenticate). verify_ready " +
         "also reports the default site and adapter state and the LLM cap; without a cap the message says the tenant is " +
         "not app-ready for LLM use. starter=true needs a user " +
         "session: a client-credentials caller, or scratch=true, is refused before anything is created. Requires access to " +
@@ -175,6 +178,18 @@ public sealed class TenantManagementTools
         if (starter && StarterTenantSequence.RefusalFor(server, scratch, starterBlueprintId) is { } starterRefusal)
         {
             return new CreateTenantResponse { IsSuccess = false, ErrorMessage = starterRefusal };
+        }
+
+        // AB#10080: the starter steps run for minutes with the caller's token; refresh it (or refuse) before anything is
+        // created, so no tenant is left behind at provision_admin by a token that expires on the way.
+        if (starter && await StarterTenantSequence.EnsureFreshSessionAsync(server, tenantId, cancellationToken) is
+                { } staleToken)
+        {
+            return new CreateTenantResponse
+            {
+                IsSuccess = false,
+                ErrorMessage = $"starter=true: {staleToken}. Nothing was created."
+            };
         }
 
         // AB#7282: the token is exchanged for the addressed (route/parent) tenant, never the home token.

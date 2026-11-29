@@ -63,13 +63,23 @@ An agent can work in and clean up the scratch tenants it creates without a human
 
 1. `create_tenant` - create the child. An existing child is resumed (`skipped`) only when an earlier starter call can have left it so:
    the caller already reaches it (the tool never provisions the caller into a tenant it did not just create), and either `System.Ai.Starter`
-   is installed and no site is parked (Communication on, or no deployment site yet), or the tenant has no blueprint installation and no
-   deployment site at all. Every other existing tenant, also one parked with `disable_communication` (sites kept, Communication off), fails
-   here with "exists" and nothing is changed. Any read error refuses too. Installations recorded only as a dependency (e.g. System.Ai.Builder
-   of a failed starter install) count as none. Exception: when a first call created the tenant but failed at `provision_admin`, the caller
-   has no access yet - run `provision_current_user_as_admin` for the tenant, then call again (the refusal says so);
+   is installed and no site is parked (Communication on, or no deployment site yet), or the tenant has no blueprint installation besides
+   the platform's base blueprints and no deployment site at all. The base blueprints are the five the platform's services apply to every
+   new child tenant on their own (AB#10080): `System.UI.TenantCockpit`, `System.UI.EntityForms`, `System.TenantMode`,
+   `System.Identity.Bootstrap`, `System.Notification.Bootstrap` (exact names, any version; `StarterTenantSequence.BaseBlueprintNames`).
+   Every other existing tenant, also one parked with `disable_communication` (sites kept, Communication off) or one with any further
+   blueprint, fails here with "exists" (naming the blueprints) and nothing is changed; this refusal promises no resume. Any read error
+   refuses too. Installations recorded only as a dependency (e.g. System.Ai.Builder of a failed starter install) count as none. When a
+   first call created the tenant but failed at `provision_admin`, the caller has no access yet - run `provision_current_user_as_admin` for
+   the tenant, then call again: the call resumes from `install_blueprint` (the error text of the failed call and the refusal say so);
 2. `provision_admin` - provision the calling user as the child's administrator, unless the session's token exchange for the child already works
-   (identity sets a new tenant up asynchronously, so the provisioning and the exchange are retried);
+   (identity sets a new tenant up asynchronously, so the provisioning and the exchange are retried). The session token (AB#10080): before
+   anything is created and again before this step, the caller's tokens (the session token and the token for the parent) must stay valid for
+   2 minutes. A stored session token (`authenticate`) that does not is refreshed with its refresh token, also when the local clock still
+   holds it valid; a token that came with the request (the MCP client's bearer) cannot be renewed by the server, so the call is refused
+   before anything is created ("Re-authenticate ... Nothing was created"). When identity refuses the provisioning as expired
+   (`METHOD_FORBIDDEN`, reason `token-expired`), the stored token is refreshed once and the provisioning retried at once; a token that
+   cannot be refreshed, or is still refused after the refresh, fails the step at once with a re-login message instead of 15 retries;
 3. `install_blueprint` - the newest `System.Ai.Starter` of the tenant's blueprint catalogs (or `starterBlueprintId`), which brings
    `System.Ai.Builder` (the knowledge pages and, from Starter 1.1 / Builder 1.2, the builder agent) as a dependency; skipped when a starter
    is already installed. It runs **before** any enable (AB#8452): the platform then enables Communication and AI Services for the blueprint
@@ -104,7 +114,10 @@ keeps the gateway closed and the message says so. The waits (steps 2, 4, 5) take
 request's cancellation token, so a client that gives up stops the sequence.
 
 `starterSteps` lists every step with `done`, `skipped`, `failed` or `notRun`; on a failure `failedStep` names the step and the steps after it are
-`notRun`. Calling the tool again with the same `childTenantId` completes the remaining steps and skips the finished ones. Known limit: when
+`notRun`. Calling the tool again with the same `childTenantId` completes the remaining steps and skips the finished ones (each step detects
+by the tenant's state whether it is done: the caller's access, the installed starter, the enabled capabilities, the deployed site and adapter);
+the error text says so only where the resume guard allows it: nothing after a failed `create_tenant`, "run `provision_current_user_as_admin`,
+then call again" after `provision_admin`, "call again" after every later step. Known limit: when
 `deploy_defaults` itself failed, a repeated call sees Communication as enabled before the call and leaves the site and adapter alone; its
 `verify_ready` then fails and says so. Deploy them by hand (octo-cli `DeployDeploymentSite`, then `DeployWorkload`; MCP `deploy_workload`
 for the adapter). `starterBlueprintId` must name a `System.Ai.Starter` blueprint; another id is refused before anything is created.

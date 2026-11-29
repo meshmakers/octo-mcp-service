@@ -93,7 +93,9 @@ rules, external tenant user mappings and admin provisioning runs a CK method; th
 are unchanged.
 
 - **Helper.** `Tools/IdentityMethodCall.RunAsync` runs the lookup(s) and the method call and returns an
-  `IdentityMethodOutcome` (success, value, error text, error code). Every `ErrorMessage` goes through
+  `IdentityMethodOutcome` (success, value, error text, error code, error parameters; `IsTokenExpired` = `METHOD_FORBIDDEN`
+  with reason `token-expired`, which `provision_current_user_as_admin` passes to `create_tenant starter=true` as the
+  internal, not serialized `AdminProvisioningResponse.TokenExpired`, AB#10080). Every `ErrorMessage` goes through
   `IdentityMethodCall.SafeText(text, secrets…)`: the secrets the tool was given are replaced by `[REDACTED]`, then
   `ErrorTextRedactor.Redact` runs.
 - **No REST fallback** (decided for every wave 2 tool, with or without a secret; identity is rolled out first). A method
