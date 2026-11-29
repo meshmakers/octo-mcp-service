@@ -17,18 +17,19 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     <c>create_tenant starter=true</c> (AB#9570, Feature AB#8452): leaves a new child tenant app-ready in one call -
 ///     create the tenant, provision the calling user as its administrator, install the starter blueprint
 ///     <c>System.Ai.Starter</c> (which brings System.Ai.Builder: the knowledge pages and the builder agent), wait until the
-///     platform enabled Communication and AI Services for it (AB#9578), make sure the default site and Mesh Adapter are
-///     deployed, apply the default LLM cap (<c>default_spend_cap</c>, AB#9572: only when the parent is the system tenant,
+///     platform enabled Communication for it (AB#9578), make sure the default site and Mesh Adapter are deployed, enable
+///     AI Services (by the platform, else by this call at once), apply the default LLM cap (<c>default_spend_cap</c>, AB#9572: only when the parent is the system tenant,
 ///     else skipped and the tenant stays at key source None) and check the ready state (<see cref="StarterReadyCheck" />,
 ///     AB#9573).
 ///     <para>
 ///     The blueprint goes in FIRST so the platform itself enables Communication for it: only then does the communication
 ///     controller deploy the default site and adapter (AB#8452, <c>StarterDeploymentService</c>). When the platform has not
-///     enabled a capability within <see cref="EnableWaitAttempts" /> reads, <see cref="WaitDelay" /> apart, the sequence
-///     enables it itself (fallback); the controller then sees an enabled tenant and deploys nothing, so the step
+///     enabled Communication within <see cref="EnableWaitAttempts" /> reads, <see cref="WaitDelay" /> apart, or
+///     <see cref="PlatformEnableGrace" /> after the starter install, the sequence enables it itself (fallback); the controller then sees an enabled tenant and deploys nothing, so the step
 ///     <c>deploy_defaults</c> deploys what is still Undeployed. On the platform path <c>deploy_defaults</c> first waits for
-///     the controller and deploys only what it left Undeployed. A tenant whose Communication was already enabled before
-///     this call is never touched by <c>deploy_defaults</c>.
+///     the controller and deploys only what it left Undeployed. A tenant whose Communication was on when this call
+///     installed the starter is never touched by <c>deploy_defaults</c>; a tenant whose starter was installed before
+///     this call counts as a resumed starter tenant (the order of the two is not visible).
 ///     </para>
 ///     <para>
 ///     Every step first checks whether it is already done and is then <c>skipped</c>, so calling the tool again for the
@@ -36,8 +37,21 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     only resumed when an earlier starter call can have left it so (the caller reaches it, and the starter is installed
 ///     with no parked site, or it has only the platform's base blueprints (<see cref="BaseBlueprintNames" />) and
 ///     dependencies and no site, AB#10080); any other existing tenant fails at <c>create_tenant</c> with "exists". The
-///     first failing step stops the sequence; the steps after it are <c>notRun</c>. The waits take the request's
-///     cancellation token.
+///     first failing step stops the sequence; the steps after it are <c>notRun</c>.
+///     </para>
+///     <para>
+///     The call budget (AB#10080): MCP clients cancel a tool call after 60 s, so one call spends at most
+///     <see cref="CallBudget" /> on its steps. A step starts only while its reserve (<see cref="StepReserve" />,
+///     <see cref="InstallReserve" />) is left; otherwise the call returns a success with <c>inProgress</c>,
+///     <c>nextStep</c> and the remaining steps <c>pending</c>, and the next call continues there. The sequence never waits
+///     for a state one of its own later steps produces: it waits only for the platform's Communication enable (bounded by
+///     attempts, the grace since the install and the budget), never for AI. A budget stop or a client cancel never falls
+///     where the next call could not continue: <c>create_tenant</c> with <c>provision_admin</c>, and
+///     the fallback enable of <c>enable_communication</c> with <c>deploy_defaults</c>, run as units that ignore the
+///     request's cancellation (bounded by their attempts and the budget); the wait for Communication and the gaps between
+///     the other steps take it. A resumed starter tenant whose Communication is on takes the platform path: deploy_defaults
+///     waits for the controller until <see cref="PlatformEnableGrace" /> plus <see cref="ControllerDeployGrace" /> after the
+///     install (a budget stop in that wait is progress, never an early deploy) and then deploys what is still Undeployed.
 ///     </para>
 ///     <para>
 ///     The session token (AB#10080): before anything is created (<see cref="EnsureFreshSessionAsync" />) and again before
@@ -111,19 +125,70 @@ internal static class StarterTenantSequence
     internal static TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    ///     How often the sequence reads the tenant's features after the blueprint install before it enables a capability
-    ///     the platform has not enabled yet (the controller's capability lookup alone may take up to 60 s).
+    ///     How often one call reads the tenant's features after the blueprint install before it enables Communication
+    ///     itself (fallback); the wait also ends <see cref="PlatformEnableGrace" /> after the starter install and when the
+    ///     call budget runs low.
     /// </summary>
-    internal static int EnableWaitAttempts { get; set; } = 30;
+    internal static int EnableWaitAttempts { get; set; } = 15;
 
     /// <summary>
-    ///     How often <c>deploy_defaults</c> reads the site and adapter on the platform path before it deploys what the
-    ///     controller left Undeployed.
+    ///     AB#10080: how long after the starter install the platform gets to enable Communication before the sequence
+    ///     enables it itself. Measured from the installation's <c>InstalledAt</c>, so the wait is bounded across calls: a
+    ///     call that stops in the wait (budget) continues it, and the fallback runs at the latest on the call after the
+    ///     grace is over.
+    /// </summary>
+    internal static TimeSpan PlatformEnableGrace { get; set; } = TimeSpan.FromSeconds(45);
+
+    /// <summary>
+    ///     How often one call of <c>deploy_defaults</c> reads the site and adapter on the platform path before it deploys
+    ///     what the controller left Undeployed. The wait also ends <see cref="PlatformEnableGrace" /> plus
+    ///     <see cref="ControllerDeployGrace" /> after the starter install; when only the budget ends it (less than
+    ///     <see cref="DeployReserve" /> left), the call stops with progress and the next call waits on (AB#10080).
     /// </summary>
     internal static int DeployWaitAttempts { get; set; } = 20;
 
+    /// <summary>
+    ///     AB#10080: how long after the latest platform enable (the starter install plus <see cref="PlatformEnableGrace" />)
+    ///     the controller gets to deploy the default site and adapter before <c>deploy_defaults</c> deploys what is still
+    ///     Undeployed. Measured from <c>InstalledAt</c>, so the wait is bounded across calls.
+    /// </summary>
+    internal static TimeSpan ControllerDeployGrace { get; set; } = TimeSpan.FromSeconds(60);
+
     /// <summary>Delay between two reads of a wait; tests set it to zero.</summary>
     internal static TimeSpan WaitDelay { get; set; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    ///     AB#10080: the time one <c>create_tenant starter=true</c> call may spend on its steps. MCP clients give up on a
+    ///     tool call after 60 s (and the server cancels the handler with it), so the call returns its progress well
+    ///     before: a step starts only while its reserve is left, and a call that cannot start the next step returns
+    ///     <c>inProgress</c> with <c>nextStep</c>; the next call continues there.
+    /// </summary>
+    internal static TimeSpan CallBudget { get; set; } = TimeSpan.FromSeconds(35);
+
+    /// <summary>
+    ///     AB#10080: the budget a step needs left to start (one or a few platform calls). A step that started is never
+    ///     cut off by the budget, so a call ends at most this long after <see cref="CallBudget" /> plus the slowest call.
+    /// </summary>
+    internal static TimeSpan StepReserve { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>AB#10080: the budget <c>install_blueprint</c> needs left to start (the install runs the longest).</summary>
+    internal static TimeSpan InstallReserve { get; set; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>AB#10080: the budget <c>deploy_defaults</c> keeps for its deploy calls after the wait for the controller.</summary>
+    internal static TimeSpan DeployReserve { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    ///     AB#10080: the hard limit of the <c>create_tenant</c> + <c>provision_admin</c> unit, counted from the start of the
+    ///     call. The unit only runs as the first step of a call that creates the tenant (a resumed tenant is already
+    ///     reached, the guard never provisions into it), so the provisioning attempts may run a little past
+    ///     <see cref="CallBudget" /> up to here - an interrupted provisioning cannot be resumed by the next call (the
+    ///     caller would not reach the tenant) - while the call still returns within 45 s (one more attempt of about a
+    ///     second after the limit). The next step then stops the call with progress.
+    /// </summary>
+    internal static TimeSpan ProvisionHardLimit { get; set; } = TimeSpan.FromSeconds(40);
+
+    /// <summary>The clock of the budget and the grace; tests replace it.</summary>
+    internal static TimeProvider Clock { get; set; } = TimeProvider.System;
 
     /// <summary>
     ///     The reason the starter cannot run for this caller, checked before anything is created; null when it can.
@@ -158,16 +223,22 @@ internal static class StarterTenantSequence
     /// <summary>Runs the sequence and fills <paramref name="response" />.</summary>
     internal static async Task RunAsync(McpServer server, IAssetServicesClient parentAssetClient, string parentTenantId,
         string childTenantId, string database, string? starterBlueprintId, CreateTenantResponse response,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, DateTimeOffset? callStartedAt = null)
     {
         var steps = new List<StarterStepDto>();
-        var run = new RunState();
+        var run = new RunState { StartedAt = callStartedAt ?? Clock.GetUtcNow() };
 
         string? outcome = null;
         try
         {
             outcome = await RunStepsAsync(server, parentAssetClient, parentTenantId, childTenantId, database,
                 starterBlueprintId, steps, run, cancellationToken);
+        }
+        catch (BudgetUsedUpException budget)
+        {
+            // AB#10080: the call budget is used up before the next step; that is progress, not an error.
+            FillProgress(response, steps, budget.NextStep, parentTenantId, childTenantId, run.Database ?? database);
+            return;
         }
         catch (OperationCanceledException)
         {
@@ -234,6 +305,38 @@ internal static class StarterTenantSequence
         _ => " Call create_tenant with starter=true again for the same tenant to complete the remaining steps; " +
              "finished steps are skipped."
     };
+
+    /// <summary>
+    ///     AB#10080: the progress result of a call whose budget ran out before <paramref name="nextStep" />: a success with
+    ///     <c>inProgress</c> and <c>nextStep</c>, the finished steps as they are and the remaining ones <c>pending</c>.
+    ///     A budget stop only happens before a step the resume guard lets the next call run (never between
+    ///     <c>create_tenant</c> and <c>provision_admin</c>).
+    /// </summary>
+    private static void FillProgress(CreateTenantResponse response, List<StarterStepDto> steps, string nextStep,
+        string parentTenantId, string childTenantId, string database)
+    {
+        foreach (var step in Steps.Where(s => steps.All(d => d.Step != s)))
+        {
+            steps.Add(new StarterStepDto
+            {
+                Step = step, Outcome = "pending", Detail = "runs on the next call (the call budget is used up)"
+            });
+        }
+
+        response.StarterSteps = steps;
+        response.ParentTenantId = parentTenantId;
+        response.CreatedTenantId = childTenantId;
+        response.Database = database;
+        response.IsSuccess = true;
+        response.InProgress = true;
+        response.NextStep = nextStep;
+        var finished = steps.Where(s => s.Outcome is "done" or "skipped").Select(s => s.Step).ToList();
+        response.Message =
+            $"Tenant '{childTenantId}' is being set up: {finished.Count} of {Steps.Length} steps finished " +
+            $"({string.Join(", ", finished)}); this call stopped before '{nextStep}' to stay within the MCP call " +
+            $"budget of {CallBudget.TotalSeconds:0} s. Call create_tenant with starter=true again for the same tenant " +
+            $"to continue from '{nextStep}'; finished steps are skipped.";
+    }
 
     /// <summary>
     ///     AB#10080: makes sure the caller's tokens stay valid for <see cref="FreshTokenMargin" />: the session (home) token
@@ -325,6 +428,7 @@ internal static class StarterTenantSequence
         List<StarterStepDto> steps, RunState run, CancellationToken cancellationToken)
     {
         // 1. Create the tenant, unless an earlier starter call did (then only a resumable tenant goes on).
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var children = await parentAssetClient.GetTenantsAsync();
@@ -360,15 +464,16 @@ internal static class StarterTenantSequence
             return null;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-
         // 2. The caller must reach the child: provision it as administrator unless its token exchange already works.
-        if (!await EnsureChildAccessAsync(server, parentTenantId, childTenantId, steps, cancellationToken))
+        //    AB#10080: create and provision are one unit - a tenant created but not provisioned is resumable only after
+        //    a manual provision_current_user_as_admin - so a client cancel does not stop it (its attempts are bounded).
+        if (!await EnsureChildAccessAsync(server, parentTenantId, childTenantId, steps, run))
         {
             return null;
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        run.EnsureCanStart(BlueprintStep, InstallReserve);
         var features = await Services.AssetClientContext.TryBuildAsync(server, childTenantId);
         if (features.Error != null)
         {
@@ -388,42 +493,73 @@ internal static class StarterTenantSequence
             return null;
         }
 
-        var communicationWasOn = before.Communication?.TenantEnabled == true;
+        var communicationOnAtStart = before.Communication?.TenantEnabled == true;
 
-        // 3. The starter blueprint first, so the platform enables Communication and AI for it (AB#9578) and the
-        //    controller deploys the default site and adapter (AB#8452).
+        // 3. The starter blueprint first, so the platform enables Communication for it (AB#9578) and the controller
+        //    deploys the default site and adapter (AB#8452).
         var installed = await InstallStarterAsync(server, features.Client!, childTenantId, starterBlueprintId, steps);
         if (installed == null)
         {
             return null;
         }
 
-        // 4. Wait for the platform to enable Communication and AI Services; enable Communication itself when the platform
-        //    did not in time (fallback). Also on a resumed call: the platform's enable of an earlier call's install may
-        //    still be in flight (e.g. after a cancelled call), and a fallback enable then would race it. The wait ends at
-        //    once when both are on.
-        var status = await WaitForPlatformEnableAsync(features.Client!, childTenantId, before, steps,
-            cancellationToken);
+        // 4. Wait for the platform to enable Communication - only Communication: the sequence never waits for a state one
+        //    of its own later steps produces (AI Services, AB#10080). Also on a resumed call: the platform's enable of an
+        //    earlier call's install may still be in flight, and a fallback enable then would race it. The wait is bounded
+        //    by the grace since the install (across calls) and by the call budget; it ends at once when Communication is on.
+        // AB#10080: Communication on when this call started counts as "before the starter" only when the starter goes in
+        // during this call. The tool cannot see the order otherwise (the features carry no enable time): a tenant whose
+        // starter was installed before this call - by an earlier starter call, or by hand on a tenant the resume guard
+        // admits - is treated as a resumed starter tenant, so deploy_defaults takes the platform path there.
+        var communicationBeforeStarter = communicationOnAtStart && !installed.BeforeThisCall;
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!communicationBeforeStarter)
+        {
+            // No budget stop between the install and the two skips below for a tenant whose Communication was on before
+            // the starter: the next call would see the starter as installed before it and take the platform path.
+            run.EnsureCanStart(CommunicationStep, StepReserve);
+        }
+
+        var graceEnd = GraceEnd(installed);
+        var (status, waitOver) = await WaitForCommunicationAsync(features.Client!, childTenantId, before, graceEnd, run,
+            steps, cancellationToken);
         if (status == null)
         {
             return null;
         }
 
-        var communicationByPlatform = await EnsureCommunicationAsync(server, childTenantId, before, status, steps);
+        if (status.Communication?.TenantEnabled != true && !communicationOnAtStart)
+        {
+            // Not enabled yet and the platform still has time: continue the wait on the next call. Otherwise the fallback
+            // enable and deploy_defaults run as one unit below, so it must fit into this call.
+            if (!waitOver)
+            {
+                throw new BudgetUsedUpException(CommunicationStep);
+            }
+
+            run.EnsureCanStart(CommunicationStep, StepReserve);
+        }
+
+        // 4+5. No client cancel and no budget stop falls between the fallback enable and deploy_defaults (AB#10080). A
+        //    resumed starter tenant with Communication on takes the platform path, so a stop in the Communication wait
+        //    or in the controller wait is continued by the next call.
+        var communicationByPlatform =
+            await EnsureCommunicationAsync(server, childTenantId, before, status, communicationBeforeStarter, steps);
         if (communicationByPlatform == null)
         {
             return null;
         }
 
-        // 5. Default site and adapter, right after Communication (also on the fallback path, before anything else can
-        //    fail): idempotent, never on a tenant that had Communication before this call.
-        if (!await EnsureDefaultsDeployedAsync(server, childTenantId, communicationWasOn, communicationByPlatform.Value,
-                steps, cancellationToken))
+        if (!await EnsureDefaultsDeployedAsync(server, childTenantId, communicationBeforeStarter,
+                communicationByPlatform.Value, GraceEnd(installed, PlatformEnableGrace + ControllerDeployGrace), steps,
+                run))
         {
             return null;
         }
 
-        // 6. AI Services: enabled by the platform, or by this call when the platform did not in time (fallback).
+        // 6. AI Services: enabled by the platform, else by this call at once (no wait, AB#10080).
+        cancellationToken.ThrowIfCancellationRequested();
+        run.EnsureCanStart(AiStep, StepReserve);
         if (!await EnsureAiAsync(server, features.Client!, childTenantId, before, status, steps))
         {
             return null;
@@ -431,6 +567,7 @@ internal static class StarterTenantSequence
 
         // 7. The cluster's default LLM cap (AB#9572): only on the platform operator's path (parent = system tenant).
         cancellationToken.ThrowIfCancellationRequested();
+        run.EnsureCanStart(SpendCapStep, StepReserve);
         if (!await ApplyDefaultSpendCapAsync(server, parentTenantId, childTenantId, steps, run))
         {
             return null;
@@ -439,8 +576,9 @@ internal static class StarterTenantSequence
         // 8. Ready state, read with the caller's rights and never skipped (it changes nothing): builder agent, mandate,
         //    client and the app-index page, the default site and adapter, and the LLM cap of step 7.
         cancellationToken.ThrowIfCancellationRequested();
-        await VerifyReadyAsync(server, childTenantId, installed, steps, run, cancellationToken);
-        return installed;
+        run.EnsureCanStart(ReadyStep, StepReserve);
+        await VerifyReadyAsync(server, childTenantId, installed.BlueprintId, steps, run, cancellationToken);
+        return installed.BlueprintId;
     }
 
     /// <summary>
@@ -579,24 +717,75 @@ internal static class StarterTenantSequence
 
         /// <summary>The run stopped on a cancel or timeout (the failed step may have taken effect).</summary>
         public bool Interrupted { get; set; }
+
+        /// <summary>AB#10080: when the call started; the budget counts from here.</summary>
+        public DateTimeOffset StartedAt { get; init; }
+
+        /// <summary>What is left of <see cref="CallBudget" />.</summary>
+        public TimeSpan Remaining => CallBudget - (Clock.GetUtcNow() - StartedAt);
+
+        /// <summary>The time since the call started.</summary>
+        public TimeSpan Elapsed => Clock.GetUtcNow() - StartedAt;
+
+        /// <summary>Whether at least <paramref name="reserve" /> of the budget is left.</summary>
+        public bool Allows(TimeSpan reserve) => Remaining >= reserve;
+
+        /// <summary>Stops the call with its progress when less than <paramref name="reserve" /> is left for <paramref name="step" />.</summary>
+        public void EnsureCanStart(string step, TimeSpan reserve)
+        {
+            if (!Allows(reserve))
+            {
+                throw new BudgetUsedUpException(step);
+            }
+        }
     }
 
-    private static string WaitedText => $"{EnableWaitAttempts * WaitDelay.TotalSeconds:0} s";
+    /// <summary>AB#10080: the call budget is used up before <see cref="NextStep" />; caught by <see cref="RunAsync" />.</summary>
+    private sealed class BudgetUsedUpException(string nextStep)
+        : Exception($"the call budget is used up before '{nextStep}'")
+    {
+        public string NextStep { get; } = nextStep;
+    }
+
+    /// <summary>The starter installation the run works with.</summary>
+    /// <param name="BlueprintId">Its id, <c>System.Ai.Starter-&lt;version&gt;</c>.</param>
+    /// <param name="InstalledAt">When it was installed (UTC); null when an earlier install recorded no usable time.</param>
+    /// <param name="BeforeThisCall">The starter was installed when this call started (a resumed starter tenant).</param>
+    private sealed record StarterInstall(string BlueprintId, DateTimeOffset? InstalledAt, bool BeforeThisCall);
 
     /// <summary>
-    ///     After the install: reads the features until the platform enabled Communication and AI Services (AB#9578) or
-    ///     <see cref="EnableWaitAttempts" /> reads are used up; returns the last read, null when a read failed.
+    ///     AB#10080: until when the platform may still enable Communication for <paramref name="install" />: its install
+    ///     time plus <see cref="PlatformEnableGrace" />. An install without a usable time (none recorded, or later than the
+    ///     grace from now, a skewed clock) has no grace left, so the wait cannot repeat on every call.
     /// </summary>
-    private static async Task<TenantFeaturesStatusDto?> WaitForPlatformEnableAsync(
+    private static DateTimeOffset GraceEnd(StarterInstall install) => GraceEnd(install, PlatformEnableGrace);
+
+    /// <summary>The install time plus <paramref name="grace" />, by the rule of <see cref="GraceEnd(StarterInstall)" />.</summary>
+    private static DateTimeOffset GraceEnd(StarterInstall install, TimeSpan grace)
+    {
+        var now = Clock.GetUtcNow();
+        return install.InstalledAt is { } at && at <= now + grace ? at + grace : now;
+    }
+
+    private static string GraceText => $"{PlatformEnableGrace.TotalSeconds:0} s";
+
+    /// <summary>
+    ///     After the install: reads the features until the platform enabled Communication (AB#9578), or
+    ///     <see cref="EnableWaitAttempts" /> reads are used up, or <paramref name="graceEnd" /> passed, or the budget leaves
+    ///     no room for one more read and the step after it. Returns the last read (null when a read failed) and whether the
+    ///     platform's time is over (attempts or grace; false when only the budget ended the wait).
+    /// </summary>
+    private static async Task<(TenantFeaturesStatusDto? Status, bool WaitOver)> WaitForCommunicationAsync(
         IAssetServicesClient childAssetClient, string childTenantId, TenantFeaturesStatusDto before,
-        List<StarterStepDto> steps, CancellationToken cancellationToken)
+        DateTimeOffset graceEnd, RunState run, List<StarterStepDto> steps, CancellationToken cancellationToken)
     {
         var status = before;
+        var attempt = 1;
         try
         {
-            for (var attempt = 1;
-                 attempt <= EnableWaitAttempts &&
-                 (status.Communication?.TenantEnabled != true || status.AiServices?.TenantEnabled != true);
+            for (;
+                 status.Communication?.TenantEnabled != true && attempt <= EnableWaitAttempts &&
+                 Clock.GetUtcNow() < graceEnd && run.Allows(WaitDelay + StepReserve);
                  attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -611,24 +800,29 @@ internal static class StarterTenantSequence
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             steps.Add(Failed(CommunicationStep, $"the features of '{childTenantId}' could not be read: {ex.Message}"));
-            return null;
+            return (null, false);
         }
 
-        return status;
+        return (status, attempt > EnableWaitAttempts || Clock.GetUtcNow() >= graceEnd);
     }
 
     /// <summary>
-    ///     Step <c>enable_communication</c>: <c>skipped</c> when it was enabled before the install, <c>done</c> "by the
-    ///     platform" when the platform enabled it during the wait, else enabled by this call (fallback). Returns null when
-    ///     the step failed, else whether the platform enabled it (only then does the controller deploy the defaults).
+    ///     Step <c>enable_communication</c>: <c>skipped</c> when it was on when this call started (before the starter
+    ///     install, or - on a resumed starter tenant - after it), <c>done</c> "by the platform" when the platform enabled
+    ///     it during the wait, else enabled by this call (fallback). Returns null when the step failed, else whether
+    ///     deploy_defaults takes the platform path (the controller may deploy the defaults itself).
     /// </summary>
     private static async Task<bool?> EnsureCommunicationAsync(McpServer server, string childTenantId,
-        TenantFeaturesStatusDto before, TenantFeaturesStatusDto status, List<StarterStepDto> steps)
+        TenantFeaturesStatusDto before, TenantFeaturesStatusDto status, bool communicationBeforeStarter,
+        List<StarterStepDto> steps)
     {
         if (before.Communication?.TenantEnabled == true)
         {
-            steps.Add(Skipped(CommunicationStep, "Communication was already enabled before the blueprint install"));
-            return false;
+            steps.Add(Skipped(CommunicationStep, communicationBeforeStarter
+                ? "Communication was already enabled before the starter install"
+                : "Communication was on and the starter was already installed when this call started (a resumed " +
+                  "starter tenant; the order of the two is not visible)"));
+            return !communicationBeforeStarter;
         }
 
         if (status.Communication?.TenantEnabled == true)
@@ -647,14 +841,17 @@ internal static class StarterTenantSequence
         }
 
         steps.Add(Done(CommunicationStep,
-            $"the platform had not enabled Communication within {WaitedText}; enabled by this call (fallback). " +
+            $"the platform had not enabled Communication within the wait (up to {GraceText} after the starter " +
+            "install); enabled by this call (fallback). " +
             communication.Message));
         return false;
     }
 
     /// <summary>
-    ///     Step <c>enable_ai</c>: <c>skipped</c> when it was enabled before the install, <c>done</c> "by the platform"
-    ///     when the platform enabled it (during the wait or since), else enabled by this call (fallback).
+    ///     Step <c>enable_ai</c>: <c>skipped</c> when AI Services were on when this call started, <c>done</c> "by the
+    ///     platform" when the platform enabled them since (AB#9578), else enabled by this call at once. AB#10080: the
+    ///     sequence never waits for the platform to enable AI - not every cluster does (test-2 does not), and enable_ai is
+    ///     idempotent, so a platform enable landing at the same time does no harm.
     /// </summary>
     private static async Task<bool> EnsureAiAsync(McpServer server, IAssetServicesClient childAssetClient,
         string childTenantId, TenantFeaturesStatusDto before, TenantFeaturesStatusDto status,
@@ -662,13 +859,12 @@ internal static class StarterTenantSequence
     {
         if (before.AiServices?.TenantEnabled == true)
         {
-            steps.Add(Skipped(AiStep, "AI Services were already enabled before the blueprint install"));
+            steps.Add(Skipped(AiStep, "AI Services were already enabled when this call started"));
             return true;
         }
 
         try
         {
-            // The platform may enable AI late (it needs Communication first): enable only what is still off.
             if (status.AiServices?.TenantEnabled == true ||
                 (await childAssetClient.GetTenantFeaturesStatusAsync()).AiServices?.TenantEnabled == true)
             {
@@ -690,27 +886,33 @@ internal static class StarterTenantSequence
         }
 
         steps.Add(Done(AiStep,
-            $"the platform had not enabled AI Services within {WaitedText}; enabled by this call (fallback). " +
-            ai.Message));
+            "AI Services were not enabled yet; enabled by this call (the sequence does not wait for the platform to " +
+            "enable AI). " + ai.Message));
         return true;
     }
 
     /// <summary>
     ///     Step <c>deploy_defaults</c> (AB#8452). Invariant: it deploys only the shape of a fresh tenant, by the
     ///     controller's rule (exactly one Cloud site hosting exactly one workload, an adapter), only what is <c>Undeployed</c>, never undeploys, and never touches a
-    ///     tenant whose Communication was enabled before this call. On the platform path it first waits for the
-    ///     controller's own deploy and deploys only what is still Undeployed after the wait; on the fallback path the
-    ///     controller deploys nothing, so it deploys at once. A repeated call finds both deployed and is <c>skipped</c>.
+    ///     tenant whose Communication was on when this call installed the starter. On the platform path (also a resumed
+    ///     starter tenant with Communication on, AB#10080) it first waits for the controller's own deploy until
+    ///     <paramref name="controllerDeadline" /> and deploys only what is still Undeployed after it; when the budget ends
+    ///     the wait first, the call stops with progress (never an early deploy beside the controller). On the fallback
+    ///     path the controller deploys nothing, so it deploys at once. A repeated call finds both deployed and is
+    ///     <c>skipped</c>.
     /// </summary>
     private static async Task<bool> EnsureDefaultsDeployedAsync(McpServer server, string childTenantId,
-        bool communicationWasOn, bool communicationByPlatform, List<StarterStepDto> steps,
-        CancellationToken cancellationToken)
+        bool communicationBeforeStarter, bool communicationByPlatform, DateTimeOffset controllerDeadline,
+        List<StarterStepDto> steps, RunState run)
     {
-        if (communicationWasOn)
+        // AB#10080: no client cancel stops the step (enable_communication's fallback and the deploy belong together); the
+        // wait is bounded by its attempts, the controller's deadline and the call budget.
+        var noCancel = CancellationToken.None;
+        if (communicationBeforeStarter)
         {
             steps.Add(Skipped(DeployStep,
-                "Communication was already enabled before this call; its deployment sites and adapters are left as " +
-                "they are"));
+                "Communication was already enabled before the starter install; its deployment sites and adapters are " +
+                "left as they are"));
             return true;
         }
 
@@ -723,19 +925,26 @@ internal static class StarterTenantSequence
 
         try
         {
-            var defaults = await DefaultsProbe(server, childTenantId, cancellationToken);
-            for (var attempt = 1;
-                 communicationByPlatform && attempt <= DeployWaitAttempts && defaults.IsFreshShape &&
-                 (defaults.Site!.IsUndeployed || defaults.Adapter!.IsUndeployed);
+            var defaults = await DefaultsProbe(server, childTenantId, noCancel);
+            var attempt = 1;
+            for (;
+                 communicationByPlatform && attempt <= DeployWaitAttempts && Clock.GetUtcNow() < controllerDeadline &&
+                 run.Allows(WaitDelay + DeployReserve) && IsUndeployedFreshShape(defaults);
                  attempt++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
                 if (WaitDelay > TimeSpan.Zero)
                 {
-                    await Task.Delay(WaitDelay, cancellationToken);
+                    await Task.Delay(WaitDelay, noCancel);
                 }
 
-                defaults = await DefaultsProbe(server, childTenantId, cancellationToken);
+                defaults = await DefaultsProbe(server, childTenantId, noCancel);
+            }
+
+            // Only the budget ended the wait while the controller still has time: deploying now would race it.
+            if (communicationByPlatform && IsUndeployedFreshShape(defaults) && attempt <= DeployWaitAttempts &&
+                Clock.GetUtcNow() < controllerDeadline)
+            {
+                throw new BudgetUsedUpException(DeployStep);
             }
 
             // The controller's rule (StarterDeploymentService): one Cloud site, exactly one workload on it, an adapter.
@@ -770,7 +979,6 @@ internal static class StarterTenantSequence
                 deployed.Add($"site '{site.Name}'");
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
             if (adapter.IsUndeployed)
             {
                 var outcome = await CommunicationMethodCall.RunAsync(() =>
@@ -786,12 +994,12 @@ internal static class StarterTenantSequence
 
             steps.Add(Done(DeployStep,
                 (communicationByPlatform
-                    ? $"the platform had not deployed them within {DeployWaitAttempts * WaitDelay.TotalSeconds:0} s; "
+                    ? "the controller had not deployed them within the wait; "
                     : "Communication was enabled by this call, so the platform deploys nothing; ") +
                 $"deployed {string.Join(" and ", deployed)} (one adapter pod for this tenant)"));
             return true;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException and not BudgetUsedUpException)
         {
             steps.Add(Failed(DeployStep, ex.Message));
             return false;
@@ -876,8 +1084,11 @@ internal static class StarterTenantSequence
     }
 
     private static async Task<bool> EnsureChildAccessAsync(McpServer server, string parentTenantId,
-        string childTenantId, List<StarterStepDto> steps, CancellationToken cancellationToken)
+        string childTenantId, List<StarterStepDto> steps, RunState run)
     {
+        // AB#10080: one unit with create_tenant (see RunStepsAsync): no client cancel; bounded by AccessAttempts and the
+        // call budget.
+        var noCancel = CancellationToken.None;
         var access = await McpSessionContext.ResolveAccessTokenAsync(server, childTenantId);
         if (access.AccessToken != null)
         {
@@ -886,7 +1097,7 @@ internal static class StarterTenantSequence
         }
 
         // AB#10080: the provisioning runs with the caller's token for the parent; it must not expire during the attempts.
-        var stale = await EnsureFreshSessionAsync(server, parentTenantId, cancellationToken);
+        var stale = await EnsureFreshSessionAsync(server, parentTenantId, noCancel);
         if (stale != null)
         {
             steps.Add(Failed(ProvisionStep, stale + "."));
@@ -895,8 +1106,10 @@ internal static class StarterTenantSequence
 
         string? lastError = null;
         var refreshed = false;
+        var attempts = 0;
         for (var attempt = 1; attempt <= AccessAttempts; attempt++)
         {
+            attempts = attempt;
             var provisioned = await AdminProvisioningTools.ProvisionCurrentUser(server, childTenantId, parentTenantId);
             if (provisioned.TokenExpired)
             {
@@ -905,7 +1118,7 @@ internal static class StarterTenantSequence
                 // after the refresh (clock skew) fails at once.
                 var outcome = refreshed
                     ? SessionRefreshOutcome.Failed
-                    : await McpSessionContext.ForceRefreshSessionAsync(server, parentTenantId, cancellationToken);
+                    : await McpSessionContext.ForceRefreshSessionAsync(server, parentTenantId, noCancel);
                 if (outcome == SessionRefreshOutcome.Refreshed)
                 {
                     refreshed = true;
@@ -938,20 +1151,28 @@ internal static class StarterTenantSequence
                 lastError = provisioned.ErrorMessage;
             }
 
+            // AB#10080: the attempts end at the unit's hard limit, not at the call budget (the step cannot pause: the next
+            // call would find a tenant the caller does not reach).
+            if (attempt < AccessAttempts && run.Elapsed + RetryDelay >= ProvisionHardLimit)
+            {
+                break;
+            }
+
             if (attempt < AccessAttempts && RetryDelay > TimeSpan.Zero)
             {
-                await Task.Delay(RetryDelay, cancellationToken);
+                await Task.Delay(RetryDelay, noCancel);
             }
         }
 
         steps.Add(Failed(ProvisionStep,
             $"the caller could not be made administrator of '{childTenantId}' or got no token for it " +
-            $"({AccessAttempts} attempts): {lastError}"));
+            $"({attempts} attempts): {lastError}"));
         return false;
     }
 
-    private static async Task<string?> InstallStarterAsync(McpServer server, IAssetServicesClient childAssetClient,
-        string childTenantId, string? starterBlueprintId, List<StarterStepDto> steps)
+    private static async Task<StarterInstall?> InstallStarterAsync(McpServer server,
+        IAssetServicesClient childAssetClient, string childTenantId, string? starterBlueprintId,
+        List<StarterStepDto> steps)
     {
         try
         {
@@ -960,7 +1181,7 @@ internal static class StarterTenantSequence
             if (installed != null)
             {
                 steps.Add(Skipped(BlueprintStep, $"'{installed.BlueprintId}' is already installed"));
-                return installed.BlueprintId;
+                return new StarterInstall(installed.BlueprintId, AsUtc(installed.InstalledAt), true);
             }
 
             var blueprintId = string.IsNullOrWhiteSpace(starterBlueprintId)
@@ -982,7 +1203,7 @@ internal static class StarterTenantSequence
             }
 
             steps.Add(Done(BlueprintStep, install.Message));
-            return blueprintId;
+            return new StarterInstall(blueprintId, Clock.GetUtcNow(), false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1015,6 +1236,23 @@ internal static class StarterTenantSequence
             }
         }
     }
+
+    /// <summary>
+    ///     An installation time as UTC; null when none was recorded. A time without a kind is read as UTC (the asset
+    ///     repository stores UTC).
+    /// </summary>
+    private static DateTimeOffset? AsUtc(DateTime at) => at == default
+        ? null
+        : at.Kind switch
+        {
+            DateTimeKind.Utc => new DateTimeOffset(at),
+            DateTimeKind.Local => new DateTimeOffset(at.ToUniversalTime()),
+            _ => new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc))
+        };
+
+    /// <summary>The fresh shape by the controller's rule, with the site or the adapter still Undeployed.</summary>
+    private static bool IsUndeployedFreshShape(StarterDefaultsState defaults) =>
+        defaults.IsFreshShape && (defaults.Site!.IsUndeployed || defaults.Adapter!.IsUndeployed);
 
     /// <summary>A blueprint id (<c>Name-Version</c>) of <see cref="BaseBlueprintNames" />.</summary>
     private static bool IsBaseBlueprint(string? blueprintId)

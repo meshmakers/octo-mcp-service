@@ -53,8 +53,24 @@ public class StarterTenantToolsTests : ToolTestBase
     private bool _platformEnablePending;
     private int _aiPendingReads = -1;
 
+    // AB#10080: the call budget runs on this clock; the platform calls advance it by these durations.
+    private readonly ManualClock _clock = new();
+    private TimeSpan _createTakes = TimeSpan.Zero;
+    private TimeSpan _installTakes = TimeSpan.Zero;
+    private TimeSpan _featureReadTakes = TimeSpan.Zero;
+    private TimeSpan _siteReadTakes = TimeSpan.Zero;
+    private int _featureReads;
+
     public StarterTenantToolsTests()
     {
+        StarterTenantSequence.Clock = _clock;
+        StarterTenantSequence.CallBudget = TimeSpan.FromSeconds(35);
+        StarterTenantSequence.StepReserve = TimeSpan.FromSeconds(10);
+        StarterTenantSequence.InstallReserve = TimeSpan.FromSeconds(20);
+        StarterTenantSequence.DeployReserve = TimeSpan.FromSeconds(5);
+        StarterTenantSequence.PlatformEnableGrace = TimeSpan.FromSeconds(45);
+        StarterTenantSequence.ControllerDeployGrace = TimeSpan.FromSeconds(60);
+        StarterTenantSequence.ProvisionHardLimit = TimeSpan.FromSeconds(40);
         StarterTenantSequence.RetryDelay = TimeSpan.Zero;
         StarterTenantSequence.WaitDelay = TimeSpan.Zero;
         StarterTenantSequence.EnableWaitAttempts = 3;
@@ -73,12 +89,15 @@ public class StarterTenantToolsTests : ToolTestBase
         MockAssetClient.Setup(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()))
             .Callback((string id, string db) =>
             {
+                _clock.Advance(_createTakes);
                 _children.Add(new TenantDto { TenantId = id, Database = db });
                 GivenBaseBlueprints();
             })
             .Returns(Task.CompletedTask);
         MockAssetClient.Setup(c => c.GetTenantFeaturesStatusAsync()).ReturnsAsync(() =>
         {
+            _featureReads++;
+            _clock.Advance(_featureReadTakes);
             if (_platformEnablePending && _platformEnableAfterReads-- <= 0)
             {
                 _platformEnablePending = false;
@@ -123,6 +142,7 @@ public class StarterTenantToolsTests : ToolTestBase
         MockAssetClient.Setup(c => c.ApplyBlueprintAsync(Child, It.IsAny<string>(), false))
             .Callback((string _, string id, bool _) =>
             {
+                _clock.Advance(_installTakes);
                 _featuresAtInstall = _features;
                 if (_platformEnables && _features.Communication?.TenantEnabled != true)
                 {
@@ -136,13 +156,26 @@ public class StarterTenantToolsTests : ToolTestBase
                     }
                 }
 
-                _installations.Add(new BlueprintInstallationDto { BlueprintId = id });
+                _installations.Add(new BlueprintInstallationDto
+                {
+                    BlueprintId = id, InstalledAt = _clock.GetUtcNow().UtcDateTime
+                });
                 _installations.Add(new BlueprintInstallationDto { BlueprintId = "System.Ai.Builder-1.1.8", IsDependency = true });
             })
             .ReturnsAsync((string tenant, string id, bool _) => new BlueprintApplyResultDto
             {
                 Success = true, TenantId = tenant, BlueprintId = id, ApplicationMode = "Install", ArchiveActivations = []
             });
+    }
+
+    /// <summary>A clock that moves only when a test (or a fake platform call) advances it.</summary>
+    private sealed class ManualClock : TimeProvider
+    {
+        private DateTimeOffset _now = DateTimeOffset.UtcNow;
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan by) => _now += by;
     }
 
     private bool _platformEnabledCommunication;
@@ -246,6 +279,7 @@ public class StarterTenantToolsTests : ToolTestBase
     /// </summary>
     private StarterDefaultsState ReadDefaults()
     {
+        _clock.Advance(_siteReadTakes);
         if (++_siteReads > _controllerDeploysAfterReads && _platformEnabledCommunication && IsFresh())
         {
             _sites = [Site(Deployed)];
@@ -336,7 +370,7 @@ public class StarterTenantToolsTests : ToolTestBase
             "enable_communication=done", "deploy_defaults=done", "enable_ai=done", "default_spend_cap=skipped",
             "verify_ready=done");
         result.StarterSteps.Single(s => s.Step == "enable_communication").Detail.Should().Contain("fallback");
-        result.StarterSteps.Single(s => s.Step == "enable_ai").Detail.Should().Contain("fallback");
+        result.StarterSteps.Single(s => s.Step == "enable_ai").Detail.Should().Contain("enabled by this call");
         result.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should()
             .Contain("site 'default-site'").And.Contain("adapter 'mesh-adapter'");
         MockCommunicationClient.Verify(c => c.EnableAsync(Child), Times.Once);
@@ -469,12 +503,13 @@ public class StarterTenantToolsTests : ToolTestBase
     }
 
     /// <summary>
-    ///     Finding 3, the known limit: a resumed starter tenant whose Communication is on but whose site and adapter are
-    ///     still Undeployed (an earlier deploy_defaults failed). deploy_defaults leaves them alone, and verify_ready fails
-    ///     and says to deploy them by hand instead of claiming "app-ready".
+    ///     Finding 3 / AB#10080 (Kassandra round 1, finding 1): a resumed starter tenant whose Communication is on but
+    ///     whose site and adapter are still Undeployed (an earlier deploy_defaults failed, or the platform's enable landed
+    ///     between two calls and the controller did not deploy). Communication came after the starter, so deploy_defaults
+    ///     takes the platform path; the controller's time is over (no install time recorded), so it deploys them.
     /// </summary>
     [Fact]
-    public async Task Starter_ResumedWithUndeployedDefaults_FailsAtVerifyReady_InsteadOfClaimingReady()
+    public async Task Starter_ResumedWithUndeployedDefaults_DeploysThemOnThePlatformPath()
     {
         _children.Add(new TenantDto { TenantId = Child, Database = Database });
         _installations.Add(new BlueprintInstallationDto { BlueprintId = "System.Ai.Starter-1.2.0" });
@@ -483,13 +518,31 @@ public class StarterTenantToolsTests : ToolTestBase
 
         var result = await CreateStarter();
 
-        result.IsSuccess.Should().BeFalse();
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
         Outcomes(result).Should().Equal("create_tenant=skipped", "provision_admin=skipped", "install_blueprint=skipped",
-            "enable_communication=skipped", "deploy_defaults=skipped", "enable_ai=skipped", "default_spend_cap=skipped",
-            "verify_ready=failed");
-        result.ErrorMessage.Should().Contain("Undeployed").And.Contain("by hand").And.NotContain("app-ready");
-        DeployCalls.Should().BeEmpty();
+            "enable_communication=skipped", "deploy_defaults=done", "enable_ai=skipped", "default_spend_cap=skipped",
+            "verify_ready=done");
+        result.StarterSteps.Single(s => s.Step == "enable_communication").Detail.Should().Contain("a resumed starter tenant");
+        DeployCalls.Should().Equal("SystemCommunicationDeploymentSiteDeploy", "SystemCommunicationAdapterDeploy");
         MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    /// <summary>
+    ///     A tenant whose Communication was on before the starter install (the starter goes in now) keeps its sites as
+    ///     they are: deploy_defaults is skipped.
+    /// </summary>
+    [Fact]
+    public async Task Starter_CommunicationOnBeforeTheStarterInstall_DeployDefaultsLeavesTheSitesAlone()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _features = Status(true, false);
+
+        var result = await CreateStarter();
+
+        Outcomes(result).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped", "install_blueprint=done",
+            "enable_communication=skipped", "deploy_defaults=skipped"]);
+        result.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("before the starter install");
+        DeployCalls.Should().BeEmpty();
     }
 
     /// <summary>
@@ -516,7 +569,10 @@ public class StarterTenantToolsTests : ToolTestBase
     public async Task Starter_RetryWhileThePlatformEnableIsInFlight_WaitsForThePlatform()
     {
         _children.Add(new TenantDto { TenantId = Child, Database = Database });
-        _installations.Add(new BlueprintInstallationDto { BlueprintId = "System.Ai.Starter-1.2.0" });
+        _installations.Add(new BlueprintInstallationDto
+        {
+            BlueprintId = "System.Ai.Starter-1.2.0", InstalledAt = _clock.GetUtcNow().UtcDateTime.AddSeconds(-5)
+        });
         _platformEnablePending = true;
         _platformEnableAfterReads = 2;
 
@@ -550,7 +606,6 @@ public class StarterTenantToolsTests : ToolTestBase
 
     /// <summary>Round 2, finding 4: only Pending or Deployed site and adapter count as ready.</summary>
     [Theory]
-    [InlineData(0)]
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(null)]
@@ -1006,9 +1061,13 @@ public class StarterTenantToolsTests : ToolTestBase
         DeployCalls.Should().HaveCount(2, "the first call deployed site and adapter; the retry deploys nothing");
     }
 
-    /// <summary>Finding 4: the platform enables Communication only after some reads, AI even later; nothing is enabled twice.</summary>
+    /// <summary>
+    ///     Finding 4 / AB#10080: the platform enables Communication only after some reads and AI later still. The sequence
+    ///     waits for Communication only, then enables AI itself (idempotent) instead of waiting for it; Communication is
+    ///     not enabled twice.
+    /// </summary>
     [Fact]
-    public async Task Starter_PlatformEnablesLate_AndAiLater_TheSequenceWaitsAndEnablesNothing()
+    public async Task Starter_PlatformEnablesLate_AndAiLater_TheSequenceWaitsOnlyForCommunication()
     {
         StarterTenantSequence.EnableWaitAttempts = 10;
         _platformEnableAfterReads = 2;
@@ -1018,9 +1077,9 @@ public class StarterTenantToolsTests : ToolTestBase
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage);
         result.StarterSteps.Single(s => s.Step == "enable_communication").Detail.Should().Contain("by the platform");
-        result.StarterSteps.Single(s => s.Step == "enable_ai").Detail.Should().Contain("by the platform");
+        result.StarterSteps.Single(s => s.Step == "enable_ai").Detail.Should().Contain("enabled by this call");
         MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
-        MockAiClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
+        MockAiClient.Verify(c => c.EnableAsync(Child), Times.Once);
     }
 
     /// <summary>
@@ -1331,5 +1390,383 @@ public class StarterTenantToolsTests : ToolTestBase
         MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
         MockAiClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
         MockAiClient.Verify(c => c.ApplyStarterDefaultSpendCapAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    // ----- AB#10080: the call budget -----
+
+    private static readonly string[] AllSteps =
+    [
+        "create_tenant", "provision_admin", "install_blueprint", "enable_communication", "deploy_defaults", "enable_ai",
+        "default_spend_cap", "verify_ready"
+    ];
+
+    /// <summary>The steps from <paramref name="first" /> on, all pending.</summary>
+    private static IEnumerable<string> PendingFrom(string first) =>
+        AllSteps.SkipWhile(s => s != first).Select(s => $"{s}=pending");
+
+    private void AssertProgress(CreateTenantResponse result, string nextStep)
+    {
+        result.IsSuccess.Should().BeTrue("a budget stop is progress, not an error");
+        result.InProgress.Should().BeTrue();
+        result.NextStep.Should().Be(nextStep);
+        result.FailedStep.Should().BeNull();
+        result.ErrorMessage.Should().BeNull();
+        result.CreatedTenantId.Should().Be(Child);
+        result.Message.Should().Contain($"continue from '{nextStep}'")
+            .And.Contain("create_tenant with starter=true again for the same tenant");
+        Outcomes(result).Should().EndWith(PendingFrom(nextStep));
+        Outcomes(result).Should().NotContain(o => o.EndsWith("=failed") || o.EndsWith("=notRun"));
+    }
+
+    /// <summary>
+    ///     AB#10080 (1): create and provision used up so much of the budget that the install cannot start - the call
+    ///     returns its progress instead of running into the client's 60 s limit, and the next call continues with the
+    ///     install; nothing is created or installed twice.
+    /// </summary>
+    [Fact]
+    public async Task Starter_BudgetUsedUpBeforeTheInstall_ReturnsProgress_AndTheNextCallContinues()
+    {
+        _createTakes = TimeSpan.FromSeconds(20);
+
+        var first = await CreateStarter();
+
+        AssertProgress(first, "install_blueprint");
+        Outcomes(first).Should().StartWith(["create_tenant=done", "provision_admin=skipped", "install_blueprint=pending"]);
+        MockAssetClient.Verify(c => c.ApplyBlueprintAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>()),
+            Times.Never);
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        second.InProgress.Should().BeFalse();
+        second.NextStep.Should().BeNull();
+        Outcomes(second).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped", "install_blueprint=done"]);
+        Outcomes(second).Should().NotContain(o => o.EndsWith("=pending") || o.EndsWith("=failed"));
+        MockAssetClient.Verify(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+        MockAssetClient.Verify(c => c.ApplyBlueprintAsync(Child, It.IsAny<string>(), It.IsAny<bool>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     AB#10080 (1, 2): the platform has not enabled Communication when the budget runs low in the wait, and its grace
+    ///     since the install is not over - the call stops with progress (no fallback, no deploy); the next call continues
+    ///     the wait and finds the platform's enable, without a second install or an own enable.
+    /// </summary>
+    [Fact]
+    public async Task Starter_BudgetUsedUpInTheCommunicationWait_TheNextCallContinuesTheWait()
+    {
+        StarterTenantSequence.EnableWaitAttempts = 10;
+        _platformEnables = false;
+        _installTakes = TimeSpan.FromSeconds(20);
+        _featureReadTakes = TimeSpan.FromSeconds(3);
+
+        var first = await CreateStarter();
+
+        AssertProgress(first, "enable_communication");
+        Outcomes(first).Should().StartWith(["create_tenant=done", "provision_admin=skipped", "install_blueprint=done"]);
+        MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
+        MockAiClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
+        DeployCalls.Should().BeEmpty();
+
+        // The platform's enable lands during the next call's wait (after the guard's and the first read of the call).
+        _featureReadTakes = TimeSpan.Zero;
+        _platformEnablePending = true;
+        _platformEnableAfterReads = 2;
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        second.InProgress.Should().BeFalse();
+        Outcomes(second).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped",
+            "install_blueprint=skipped", "enable_communication=done"]);
+        second.StarterSteps.Single(s => s.Step == "enable_communication").Detail.Should().Contain("by the platform");
+        MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
+        MockAssetClient.Verify(c => c.ApplyBlueprintAsync(Child, It.IsAny<string>(), It.IsAny<bool>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     AB#10080 (2): the wait for the platform is bounded across calls by the grace since the starter install - when
+    ///     the platform never enables Communication, the call after the grace enables it itself (once) and completes.
+    /// </summary>
+    [Fact]
+    public async Task Starter_PlatformNeverEnables_TheCallAfterTheGraceEnablesItself_Once()
+    {
+        StarterTenantSequence.EnableWaitAttempts = 10;
+        _platformEnables = false;
+        _installTakes = TimeSpan.FromSeconds(20);
+        _featureReadTakes = TimeSpan.FromSeconds(3);
+
+        AssertProgress(await CreateStarter(), "enable_communication");
+
+        _featureReadTakes = TimeSpan.Zero;
+        _clock.Advance(StarterTenantSequence.PlatformEnableGrace);
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        second.StarterSteps.Single(s => s.Step == "enable_communication").Detail.Should().Contain("fallback");
+        MockCommunicationClient.Verify(c => c.EnableAsync(Child), Times.Once);
+        MockAiClient.Verify(c => c.EnableAsync(Child), Times.Once);
+        DeployCalls.Should().Equal("SystemCommunicationDeploymentSiteDeploy", "SystemCommunicationAdapterDeploy");
+    }
+
+    /// <summary>
+    ///     AB#10080 (2): the platform enables Communication but never AI (test-2). The sequence does not wait for AI: the
+    ///     wait ends with the Communication enable, and enable_ai enables AI itself.
+    /// </summary>
+    [Fact]
+    public async Task Starter_AiNotEnabledByThePlatform_EnableAiRuns_WithoutWaitingForIt()
+    {
+        StarterTenantSequence.EnableWaitAttempts = 10;
+        _aiEnableAfterReads = 1000;
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.StarterSteps.Single(s => s.Step == "enable_communication").Detail.Should().Contain("by the platform");
+        var ai = result.StarterSteps.Single(s => s.Step == "enable_ai");
+        ai.Outcome.Should().Be("done");
+        ai.Detail.Should().Contain("enabled by this call");
+        MockAiClient.Verify(c => c.EnableAsync(Child), Times.Once);
+        MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
+        _featureReads.Should().Be(3, "one read before the install, one in the wait (Communication on), one in enable_ai");
+    }
+
+    /// <summary>
+    ///     AB#10080 (1, 4; Kassandra round 1, finding 2): the budget runs low while deploy_defaults waits for the
+    ///     controller, which still has time. The call stops with progress instead of deploying beside the controller; the
+    ///     controller deploys late, between the calls, and the next call deploys nothing.
+    /// </summary>
+    [Fact]
+    public async Task Starter_BudgetRunsLowInTheDeployWait_StopsWithProgress_AndTheControllerDeploysAlone()
+    {
+        _controllerDeploysAfterReads = null;
+        StarterTenantSequence.DeployWaitAttempts = 20;
+        _installTakes = TimeSpan.FromSeconds(14);
+        _siteReadTakes = TimeSpan.FromSeconds(3);
+
+        var first = await CreateStarter();
+
+        AssertProgress(first, "deploy_defaults");
+        first.StarterSteps.Single(s => s.Step == "enable_communication").Outcome.Should().Be("done");
+        DeployCalls.Should().BeEmpty("the controller still had time; deploying now would race it");
+
+        // The controller deploys late, between the two calls.
+        _siteReadTakes = TimeSpan.Zero;
+        _controllerDeploysAfterReads = 0;
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        Outcomes(second).Should().ContainInConsecutiveOrder("enable_communication=skipped", "deploy_defaults=skipped");
+        second.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("already deployed");
+        DeployCalls.Should().BeEmpty("no double deploy");
+    }
+
+    /// <summary>
+    ///     AB#10080 (Kassandra round 1, finding 1): call 1 stops in the Communication wait, the platform's enable lands
+    ///     between the calls and the controller has not deployed yet. Call 2 sees Communication on, but on a starter
+    ///     tenant that is the platform path: it waits for the controller instead of skipping deploy_defaults, deploys
+    ///     nothing itself and completes.
+    /// </summary>
+    [Fact]
+    public async Task Starter_PlatformEnableLandsBetweenTheCalls_TheNextCallWaitsForTheController()
+    {
+        StarterTenantSequence.EnableWaitAttempts = 10;
+        _platformEnables = false;
+        _installTakes = TimeSpan.FromSeconds(20);
+        _featureReadTakes = TimeSpan.FromSeconds(3);
+
+        AssertProgress(await CreateStarter(), "enable_communication");
+
+        _featureReadTakes = TimeSpan.Zero;
+        PlatformEnables();
+        _controllerDeploysAfterReads = _siteReads + 2; // the guard reads once, deploy_defaults waits one read
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        Outcomes(second).Should().ContainInConsecutiveOrder("enable_communication=skipped", "deploy_defaults=skipped");
+        second.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("already deployed by the platform");
+        DeployCalls.Should().BeEmpty();
+        MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    /// <summary>
+    ///     AB#10080 (Kassandra, incremental run, finding 1): a hand-installed starter on a tenant whose Communication was
+    ///     already on counts as a resumed starter tenant (the order is not visible) - deploy_defaults takes the platform
+    ///     path and deploys an Undeployed fresh-shape site and adapter, as documented.
+    /// </summary>
+    [Fact]
+    public async Task Starter_HandInstalledStarterWithCommunicationOn_CountsAsAResumedStarterTenant()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _installations.Add(new BlueprintInstallationDto
+        {
+            BlueprintId = "System.Ai.Starter-1.2.0", InstalledAt = _clock.GetUtcNow().UtcDateTime.AddDays(-3)
+        });
+        _features = Status(true, true);
+        GivenFreshDefaults();
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.StarterSteps.Single(s => s.Step == "deploy_defaults").Outcome.Should().Be("done");
+        DeployCalls.Should().Equal("SystemCommunicationDeploymentSiteDeploy", "SystemCommunicationAdapterDeploy");
+    }
+
+    /// <summary>
+    ///     AB#10080 (Kassandra, incremental run, finding 1): Communication was on before this call installs the starter
+    ///     and the install used up the budget - the call does not stop between the install and the skips of
+    ///     enable_communication and deploy_defaults (the next call would see a resumed starter tenant); it stops later.
+    /// </summary>
+    [Fact]
+    public async Task Starter_CommunicationOnBeforeTheInstall_NoBudgetStopBeforeTheSkips()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _features = Status(true, false);
+        _installTakes = TimeSpan.FromSeconds(30);
+
+        var result = await CreateStarter();
+
+        AssertProgress(result, "enable_ai");
+        Outcomes(result).Should().ContainInConsecutiveOrder("install_blueprint=done", "enable_communication=skipped",
+            "deploy_defaults=skipped");
+        result.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("before the starter install");
+    }
+
+    /// <summary>The caller reaches the child only from the <paramref name="firstWorkingExchange" />-th exchange on.</summary>
+    private void GivenAccessFromExchange(int firstWorkingExchange)
+    {
+        var exchanges = 0;
+        MockTokenExchanger
+            .Setup(e => e.ExchangeForTenantAsync(It.IsAny<string>(), Child, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string subjectToken, string _, CancellationToken _) =>
+                ++exchanges < firstWorkingExchange
+                    ? null
+                    : new McpSessionTokens { AccessToken = subjectToken, ExpiresAtUtc = DateTime.UtcNow.AddHours(1) });
+        CkMethods.Succeeds(new RtAdminProvisioningResultRecordDto
+        {
+            SourceTenantId = DefaultTenantId, SourceUserName = "alice", Outcome = "created"
+        });
+    }
+
+    /// <summary>
+    ///     AB#10080 (review app, minor): the create used up the call budget, but identity needs more attempts - the
+    ///     provisioning goes on past the budget (up to the unit's hard limit of 40 s), so no created but unprovisioned tenant is
+    ///     left; the call then stops with progress before the install.
+    /// </summary>
+    [Fact]
+    public async Task Starter_CreateUsesUpTheBudget_ProvisioningStillRetries_ThenProgress()
+    {
+        GivenAccessFromExchange(3);
+        _createTakes = TimeSpan.FromSeconds(36);
+
+        var result = await CreateStarter();
+
+        AssertProgress(result, "install_blueprint");
+        Outcomes(result).Should().StartWith(["create_tenant=done", "provision_admin=done"]);
+        ProvisionCalls.Should().Be(2);
+    }
+
+    /// <summary>AB#10080: the provisioning attempts end at the unit's hard limit, so the call stays within 45 s.</summary>
+    [Fact]
+    public async Task Starter_ProvisioningPastTheHardLimit_FailsAtProvisionAdmin()
+    {
+        GivenAccessFromExchange(int.MaxValue);
+        _createTakes = TimeSpan.FromSeconds(41);
+
+        var result = await CreateStarter();
+
+        result.FailedStep.Should().Be("provision_admin");
+        result.ErrorMessage.Should().Contain("1 attempts").And.Contain("provision_current_user_as_admin");
+        ProvisionCalls.Should().Be(1);
+    }
+
+    /// <summary>
+    ///     AB#10080: on the platform path the controller wait is bounded across calls - once the controller's deadline
+    ///     since the install is over, deploy_defaults deploys what it left Undeployed.
+    /// </summary>
+    [Fact]
+    public async Task Starter_ControllerNeverDeploys_TheCallAfterItsDeadlineDeploys()
+    {
+        _controllerDeploysAfterReads = null;
+        StarterTenantSequence.DeployWaitAttempts = 20;
+        _installTakes = TimeSpan.FromSeconds(14);
+        _siteReadTakes = TimeSpan.FromSeconds(3);
+
+        AssertProgress(await CreateStarter(), "deploy_defaults");
+
+        _siteReadTakes = TimeSpan.Zero;
+        _clock.Advance(StarterTenantSequence.PlatformEnableGrace + StarterTenantSequence.ControllerDeployGrace);
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        second.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("had not deployed them");
+        DeployCalls.Should().Equal("SystemCommunicationDeploymentSiteDeploy", "SystemCommunicationAdapterDeploy");
+    }
+
+    /// <summary>
+    ///     AB#10080 (3): a client cancel during the fallback enable of Communication does not cut deploy_defaults off -
+    ///     the unit finishes (site and adapter deployed), the sequence stops before enable_ai, and a repeated call
+    ///     completes without deploying or enabling anything twice.
+    /// </summary>
+    [Fact]
+    public async Task Starter_CancelDuringTheCommunicationEnable_StillDeploys_AndAResumeCompletes()
+    {
+        _platformEnables = false;
+        using var cts = new CancellationTokenSource();
+        MockCommunicationClient.Setup(c => c.EnableAsync(Child))
+            .Callback(() =>
+            {
+                _features = Status(true, _features.AiServices?.TenantEnabled == true);
+                GivenFreshDefaults();
+                cts.Cancel();
+            })
+            .Returns(Task.CompletedTask);
+
+        var first = await CreateStarter(cancellationToken: cts.Token);
+
+        first.FailedStep.Should().Be("enable_ai");
+        first.ErrorMessage.Should().Contain("cancelled");
+        first.StarterSteps.Single(s => s.Step == "deploy_defaults").Outcome.Should().Be("done");
+        DeployCalls.Should().Equal("SystemCommunicationDeploymentSiteDeploy", "SystemCommunicationAdapterDeploy");
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        MockCommunicationClient.Verify(c => c.EnableAsync(Child), Times.Once);
+        DeployCalls.Should().HaveCount(2);
+        MockAssetClient.Verify(c => c.ApplyBlueprintAsync(Child, It.IsAny<string>(), It.IsAny<bool>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     AB#10080 (3): a client cancel right after the create does not leave a tenant the caller cannot reach - the
+    ///     provisioning still runs (one unit with the create), the sequence stops before the install, and a repeated call
+    ///     resumes without provision_current_user_as_admin.
+    /// </summary>
+    [Fact]
+    public async Task Starter_CancelRightAfterTheCreate_StillProvisions_AndAResumeCompletes()
+    {
+        GivenNoAccessUntilProvisioned();
+        using var cts = new CancellationTokenSource();
+        MockAssetClient.Setup(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .Callback((string id, string db) =>
+            {
+                _children.Add(new TenantDto { TenantId = id, Database = db });
+                GivenBaseBlueprints();
+                cts.Cancel();
+            })
+            .Returns(Task.CompletedTask);
+
+        var first = await CreateStarter(cancellationToken: cts.Token);
+
+        Outcomes(first).Should().StartWith(["create_tenant=done", "provision_admin=done", "install_blueprint=failed"]);
+        first.ErrorMessage.Should().Contain("cancelled").And.Contain("again for the same tenant");
+
+        var second = await CreateStarter();
+
+        second.IsSuccess.Should().BeTrue(second.ErrorMessage);
+        Outcomes(second).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped", "install_blueprint=done"]);
     }
 }

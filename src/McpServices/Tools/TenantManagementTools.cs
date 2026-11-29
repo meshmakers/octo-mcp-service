@@ -138,10 +138,15 @@ public sealed class TenantManagementTools
         "System.Ai.Starter first (the newest in the catalogs; it brings System.Ai.Builder, the OctoMesh knowledge pages " +
         "and the builder agent), enable_communication (the platform enables it for the blueprint; the tool enables it " +
         "itself only when the platform did not in time), deploy_defaults (the default site and Mesh Adapter of a fresh " +
-        "tenant, only what is Undeployed, never on a tenant that had Communication before), enable_ai, " +
+        "tenant, only what is Undeployed, never on a tenant whose Communication was on when this call installed the " +
+        "starter), enable_ai, " +
         "default_spend_cap (AB#9572: the cluster's default monthly LLM cap, only when the parent is the system " +
         "tenant, else skipped with the reason and the tenant stays at key source None), then verify_ready checks that the builder agent, its mandate " +
-        "and the knowledge page app-index are there (AB#9573). starterSteps lists every step with its outcome (done, skipped, failed, notRun); on a " +
+        "and the knowledge page app-index are there (AB#9573). Every call returns within about 45 s (AB#10080): when the " +
+        "steps need longer, the call returns success with inProgress=true, nextStep and the remaining steps pending - " +
+        "call the tool again with the same childTenantId to continue. The tool waits only for Communication (bounded, " +
+        "then enables it itself) and enables AI Services itself when the platform has not. starterSteps lists every " +
+        "step with its outcome (done, skipped, failed, notRun, pending); on a " +
         "failure failedStep names the step, and calling the tool again with the same childTenantId completes the " +
         "remaining steps and skips the finished ones; an existing tenant is only resumed when an earlier starter call can " +
         "have left it so (the caller reaches it, and System.Ai.Starter is installed with no parked site, or it has no " +
@@ -174,6 +179,9 @@ public sealed class TenantManagementTools
         string? starterBlueprintId = null,
         CancellationToken cancellationToken = default)
     {
+        // AB#10080: the starter's call budget counts from the start of the call.
+        var callStartedAt = StarterTenantSequence.Clock.GetUtcNow();
+
         // AB#9570: refused before anything is created, so no half-provisioned tenant is left behind.
         if (starter && StarterTenantSequence.RefusalFor(server, scratch, starterBlueprintId) is { } starterRefusal)
         {
@@ -237,7 +245,7 @@ public sealed class TenantManagementTools
             {
                 var starterResponse = new CreateTenantResponse();
                 await StarterTenantSequence.RunAsync(server, assetClient, resolvedParent, normalizedChild, normalizedDb,
-                    starterBlueprintId, starterResponse, cancellationToken);
+                    starterBlueprintId, starterResponse, cancellationToken, callStartedAt);
                 return starterResponse;
             }
 

@@ -18,6 +18,21 @@
 
 ### Fixed
 
+- **`create_tenant starter=true` stays within the MCP call budget and resumes across calls (AB#10080, Feature
+  AB#8452).** MCP clients cancel a tool call after 60 s; the starter waited up to 90 s for Communication and AI Services,
+  and test-2 never enables AI by itself, so every call was cancelled before `enable_ai`. One call now spends at most 35 s
+  on its steps (a step starts only while its reserve is left: `install_blueprint` 20 s, others 10 s) and otherwise
+  returns progress, not an error: `isSuccess=true`, the new fields `inProgress` and `nextStep`, the remaining steps
+  `pending`; the next call continues there. The tool waits only for the platform's Communication enable - bounded by 15
+  reads, 45 s after the starter's `InstalledAt` (so across calls) and the budget - and enables AI Services itself at once
+  when the platform has not. `create_tenant` + `provision_admin` and `enable_communication` + `deploy_defaults` run as
+  units that a client cancel does not split. A resumed starter tenant whose Communication is on takes the platform path
+  of `deploy_defaults` (wait for the controller up to 105 s after `InstalledAt`, a budget stop there is progress, then
+  deploy what is still Undeployed), which replaces the earlier known limit for starter tenants; this includes a tenant
+  the guard admits with a starter installed by hand (the order of Communication and starter is not visible). Only a
+  tenant whose Communication was on when this call installed the starter keeps its sites as they are. The resume
+  guard is unchanged.
+
 - **`create_tenant starter=true` survives an expiring session token and resumes a tenant stopped at `provision_admin`
   (AB#10080, Feature AB#8452).** Before anything is created and again before `provision_admin` the caller's tokens must
   stay valid for 2 minutes: a stored session token is refreshed (`McpSessionContext.ForceRefreshSessionAsync`, also when
