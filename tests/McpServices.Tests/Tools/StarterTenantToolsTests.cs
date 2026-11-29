@@ -1591,6 +1591,49 @@ public class StarterTenantToolsTests : ToolTestBase
     }
 
     /// <summary>
+    ///     AB#10080 (Kassandra, incremental run, finding 1): a hand-installed starter on a tenant whose Communication was
+    ///     already on counts as a resumed starter tenant (the order is not visible) - deploy_defaults takes the platform
+    ///     path and deploys an Undeployed fresh-shape site and adapter, as documented.
+    /// </summary>
+    [Fact]
+    public async Task Starter_HandInstalledStarterWithCommunicationOn_CountsAsAResumedStarterTenant()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _installations.Add(new BlueprintInstallationDto
+        {
+            BlueprintId = "System.Ai.Starter-1.2.0", InstalledAt = _clock.GetUtcNow().UtcDateTime.AddDays(-3)
+        });
+        _features = Status(true, true);
+        GivenFreshDefaults();
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.StarterSteps.Single(s => s.Step == "deploy_defaults").Outcome.Should().Be("done");
+        DeployCalls.Should().Equal("SystemCommunicationDeploymentSiteDeploy", "SystemCommunicationAdapterDeploy");
+    }
+
+    /// <summary>
+    ///     AB#10080 (Kassandra, incremental run, finding 1): Communication was on before this call installs the starter
+    ///     and the install used up the budget - the call does not stop between the install and the skips of
+    ///     enable_communication and deploy_defaults (the next call would see a resumed starter tenant); it stops later.
+    /// </summary>
+    [Fact]
+    public async Task Starter_CommunicationOnBeforeTheInstall_NoBudgetStopBeforeTheSkips()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _features = Status(true, false);
+        _installTakes = TimeSpan.FromSeconds(30);
+
+        var result = await CreateStarter();
+
+        AssertProgress(result, "enable_ai");
+        Outcomes(result).Should().ContainInConsecutiveOrder("install_blueprint=done", "enable_communication=skipped",
+            "deploy_defaults=skipped");
+        result.StarterSteps.Single(s => s.Step == "deploy_defaults").Detail.Should().Contain("before the starter install");
+    }
+
+    /// <summary>
     ///     AB#10080: on the platform path the controller wait is bounded across calls - once the controller's deadline
     ///     since the install is over, deploy_defaults deploys what it left Undeployed.
     /// </summary>

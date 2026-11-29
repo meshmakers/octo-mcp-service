@@ -14,8 +14,10 @@
   when the platform has not. `create_tenant` + `provision_admin` and `enable_communication` + `deploy_defaults` run as
   units that a client cancel does not split. A resumed starter tenant whose Communication is on takes the platform path
   of `deploy_defaults` (wait for the controller up to 105 s after `InstalledAt`, a budget stop there is progress, then
-  deploy what is still Undeployed), which replaces the earlier known limit for starter tenants. The resume guard is
-  unchanged.
+  deploy what is still Undeployed), which replaces the earlier known limit for starter tenants; this includes a tenant
+  the guard admits with a starter installed by hand (the order of Communication and starter is not visible). Only a
+  tenant whose Communication was on when this call installed the starter keeps its sites as they are. The resume
+  guard is unchanged.
 
 - **`create_tenant starter=true` survives an expiring session token and resumes a tenant stopped at `provision_admin`
   (AB#10080, Feature AB#8452).** Before anything is created and again before `provision_admin` the caller's tokens must

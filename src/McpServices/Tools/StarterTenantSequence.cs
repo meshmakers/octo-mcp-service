@@ -496,8 +496,19 @@ internal static class StarterTenantSequence
         //    of its own later steps produces (AI Services, AB#10080). Also on a resumed call: the platform's enable of an
         //    earlier call's install may still be in flight, and a fallback enable then would race it. The wait is bounded
         //    by the grace since the install (across calls) and by the call budget; it ends at once when Communication is on.
+        // AB#10080: Communication on when this call started counts as "before the starter" only when the starter goes in
+        // during this call. The tool cannot see the order otherwise (the features carry no enable time): a tenant whose
+        // starter was installed before this call - by an earlier starter call, or by hand on a tenant the resume guard
+        // admits - is treated as a resumed starter tenant, so deploy_defaults takes the platform path there.
+        var communicationBeforeStarter = communicationOnAtStart && !installed.BeforeThisCall;
         cancellationToken.ThrowIfCancellationRequested();
-        run.EnsureCanStart(CommunicationStep, StepReserve);
+        if (!communicationBeforeStarter)
+        {
+            // No budget stop between the install and the two skips below for a tenant whose Communication was on before
+            // the starter: the next call would see the starter as installed before it and take the platform path.
+            run.EnsureCanStart(CommunicationStep, StepReserve);
+        }
+
         var graceEnd = GraceEnd(installed);
         var (status, waitOver) = await WaitForCommunicationAsync(features.Client!, childTenantId, before, graceEnd, run,
             steps, cancellationToken);
@@ -506,10 +517,6 @@ internal static class StarterTenantSequence
             return null;
         }
 
-        // AB#10080: Communication on when this call started counts as "before the starter" only when the starter was not
-        // installed yet. On a resumed starter tenant it came after the install (by the platform, or by an earlier call's
-        // fallback, whose deploy_defaults ran in the same unit), so deploy_defaults takes the platform path.
-        var communicationBeforeStarter = communicationOnAtStart && !installed.BeforeThisCall;
         if (status.Communication?.TenantEnabled != true && !communicationOnAtStart)
         {
             // Not enabled yet and the platform still has time: continue the wait on the next call. Otherwise the fallback

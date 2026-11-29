@@ -95,7 +95,9 @@ than one call's budget - in a few calls (see *Call budget* below):
 5. `deploy_defaults` (AB#8452) - makes sure the default site and adapter are deployed, also on the fallback path where the controller deploys
    nothing. Invariant: only the shape of a fresh tenant by the controller's rule (exactly one Cloud site hosting exactly one workload, an
    adapter; read from the tenant repository with the caller's rights, `StarterDefaults`), only what is `Undeployed`, never an
-   undeploy, and never a tenant whose Communication was enabled before the starter install (`skipped`, its sites are left as they are). On
+   undeploy, and never a tenant whose Communication was on when the starter went in during this call (`skipped`, its sites are left as
+   they are). The tool cannot see the order otherwise (the features carry no enable time): a tenant whose starter was installed before
+   this call - by an earlier starter call, or by hand on a tenant the resume guard admits - counts as a resumed starter tenant. On
    the platform path - also a resumed starter tenant whose Communication is on (AB#10080) - it first waits for the controller: up to 20
    reads 3 s apart, until 45 s + 60 s after the starter's `InstalledAt` (`PlatformEnableGrace` + `ControllerDeployGrace`, bounded across
    calls), and only while 5 s of the call budget are left. When only the budget ends the wait, the call returns its progress (it never
@@ -142,7 +144,7 @@ then call again" after `provision_admin` and after a `create_tenant` that was ca
 after every later step. A tenant token that runs out within the margin is first exchanged again from the home token; the home token is
 refreshed only when that does not help. When `deploy_defaults` itself failed, a repeated call takes the platform path on the resumed
 starter tenant and deploys what is still `Undeployed` once the controller's time is over (AB#10080; before, it left them alone and
-`verify_ready` failed). A tenant whose Communication was on before the starter install keeps its sites as they are; if `verify_ready`
+`verify_ready` failed). A tenant whose Communication was on when this call installed the starter keeps its sites as they are; if `verify_ready`
 fails there, deploy them by hand (octo-cli `DeployDeploymentSite`, then `DeployWorkload`; MCP `deploy_workload` for the adapter). `starterBlueprintId` must name a `System.Ai.Starter` blueprint; another id is refused before anything is created.
 
 The steps in the child run with the caller's token for the child (RFC 8693 exchange), and identity issues that only for a user. So `starter=true`
