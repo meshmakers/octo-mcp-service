@@ -116,8 +116,10 @@ request's cancellation token, so a client that gives up stops the sequence.
 `starterSteps` lists every step with `done`, `skipped`, `failed` or `notRun`; on a failure `failedStep` names the step and the steps after it are
 `notRun`. Calling the tool again with the same `childTenantId` completes the remaining steps and skips the finished ones (each step detects
 by the tenant's state whether it is done: the caller's access, the installed starter, the enabled capabilities, the deployed site and adapter);
-the error text says so only where the resume guard allows it: nothing after a failed `create_tenant`, "run `provision_current_user_as_admin`,
-then call again" after `provision_admin`, "call again" after every later step. Known limit: when
+the error text says so only where the resume guard allows it: nothing after a refused `create_tenant`, "run `provision_current_user_as_admin`,
+then call again" after `provision_admin` and after a `create_tenant` that was cancelled or timed out (the tenant may exist), "call again"
+after every later step. A tenant token that runs out within the margin is first exchanged again from the home token; the home token is
+refreshed only when that does not help. Known limit: when
 `deploy_defaults` itself failed, a repeated call sees Communication as enabled before the call and leaves the site and adapter alone; its
 `verify_ready` then fails and says so. Deploy them by hand (octo-cli `DeployDeploymentSite`, then `DeployWorkload`; MCP `deploy_workload`
 for the adapter). `starterBlueprintId` must name a `System.Ai.Starter` blueprint; another id is refused before anything is created.

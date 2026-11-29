@@ -193,15 +193,16 @@ public class StarterTenantToolsTests : ToolTestBase
             .Setup(e => e.ExchangeForTenantAsync(It.IsAny<string>(), Child, It.IsAny<CancellationToken>()))
             .ReturnsAsync((string subjectToken, string _, CancellationToken _) =>
             {
-                provisioned |= CkMethods.OperationNames.Any(n => n != null && n.Contains("ProvisionCurrentUser")) &&
-                               ProvisionSucceeded;
+                // Only a provisioning request that succeeded gives access (Kassandra round 1, finding 4).
+                provisioned |= ProvisionCalls > ProvisionFailures;
                 return provisioned
                     ? new McpSessionTokens { AccessToken = subjectToken, ExpiresAtUtc = DateTime.UtcNow.AddHours(1) }
                     : null;
             });
     }
 
-    private bool ProvisionSucceeded { get; set; } = true;
+    /// <summary>How many provisioning requests are refused before one succeeds (int.MaxValue: all).</summary>
+    private int ProvisionFailures { get; set; }
 
     private static readonly Dictionary<string, string> TokenExpiredReason = new() { ["reason"] = "token-expired" };
 
@@ -597,6 +598,7 @@ public class StarterTenantToolsTests : ToolTestBase
         GivenSession(DateTime.UtcNow.AddMinutes(30), "refresh-1");
         GivenNoAccessUntilProvisioned();
         var refused = _session!.AccessToken;
+        ProvisionFailures = 1;
         CkMethods.FailsFirstThenSucceeds(1, "METHOD_FORBIDDEN", "Forbidden", TokenExpiredReason,
             new RtAdminProvisioningResultRecordDto { SourceTenantId = DefaultTenantId, Outcome = "created" });
 
@@ -618,6 +620,7 @@ public class StarterTenantToolsTests : ToolTestBase
     {
         GivenSession(DateTime.UtcNow.AddMinutes(30), refreshToken: null);
         GivenNoAccessUntilProvisioned();
+        ProvisionFailures = int.MaxValue;
         CkMethods.Fails("METHOD_FORBIDDEN", "Forbidden", TokenExpiredReason);
 
         var result = await CreateStarter();
@@ -636,6 +639,7 @@ public class StarterTenantToolsTests : ToolTestBase
     {
         GivenSession(DateTime.UtcNow.AddMinutes(30), "refresh-1");
         GivenNoAccessUntilProvisioned();
+        ProvisionFailures = int.MaxValue;
         CkMethods.Fails("METHOD_FORBIDDEN", "Forbidden", TokenExpiredReason);
 
         var result = await CreateStarter();
@@ -689,7 +693,7 @@ public class StarterTenantToolsTests : ToolTestBase
     {
         GivenSession(DateTime.UtcNow.AddMinutes(30), refreshToken: null);
         GivenNoAccessUntilProvisioned();
-        ProvisionSucceeded = false;
+        ProvisionFailures = int.MaxValue;
         CkMethods.Fails("METHOD_FORBIDDEN", "Forbidden", TokenExpiredReason);
 
         var first = await CreateStarter();
@@ -792,6 +796,95 @@ public class StarterTenantToolsTests : ToolTestBase
 
         result.FailedStep.Should().Be("create_tenant");
         AssertNothingChanged();
+    }
+
+    /// <summary>
+    ///     Kassandra round 1, finding 1: a create_tenant that timed out may have created the tenant, which the guard
+    ///     resumes only after provision_current_user_as_admin - the text says so instead of a plain "call again".
+    /// </summary>
+    [Fact]
+    public async Task Starter_CreateTimesOut_SaysToProvisionFirst_ThenCallAgain()
+    {
+        MockAssetClient.Setup(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ThrowsAsync(new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout"));
+
+        var result = await CreateStarter();
+
+        result.FailedStep.Should().Be("create_tenant");
+        result.ErrorMessage.Should().Contain("timed out").And.Contain("provision_current_user_as_admin")
+            .And.NotContain("again for the same tenant to complete the remaining steps");
+    }
+
+    /// <summary>
+    ///     Kassandra round 1, finding 4: the parent is not the home tenant and its cached exchanged token runs out within
+    ///     the margin - it is exchanged again; the home token is not refreshed.
+    /// </summary>
+    [Fact]
+    public async Task Starter_NonHomeParentWithAnExpiringExchangedToken_IsExchangedAgain_WithoutAHomeRefresh()
+    {
+        const string parent = "parent-x";
+        GivenSession(DateTime.UtcNow.AddHours(1), "refresh-1");
+        MockTenantResolution.Setup(t => t.ResolveTenantId(parent)).Returns(parent);
+        var cache = new Dictionary<string, McpSessionTokens>();
+        MockTokenStore.Setup(s => s.GetTenantTokens(It.IsAny<string>(), It.IsAny<string>()))
+            .Returns((string _, string tenant) => cache.GetValueOrDefault(tenant));
+        MockTokenStore.Setup(s => s.SetTenantTokens(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<McpSessionTokens>()))
+            .Callback((string _, string tenant, McpSessionTokens t) => cache[tenant] = t);
+        MockTokenStore.Setup(s => s.RemoveTenantTokens(It.IsAny<string>(), It.IsAny<string>()))
+            .Callback((string _, string tenant) => cache.Remove(tenant));
+        var parentExchanges = 0;
+        MockTokenExchanger
+            .Setup(e => e.ExchangeForTenantAsync(It.IsAny<string>(), parent, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                var expires = ++parentExchanges == 1 ? DateTime.UtcNow.AddSeconds(70) : DateTime.UtcNow.AddHours(1);
+                return new McpSessionTokens
+                {
+                    AccessToken = TestJwt.CreateFull(parent, DefaultCallerSubjectId, null, expires, DefaultCallerRole),
+                    ExpiresAtUtc = expires
+                };
+            });
+
+        var result = await TenantManagementTools.CreateTenant(MockServer.Object, Child, Database, tenantId: parent,
+            starter: true, cancellationToken: TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        parentExchanges.Should().BeGreaterThanOrEqualTo(2, "the expiring exchanged token was dropped and exchanged again");
+        MockTokenStore.Verify(s => s.RemoveTenantTokens(It.IsAny<string>(), parent), Times.AtLeastOnce);
+        _refresher.Verify(r => r.RefreshAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never,
+            "the home token is fresh");
+    }
+
+    /// <summary>
+    ///     Kassandra round 1, finding 4: no session store, only the MCP client's request bearer, and it expires within the
+    ///     margin - refused before anything is created (the server cannot renew it).
+    /// </summary>
+    [Fact]
+    public async Task Starter_RequestBearerExpiringSoon_WithoutASessionStore_IsRefusedBeforeAnythingIsCreated()
+    {
+        GivenUnauthenticated();
+        TestHttpContext.Request.Headers.Authorization =
+            "Bearer " + SessionToken(DateTime.UtcNow.AddSeconds(70));
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("Nothing was created").And.Contain("cannot refresh");
+        MockAssetClient.Verify(c => c.CreateTenantAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    /// <summary>Kassandra round 1, finding 3: a base blueprint with a pre-release version still counts as a base blueprint.</summary>
+    [Fact]
+    public async Task Starter_ExistingTenantWithPreReleaseBaseBlueprints_IsResumed()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _installations.Add(new BlueprintInstallationDto { BlueprintId = "System.TenantMode-1.0.0-preview.3" });
+        _installations.Add(new BlueprintInstallationDto { BlueprintId = "System.Identity.Bootstrap-1.0.0-20261129" });
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        Outcomes(result).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped", "install_blueprint=done"]);
     }
 
     private void AssertNothingChanged()

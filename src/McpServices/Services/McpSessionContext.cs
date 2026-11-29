@@ -454,6 +454,20 @@ internal static class McpSessionContext
     }
 
     /// <summary>
+    ///     AB#10080: drops the caller's cached cross-tenant token of <paramref name="tenantId" />, so the next call
+    ///     exchanges a fresh one from the home token. Nothing happens without an identifiable caller (no cache then).
+    /// </summary>
+    internal static void DropCachedTenantToken(McpServer server, string? tenantId)
+    {
+        var caller = McpCallerPrincipal.FromServer(server);
+        var sessionKey = caller is { HasAgentScope: false, StoreKeyPrefix: not null } ? TryGetSessionKey(server) : null;
+        if (sessionKey != null && !string.IsNullOrWhiteSpace(tenantId))
+        {
+            server.Services!.GetRequiredService<IMcpSessionTokenStore>().RemoveTenantTokens(sessionKey, tenantId);
+        }
+    }
+
+    /// <summary>
     ///     AB#10080: refreshes the caller's stored session token although it is not expired by the local clock - for a
     ///     backend that refused the token as expired (<c>METHOD_FORBIDDEN</c> reason <c>token-expired</c>, or a token
     ///     that expires before a long sequence ends). The cached cross-tenant token of <paramref name="tenantId" />, which
@@ -476,15 +490,15 @@ internal static class McpSessionContext
         }
 
         var tokenStore = server.Services!.GetRequiredService<IMcpSessionTokenStore>();
+        if (!string.IsNullOrWhiteSpace(tenantId))
+        {
+            tokenStore.RemoveTenantTokens(sessionKey, tenantId);
+        }
+
         var tokens = tokenStore.GetTokens(sessionKey);
         if (tokens?.RefreshToken == null)
         {
             return SessionRefreshOutcome.NotRefreshable;
-        }
-
-        if (!string.IsNullOrWhiteSpace(tenantId))
-        {
-            tokenStore.RemoveTenantTokens(sessionKey, tenantId);
         }
 
         var refreshed = await TryRefreshAsync(server, sessionKey, tokens.RefreshToken, tokens.AccessToken,

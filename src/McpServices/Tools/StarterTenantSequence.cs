@@ -173,12 +173,12 @@ internal static class StarterTenantSequence
         {
             // The client gave up, or a call timed out (an HTTP client timeout is a TaskCanceledException without a
             // cancelled request): stop here and say where, so a later call resumes from that step.
+            // The resume guidance comes from ResumeHint, which knows what the guard allows after this step.
             var next = Steps.First(s => steps.All(d => d.Step != s));
+            run.Interrupted = true;
             steps.Add(Failed(next, cancellationToken.IsCancellationRequested
-                ? "the request was cancelled before this step finished; call create_tenant with starter=true again " +
-                  "for the same tenant to resume."
-                : "a call of this step timed out; call create_tenant with starter=true again for the same tenant to " +
-                  "resume."));
+                ? "the request was cancelled before this step finished."
+                : "a call of this step timed out."));
         }
 
         // Name every step, also those that never ran, so the caller sees the whole sequence.
@@ -211,17 +211,22 @@ internal static class StarterTenantSequence
         response.IsSuccess = false;
         response.FailedStep = failed.Step;
         response.ErrorMessage = $"Step '{failed.Step}' failed for tenant '{childTenantId}': {failed.Detail}" +
-                                ResumeHint(failed.Step, childTenantId);
+                                ResumeHint(failed.Step, childTenantId, run.Interrupted);
     }
 
     /// <summary>
     ///     AB#10080: what the caller can do after a failed step - only what the resume guard (<see cref="NotResumableAsync" />)
     ///     allows. A failed <c>create_tenant</c> resumes nothing (its detail says why); after <c>provision_admin</c> the
     ///     caller may not reach the tenant yet, and the guard never provisions into an existing tenant, so the caller
-    ///     provisions itself first.
+    ///     provisions itself first. A <c>create_tenant</c> interrupted by a cancel or timeout may have created the tenant
+    ///     (Kassandra round 1): then the same applies as after <c>provision_admin</c>.
     /// </summary>
-    internal static string ResumeHint(string failedStep, string childTenantId) => failedStep switch
+    internal static string ResumeHint(string failedStep, string childTenantId, bool interrupted = false) =>
+        failedStep switch
     {
+        CreateStep when interrupted =>
+            $" If the tenant was created, run provision_current_user_as_admin for '{childTenantId}', then call " +
+            "create_tenant with starter=true again for the same tenant: it resumes from install_blueprint.",
         CreateStep => "",
         ProvisionStep => $" Run provision_current_user_as_admin for '{childTenantId}' (re-authenticate first when the " +
                          "token expired), then call create_tenant with starter=true again for the same tenant: it " +
@@ -249,14 +254,20 @@ internal static class StarterTenantSequence
             return null;
         }
 
-        var outcome = await McpSessionContext.ForceRefreshSessionAsync(server, tenant, cancellationToken);
-        if (outcome == SessionRefreshOutcome.Refreshed)
+        // Only the cached exchanged token of the tenant may be near its end: exchange again before touching the home
+        // token (Kassandra round 1).
+        McpSessionContext.DropCachedTenantToken(server, tenant);
+        expiresAt = await EarliestSoonExpiryAsync(server, tenant, cancellationToken);
+        if (expiresAt == null)
         {
-            expiresAt = await EarliestSoonExpiryAsync(server, tenant, cancellationToken);
-            if (expiresAt == null)
-            {
-                return null;
-            }
+            return null;
+        }
+
+        var outcome = await McpSessionContext.ForceRefreshSessionAsync(server, tenant, cancellationToken);
+        expiresAt = await EarliestSoonExpiryAsync(server, tenant, cancellationToken);
+        if (expiresAt == null)
+        {
+            return null;
         }
 
         var when = expiresAt.Value <= DateTime.UtcNow ? $"expired at {expiresAt.Value:u}" : $"expires at {expiresAt.Value:u}";
@@ -565,6 +576,9 @@ internal static class StarterTenantSequence
 
         /// <summary>The adapter state in words, for the final message.</summary>
         public string AdapterText { get; set; } = "adapter not checked";
+
+        /// <summary>The run stopped on a cancel or timeout (the failed step may have taken effect).</summary>
+        public bool Interrupted { get; set; }
     }
 
     private static string WaitedText => $"{EnableWaitAttempts * WaitDelay.TotalSeconds:0} s";
@@ -1010,12 +1024,17 @@ internal static class StarterTenantSequence
             return false;
         }
 
-        // The name ends before the version: the last '-' followed by a digit (names carry no '-').
-        var dash = blueprintId.LastIndexOf('-');
-        var name = dash > 0 && dash + 1 < blueprintId.Length && char.IsDigit(blueprintId[dash + 1])
-            ? blueprintId[..dash]
-            : blueprintId;
-        return BaseBlueprintNames.Contains(name);
+        // The name ends before the version: the first '-' followed by a digit (the names carry no '-'; a pre-release
+        // version such as 1.0.0-preview.3 carries more).
+        for (var i = 1; i + 1 < blueprintId.Length; i++)
+        {
+            if (blueprintId[i] == '-' && char.IsDigit(blueprintId[i + 1]))
+            {
+                return BaseBlueprintNames.Contains(blueprintId[..i]);
+            }
+        }
+
+        return BaseBlueprintNames.Contains(blueprintId);
     }
 
     private static bool IsStarter(string? blueprintId) =>
