@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Proposals of interactive agent runs and confirm tokens (AB#8480).** A run token's Propose-mode write is stored as a
+  `System.Ai/ActionRecord` Proposed (system session, `RecordedIn` the run) with the canonical arguments, a SHA-256 pin
+  and the before-values read with the run's rights, after a run check (the run exists, was started by the token's user,
+  runs as the agent and is open); the tool result names the `proposalId` and the tenant is unchanged. A confirm token
+  (`octo_proposal`) runs only the pinned call: hash of the call checked before the mandate, owner, agent and tenant
+  matched, open and unexpired, mandate still admitting it, entity not changed (ProposalStale), one atomic state change
+  (single use), then Executed or Refused (MissingRights, ExecutionFailed). Its exchanged token is never cached. The
+  mandate log line names the agent's own client (from `act`) apart from the presenting client. Docs:
+  `docs/agent-tools.md`, "Proposals of interactive runs and confirm tokens".
+
 - **The mandate guard keys on `act` (AB#5550, AB#6062).** A token whose `act` names an agent client of the token's
   tenant is judged by that agent's mandate, also a run-scoped delegated token (sub = user, `client_id` = the AI service's
   client, `act` = agent, `octo_run`): (i) the presenting client never counts as a caller with rights of its own (the AI

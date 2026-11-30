@@ -237,6 +237,32 @@ public class AgentTokenExchangeTests
         handler.Bodies.Should().HaveCount(2, "one exchange per agent token and lifetime");
     }
 
+    /// <summary>
+    ///     AB#8480 (Security Office P1): the result for a confirm token (octo_proposal) is never cached, so a replayed
+    ///     confirm token reaches identity again instead of getting a cached downstream token.
+    /// </summary>
+    [Fact]
+    public async Task Exchanger_NeverCachesTheResultOfAConfirmToken()
+    {
+        var handler = new CapturingHandler(HttpStatusCode.OK, """{ "access_token": "exchanged", "expires_in": 300 }""");
+        var exchanger = Exchanger(handler, Secret);
+        var confirmToken = new Microsoft.IdentityModel.JsonWebTokens.JsonWebTokenHandler().CreateToken(
+            new Microsoft.IdentityModel.Tokens.SecurityTokenDescriptor
+            {
+                Claims = new Dictionary<string, object>
+                {
+                    ["sub"] = "user-1", ["act"] = AgentClient, ["octo_proposal"] = "p1:" + new string('a', 64)
+                }
+            });
+
+        await exchanger.ExchangeAsync(confirmToken, Tenant, TestContext.Current.CancellationToken);
+        await exchanger.ExchangeAsync(confirmToken, Tenant, TestContext.Current.CancellationToken);
+
+        handler.Bodies.Should().HaveCount(2, "every use of a confirm token goes to identity");
+        AgentTokenExchanger.IsConfirmToken(confirmToken).Should().BeTrue();
+        AgentTokenExchanger.IsConfirmToken(AgentToken).Should().BeFalse();
+    }
+
     [Fact]
     public async Task Exchanger_WithoutASecret_ExchangesNothing()
     {

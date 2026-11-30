@@ -113,6 +113,9 @@ try
     builder.Services.AddSingleton<ITenantTokenExchanger, TenantTokenExchanger>();
     // AB#9729: agent tokens (octo_agent) are exchanged for octo_api tokens before any downstream call.
     builder.Services.AddSingleton<IAgentTokenExchanger, AgentTokenExchanger>();
+    // AB#8480: proposals of interactive agent runs (ActionRecord on system sessions) and the confirm-token path.
+    builder.Services.AddSingleton<IAgentProposalStore, AgentProposalStore>();
+    builder.Services.AddSingleton<AgentProposalFlow>();
     builder.Services.AddTransient<ITenantResolutionService, TenantResolutionService>();
     builder.Services.AddSingleton<IOctoServiceClientFactory, OctoServiceClientFactory>();
     // The one-time transfer key lifetime comes from Mcp:FileTransferKeyLifetime (validated at start).

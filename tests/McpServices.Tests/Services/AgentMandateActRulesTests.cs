@@ -246,4 +246,51 @@ public class AgentMandateActRulesTests
 
         decision.Code.Should().Be(AgentMandateGuard.NotAnAgent);
     }
+
+    // ---- AB#8480: confirm tokens and the log line ----------------------------------------------------------------
+
+    private const string Binding = "6751a0c2a9e3b1d4c5f60789:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// <summary>P7: a token carrying octo_run and octo_proposal is refused before anything else.</summary>
+    [Fact]
+    public async Task P7_RunAndProposalClaims_AreRefused()
+    {
+        _tenant.AddAgent("Builder", AgentClient, Low, ("update_entity", 1));
+        var caller = Delegated([AgentClient]) with { ProposalBinding = Binding, RunClaimCount = 1, ProposalClaimCount = 1 };
+
+        var decision = await CheckAsync(caller, "update_entity", McpRiskLevel.Medium);
+
+        decision.Code.Should().Be(AgentMandateGuard.InvalidActor);
+        _tenantsLookedUp.Should().BeEmpty("the token is refused before any lookup");
+    }
+
+    /// <summary>A confirm token (octo_proposal, no octo_run) is judged by the agent's mandate like a run token.</summary>
+    [Fact]
+    public async Task ConfirmToken_IsJudgedByTheAgentsMandate()
+    {
+        _tenant.WriteMode = 0; // Propose
+        _tenant.AddAgent("Builder", AgentClient, 1, ("update_entity", 1));
+        var caller = Delegated([AgentClient], runId: null) with { ProposalBinding = Binding, ProposalClaimCount = 1 };
+
+        var decision = await CheckAsync(caller, "update_entity", McpRiskLevel.Medium);
+
+        decision.Code.Should().Be(AgentMandateGuard.ProposeRequired,
+            "the filter then runs the pinned call; the guard itself never lets a Propose write through");
+        decision.AgentClientId.Should().Be(AgentClient);
+    }
+
+    /// <summary>L4: the log names the agent from act, never the presenting client, as the agent's client.</summary>
+    [Fact]
+    public async Task L4_TheLoggedAgentClient_IsTheActor_NotThePresenter()
+    {
+        _tenant.AddAgent("Builder", AgentClient, Low, ("query_entities", Low));
+        var caller = Delegated([AgentClient]);
+
+        var decision = await CheckAsync(caller, "query_entities");
+        var refusedEarly = AgentMandateDecision.Refuse(AgentMandateGuard.AgentDisabled, "off", "Builder");
+
+        AgentMandateFilter.AgentClientOf(caller, decision).Should().Be(AgentClient);
+        AgentMandateFilter.AgentClientOf(caller, refusedEarly).Should().Be(AgentClient);
+        AgentMandateFilter.AgentClientOf(caller, refusedEarly).Should().NotBe(AiServiceClient);
+    }
 }

@@ -339,8 +339,11 @@ internal static class McpSessionContext
         var agentToken = TryGetBearerHeader(server);
         // AB#5550: a user principal reaches the exchange only as a run-scoped delegated token (act + octo_run, admitted
         // by AgentMandateGuard); identity re-checks it and issues sub = user, act = agent, roles = agent ∩ user.
+        // AB#8480: a confirm token (octo_proposal) is exchanged the same way; the exchanger never caches its result.
         var delegatedRunToken = caller.IsUserPrincipal && caller.Actors is { Length: 1 } && !caller.ActMalformed &&
-                                !string.IsNullOrWhiteSpace(caller.RunId);
+                                !caller.BindingClaimsInvalid &&
+                                (!string.IsNullOrWhiteSpace(caller.RunId) ||
+                                 !string.IsNullOrWhiteSpace(caller.ProposalBinding));
         if ((caller.IsUserPrincipal && !delegatedRunToken) || string.IsNullOrWhiteSpace(caller.TenantId) ||
             agentToken == null)
         {

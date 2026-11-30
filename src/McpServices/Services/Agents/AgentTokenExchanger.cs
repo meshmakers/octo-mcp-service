@@ -30,7 +30,9 @@ public interface IAgentTokenExchanger
 ///     <see cref="McpServiceOptions.AgentExchangeClientSecret" /> in the agent's own tenant (<c>acr_values=tenant:T</c>),
 ///     scope <c>octo_api</c>. Identity issues a five-minute token for the agent client with <c>act</c> = the agent client
 ///     id. Results are kept per agent token (keyed by its SHA-256, never by the token text) until 30 seconds before they
-///     expire, so a run of tool calls costs one exchange per token lifetime; a failure is not cached.
+///     expire, so a run of tool calls costs one exchange per token lifetime; a failure is not cached. AB#8480: the
+///     result for a confirm token (<c>octo_proposal</c>) is never cached and never served from the cache, so a replayed
+///     confirm token reaches identity again and the stored proposal's state decides (single use, Security Office P1).
 /// </summary>
 internal sealed class AgentTokenExchanger(
     IHttpClientFactory httpClientFactory,
@@ -85,7 +87,8 @@ internal sealed class AgentTokenExchanger(
 
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(agentAccessToken)));
         var now = DateTime.UtcNow;
-        if (_cache.TryGetValue(key, out var cached) && cached.ExpiresAtUtc > now)
+        var cacheable = !IsConfirmToken(agentAccessToken);
+        if (cacheable && _cache.TryGetValue(key, out var cached) && cached.ExpiresAtUtc > now)
         {
             return cached.Token;
         }
@@ -153,12 +156,29 @@ internal sealed class AgentTokenExchanger(
             }
 
             var expiresAt = now.AddSeconds(tokenResponse.ExpiresIn) - ExpiryMargin;
-            if (expiresAt > now && _cache.Count < MaxCacheEntries)
+            if (cacheable && expiresAt > now && _cache.Count < MaxCacheEntries)
             {
                 _cache[key] = (tokenResponse.AccessToken, expiresAt);
             }
 
             return tokenResponse.AccessToken;
+        }
+    }
+
+    /// <summary>
+    ///     True when the token carries <c>octo_proposal</c>. Reads the payload only: the token reached MCP validated
+    ///     (signature, issuer, lifetime), so a confirm token is always a readable JWT.
+    /// </summary>
+    internal static bool IsConfirmToken(string token)
+    {
+        try
+        {
+            return new Microsoft.IdentityModel.JsonWebTokens.JsonWebToken(token).Claims
+                .Any(c => c.Type == ActorChain.ProposalClaimType);
+        }
+        catch (ArgumentException)
+        {
+            return false;
         }
     }
 

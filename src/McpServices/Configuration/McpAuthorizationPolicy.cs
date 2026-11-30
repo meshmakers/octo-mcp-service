@@ -107,8 +107,10 @@ internal static class McpAuthorizationPolicy
         }
 
         var hasSubject = principal.FindFirst("sub") != null || principal.FindFirst(ClaimTypes.NameIdentifier) != null;
+        // AB#8480: a confirm token (octo_proposal instead of octo_run) is the same shape.
         if (hasSubject && (principal.FindFirst(ActorChain.ActClaimType) == null ||
-                           principal.FindFirst(ActorChain.RunClaimType) == null))
+                           (principal.FindFirst(ActorChain.RunClaimType) == null &&
+                            principal.FindFirst(ActorChain.ProposalClaimType) == null)))
         {
             return false;
         }

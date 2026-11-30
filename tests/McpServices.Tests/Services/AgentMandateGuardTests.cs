@@ -553,7 +553,7 @@ public class AgentMandateGuardTests
 
         decision.Allowed.Should().BeFalse();
         decision.Code.Should().Be(AgentMandateGuard.ProposeRequired);
-        decision.Message.Should().Contain(tool).And.Contain("Builder").And.Contain("AB#8461/AB#8480");
+        decision.Message.Should().Contain(tool).And.Contain("Builder").And.Contain("only an interactive run (octo_run) records it as a proposal");
     }
 
     [Fact]

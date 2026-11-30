@@ -26,6 +26,9 @@ internal static class ActorChain
     /// <summary>The run claim of a run-scoped agent token (octo-identity-services <c>AgentRunConstants</c>).</summary>
     public const string RunClaimType = "octo_run";
 
+    /// <summary>AB#8480: the claim of a confirm token, <c>&lt;proposal id&gt;:&lt;payload hash&gt;</c>.</summary>
+    public const string ProposalClaimType = "octo_proposal";
+
     /// <summary>The deepest actor chain that is read; deeper chains are malformed.</summary>
     public const int MaxDepth = 8;
 

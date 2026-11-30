@@ -14,8 +14,13 @@ namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
 ///     The policy enforcement point of AB#9729: a <c>tools/call</c> request filter in front of every tool of this server
 ///     (static, dynamic and future ones alike). It runs <see cref="AgentMandateGuard" /> for the validated request
 ///     principal; a refusal returns an error result with the code and reason and the tool never runs. Callers that are
-///     no agent go straight to the tool. Every decision about an agent caller is logged (client id, tenant, tool, agent,
-///     outcome, code; refusals at Warning; no token content, no arguments).
+///     no agent go straight to the tool. Every decision about an agent caller is logged (the agent and its client from
+///     <c>client_id</c> or <c>act</c>, the presenting client, the run, tenant, tool, outcome, code; refusals at Warning; no
+///     token content, no arguments).
+///     <para>
+///     AB#8480: a run token's ProposeRequired becomes a stored proposal, and a confirm token (<c>octo_proposal</c>) runs
+///     only its pinned call (<see cref="AgentProposalFlow" />).
+///     </para>
 /// </summary>
 internal static class AgentMandateFilter
 {
@@ -29,18 +34,59 @@ internal static class AgentMandateFilter
             var toolName = context.Params?.Name ?? string.Empty;
             var services = context.Server.Services;
             var caller = McpCallerPrincipal.FromServer(context.Server);
+            var risk = RiskOf(services, toolName);
+            var flow = services?.GetService<AgentProposalFlow>();
+            IReadOnlyDictionary<string, JsonElement>? arguments = context.Params?.Arguments is { } args
+                ? new Dictionary<string, JsonElement>(args)
+                : null;
 
-            var decision = await AgentMandateGuard.CheckAsync(caller, toolName, RiskOf(services, toolName),
+            Task<AgentMandateDecision> CheckMandateAsync() => AgentMandateGuard.CheckAsync(caller, toolName, risk,
                 tenantId => FindTenantRepositoryAsync(services, tenantId), () => CkCache(services));
+
+            // AB#8480: a confirm token runs only the pinned call of its proposal; the hash of the call is compared before
+            // the mandate (AgentProposalFlow.ExecutePinnedAsync).
+            if (caller?.ProposalBinding != null || caller?.ProposalClaimCount > 0)
+            {
+                if (flow == null || caller.BindingClaimsInvalid)
+                {
+                    var refused = AgentMandateDecision.Refuse(AgentMandateGuard.InvalidActor,
+                        "The confirm token cannot be judged (octo_proposal repeated or with octo_run, or no proposal " +
+                        "flow); the call is refused (fail closed).");
+                    Log(services, caller, toolName, refused);
+                    return Refusal(toolName, refused);
+                }
+
+                var pinned = await flow.ExecutePinnedAsync(caller, toolName, arguments, async () =>
+                    {
+                        var mandate = await CheckMandateAsync();
+                        Log(services, caller, toolName, mandate);
+                        return mandate;
+                    }, ProposalBeforeValues.For(context.Server), () => next(context, cancellationToken).AsTask(),
+                    cancellationToken);
+                LogPinned(services, caller, toolName, pinned);
+                return pinned;
+            }
+
+            var decision = await CheckMandateAsync();
 
             if (decision.AgentName != null || !decision.Allowed)
             {
                 Log(services, caller, toolName, decision);
             }
 
-            return decision.Allowed
-                ? await next(context, cancellationToken)
-                : Refusal(toolName, decision);
+            if (decision.Allowed)
+            {
+                return await next(context, cancellationToken);
+            }
+
+            // AB#8480: an interactive run (octo_run) records a Propose-mode write as a proposal instead of a refusal.
+            if (decision.Code == AgentMandateGuard.ProposeRequired && flow != null && caller is { RunId: not null })
+            {
+                return await flow.ProposeAsync(caller, toolName, risk, arguments, decision,
+                    ProposalBeforeValues.For(context.Server), cancellationToken);
+            }
+
+            return Refusal(toolName, decision);
         };
 
     /// <summary>
@@ -137,17 +183,39 @@ internal static class AgentMandateFilter
             return;
         }
 
+        // AB#5550 (Security Office L4): the agent is named by its own client (client_id, or act for a delegated token);
+        // the presenting client is logged apart, never as the agent.
+        var agentClient = AgentClientOf(caller, decision);
         if (decision.Allowed)
         {
             logger.LogInformation(
-                "Agent mandate check: allowed tool {Tool} for agent {Agent} (client {ClientId}, tenant {TenantId})",
-                toolName, decision.AgentName, caller?.ClientId, caller?.TenantId);
+                "Agent mandate check: allowed tool {Tool} for agent {Agent} (agent client {AgentClientId}, presenting client {PresentingClientId}, user {UserId}, run {RunId}, tenant {TenantId})",
+                toolName, decision.AgentName, agentClient, caller?.ClientId, caller?.UserSubjectId, caller?.RunId,
+                caller?.TenantId);
         }
         else
         {
             logger.LogWarning(
-                "Agent mandate check: refused tool {Tool} with {Code} for agent {Agent} (client {ClientId}, tenant {TenantId})",
-                toolName, decision.Code, decision.AgentName, caller?.ClientId, caller?.TenantId);
+                "Agent mandate check: refused tool {Tool} with {Code} for agent {Agent} (agent client {AgentClientId}, presenting client {PresentingClientId}, user {UserId}, run {RunId}, tenant {TenantId})",
+                toolName, decision.Code, decision.AgentName, agentClient, caller?.ClientId, caller?.UserSubjectId,
+                caller?.RunId, caller?.TenantId);
         }
+    }
+
+    /// <summary>
+    ///     The agent's own client: the decision's, else the single actor of a delegated token, else <c>client_id</c>.
+    /// </summary>
+    internal static string? AgentClientOf(McpCallerPrincipal? caller, AgentMandateDecision decision) =>
+        decision.AgentClientId ?? (caller?.Actors is [var actor] ? actor : caller?.ClientId);
+
+    private static void LogPinned(IServiceProvider? services, McpCallerPrincipal? caller, string toolName,
+        CallToolResult result)
+    {
+        var logger = services?.GetService<ILoggerFactory>()?.CreateLogger(typeof(AgentMandateFilter).FullName!);
+        var (succeeded, _) = AgentProposalFlow.Outcome(result);
+        logger?.Log(succeeded ? LogLevel.Information : LogLevel.Warning,
+            "Confirmed proposal {ProposalBinding}: tool {Tool} {Outcome} for user {UserId} through agent client {AgentClientId} (presenting client {PresentingClientId}, tenant {TenantId})",
+            caller?.ProposalBinding, toolName, succeeded ? "executed" : "refused", caller?.UserSubjectId,
+            caller?.Actors is [var actor] ? actor : null, caller?.ClientId, caller?.TenantId);
     }
 }

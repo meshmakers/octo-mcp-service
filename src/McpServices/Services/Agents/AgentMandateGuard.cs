@@ -11,7 +11,10 @@ namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
 /// <param name="Code">Refusal code (<see cref="AgentMandateGuard" /> constants), null when allowed.</param>
 /// <param name="Message">Refusal reason for the caller, null when allowed.</param>
 /// <param name="AgentName">The name of the calling agent, null when the caller is no agent.</param>
-internal sealed record AgentMandateDecision(bool Allowed, string? Code, string? Message, string? AgentName)
+/// <param name="AgentClientId">AB#8480: the service-account client of the agent the decision is about (from
+/// <c>client_id</c> or <c>act</c>), null when the caller is no agent.</param>
+internal sealed record AgentMandateDecision(bool Allowed, string? Code, string? Message, string? AgentName,
+    string? AgentClientId = null)
 {
     public static readonly AgentMandateDecision NotAnAgent = new(true, null, null, null);
 
@@ -140,6 +143,13 @@ internal static class AgentMandateGuard
                 "the call is refused (fail closed).");
         }
 
+        // AB#8480: a token carries at most one octo_run or one octo_proposal, never both (identity issues neither so).
+        if (caller?.BindingClaimsInvalid == true)
+        {
+            return AgentMandateDecision.Refuse(InvalidActor,
+                "The token carries octo_run and octo_proposal, or one of them repeated; the call is refused (fail closed).");
+        }
+
         var hasAct = caller?.Actors is { Length: > 0 };
 
         // AB#9729: the agent scope is valid only for a client token whose client is an agent of the token's tenant. A
@@ -199,7 +209,9 @@ internal static class AgentMandateGuard
 
         // AB#5550: a delegated agent token (sub = user, act = agent) is valid only run-scoped. Identity issues it only
         // with one octo_run; without it the token is refused here as well as by the agent exchange.
-        if (decision.AgentName != null && caller is { IsUserPrincipal: true } && string.IsNullOrWhiteSpace(caller.RunId))
+        // AB#8480: a confirm token (one octo_proposal instead of octo_run) is the other admitted shape.
+        if (decision.AgentName != null && caller is { IsUserPrincipal: true } &&
+            string.IsNullOrWhiteSpace(caller.RunId) && string.IsNullOrWhiteSpace(caller.ProposalBinding))
         {
             return AgentMandateDecision.Refuse(InvalidActor,
                 $"The delegated token of agent '{decision.AgentName}' carries no single octo_run; a user's token acts " +
@@ -356,7 +368,7 @@ internal static class AgentMandateGuard
                 $"The mandate of {subject} cannot be read ({ex.GetType().Name}); the call is refused (fail closed).");
         }
 
-        return Judge(NameOf(agent), mandate, toolName, toolRisk);
+        return Judge(NameOf(agent), mandate, toolName, toolRisk) with { AgentClientId = AgentModel.ClientIdOf(agent) };
     }
 
     /// <summary>The grant and risk part of the check against one stored mandate.</summary>
@@ -406,9 +418,11 @@ internal static class AgentMandateGuard
         var writeMode = mandate.GetAttributeValueOrDefault("WriteMode");
         if (!IsReading(toolName, toolRisk) && (writeMode == null || AgentModel.ToInt(writeMode) != WriteModeDirect))
         {
+            // AB#8480: for a run token the filter turns this refusal into a stored proposal (AgentProposalFlow).
             return AgentMandateDecision.Refuse(ProposeRequired,
                 $"Agent '{agentName}' may not call '{toolName}': its mandate's write mode is Propose and the tool can " +
-                "change the tenant; proposal flow not available yet (AB#8461/AB#8480), so the call is refused.", agentName);
+                "change the tenant; only an interactive run (octo_run) records it as a proposal, so the call is refused.",
+                agentName);
         }
 
         return new AgentMandateDecision(true, null, null, agentName);
