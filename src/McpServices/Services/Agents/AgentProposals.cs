@@ -12,7 +12,7 @@ namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
 ///     The stored payload of a proposal (AB#8480): the pinned call (tool, canonical arguments, tenant, hash) and what a
 ///     person sees before confirming it. Serialized as JSON into the <c>AfterState</c> attribute of the
 ///     <c>System.Ai/ActionRecord</c>; the before-values go into <c>BeforeState</c> (<see cref="ProposalBefore" />).
-///     The AI service reads the same JSON (octo-ai-services <c>docs/concepts/agent-proposals.md</c>).
+///     The AI service reads the same JSON (octo-ai-services <c>docs/concepts/agent-conversations.md</c>).
 /// </summary>
 internal sealed record ProposalPayload
 {
