@@ -57,6 +57,42 @@ public class AgentTokenExchangeTests
             .Should().BeFalse();
     }
 
+    [Fact]
+    public void Transport_AdmitsARunScopedDelegatedToken_OnlyWithActAndRun()
+    {
+        // AB#5550: sub = user, client_id = the AI service's client, act = agent, octo_run, scope octo_agent.
+        McpAuthorizationPolicy.IsAgentClientToken(Delegated(act: AgentClient, run: "run-1")).Should().BeTrue();
+        McpAuthorizationPolicy.IsAgentClientToken(Delegated(act: AgentClient, run: null)).Should().BeFalse();
+        McpAuthorizationPolicy.IsAgentClientToken(Delegated(act: null, run: "run-1")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task DelegatedRunToken_IsExchanged_NeverSentItself()
+    {
+        var exchanger = new Mock<IAgentTokenExchanger>();
+        exchanger.Setup(e => e.ExchangeAsync(AgentToken, Tenant, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("octo-api-token-sub-user-act-agent");
+        var server = Server(Delegated(act: AgentClient, run: "run-1"), exchanger.Object);
+
+        var resolved = await McpSessionContext.ResolveAccessTokenAsync(server, TestContext.Current.CancellationToken);
+
+        resolved.AccessToken.Should().Be("octo-api-token-sub-user-act-agent");
+        exchanger.Verify(e => e.ExchangeAsync(AgentToken, Tenant, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task UserTokenWithTheAgentScope_WithoutARun_IsRefused_WithoutAnyExchange()
+    {
+        var exchanger = new Mock<IAgentTokenExchanger>();
+        var server = Server(Delegated(act: AgentClient, run: null), exchanger.Object);
+
+        var resolved = await McpSessionContext.ResolveAccessTokenAsync(server, TestContext.Current.CancellationToken);
+
+        resolved.AccessToken.Should().BeNull();
+        resolved.Error.Should().Be(Constants.AgentExchangeFailedError);
+        exchanger.VerifyNoOtherCalls();
+    }
+
     // ---------- the one exchange point ----------
 
     [Fact]
@@ -373,6 +409,26 @@ public class AgentTokenExchangeTests
         }
 
         claims.AddRange(scopes.Select(s => new Claim("scope", s)));
+        return new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer"));
+    }
+
+    private static ClaimsPrincipal Delegated(string? act, string? run)
+    {
+        var claims = new List<Claim>
+        {
+            new("tenant_id", Tenant), new(ClaimTypes.NameIdentifier, "user-1"), new("client_id", "octo-ai-adapter"),
+            new("scope", "octo_agent")
+        };
+        if (act != null)
+        {
+            claims.Add(new Claim("act", act));
+        }
+
+        if (run != null)
+        {
+            claims.Add(new Claim("octo_run", run));
+        }
+
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer"));
     }
 

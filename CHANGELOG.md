@@ -4,6 +4,18 @@
 
 ### Added
 
+- **The mandate guard keys on `act` (AB#5550, AB#6062).** A token whose `act` names an agent client of the token's
+  tenant is judged by that agent's mandate, also a run-scoped delegated token (sub = user, `client_id` = the AI service's
+  client, `act` = agent, `octo_run`): (i) the presenting client never counts as a caller with rights of its own (the AI
+  service's cross-tenant trust never applies to a token with `act`); (ii) in a nested RFC 8693 chain the mandate applies
+  when any actor is an agent; (iii) a malformed `act`, an `act` that names no agent of the tenant on a token with
+  `octo_agent` (unknown actor or an agent of another tenant), and a delegated agent token without one `octo_run` are
+  refused with `InvalidActor`, never read as "no act"; (iv) `client_id` and `act` naming different agents are refused
+  with `ConflictingAgents`. The MCP endpoints admit the run-scoped delegated token, and `McpSessionContext` exchanges it
+  through identity's agent exchange (roles = agent ∩ user, recomputed). Tokens without `act` and on-behalf-of tokens of
+  service accounts that are no agent are unchanged. Needs octo-identity-services with AB#5550 (agent exchange of a
+  run-scoped delegated token). Tests: `AgentMandateActRulesTests`, `AgentTokenExchangeTests`.
+
 - **`set_client_mirror_roles` and `get_client_mirror_roles` (AB#9926).** The roles a client hands to its mirrors in every
   child tenant (`Client.SetMirrorRoles-1`, System.Identity 3.9.0). `set_client_mirror_roles` (McpRisk High) is a dry run
   unless `dryRun` is false; the response has one row per child tenant (outcome, markers such as `WOULD-ADD` / `ADDED`,

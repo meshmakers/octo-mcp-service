@@ -91,8 +91,32 @@ long-term fix is read-only metadata on the tools themselves. For the seeded buil
 read and validation tools run; `import_ck_model`, `dry_run_pipeline` and `deploy_pipeline` are refused with
 `ProposeRequired`; identity and tenant tools are refused with `ToolNotGranted`.
 
+**`act` rules (AB#5550).** A token with an `act` claim (`ActorChain`: the flat client id identity issues, or a nested
+RFC 8693 object whose `client_id`/`sub` entries form the chain) is judged by the agents named in `client_id` and in every
+actor of the chain, in the token's tenant only:
+
+1. When `act` names an agent client, that agent's mandate applies, exactly as for its own client token. The presenting
+   client in `client_id` (for an interactive run: the AI service's client) never counts as a caller with rights of its
+   own, and the AI service's cross-tenant trust (`AiServiceClientTrust`) never applies to a token with `act`.
+2. Nested `act`: the mandate applies when any actor of the chain is an agent client.
+3. Fail closed (`InvalidActor`): several `act` claims, an empty value, a value with characters a client id does not have,
+   a JSON value that is no object, a chain without a `client_id`/`sub` or deeper than eight actors; an `act` that names no
+   agent of the token's tenant on a token with `octo_agent` (an unknown actor, or an agent of another tenant); a delegated
+   agent token (a `sub` and an agent in `act`) without exactly one `octo_run`.
+4. `client_id` and `act`, or two actors, naming different agents: refused (`ConflictingAgents`).
+
+A token without `act` is judged as before. An on-behalf-of token whose `act` names a service account that is no agent
+and that carries no `octo_agent` (AB#5026, for example the mesh adapter's `LlmMcpSession`) passes unchanged. A token of
+MCP's own agent exchange (`client_id` = `act` = agent, scope `octo_api`) is refused with `AgentScopeMissing`, so it never
+comes back in. The run-scoped delegated token passes the MCP endpoints (`McpAuthorizationPolicy.IsAgentClientToken`: a
+`sub` only together with `act` and `octo_run`) and is exchanged like an agent's client token; identity re-checks it and
+issues sub = user, `act` = agent, roles = agent ∩ user recomputed at the exchange (octo-identity-services
+`docs/cross-tenant-authentication.md`, "Agent exchange of a run-scoped delegated token").
+
 | Code | When |
 |---|---|
+| `InvalidActor` | AB#5550 rule (iii): the `act` claim cannot be read, names no agent of the token's tenant although the token carries `octo_agent`, or a delegated agent token carries no single `octo_run` |
+| `ConflictingAgents` | AB#5550 rule (iv): `client_id` and `act` (or two actors of the chain) name different agents |
 | `AgentDisabled` | The agent's `Enabled` is not `true` (kill switch; an absent value counts as disabled) |
 | `ToolNotGranted` | No grant of the mandate matches the tool |
 | `RiskAboveCeiling` | The tool's risk is above the matching grant's `MaxRisk` or above the mandate's `RiskCeiling` (the message says which) |
@@ -165,8 +189,8 @@ Invariant: a token of an agent's client is usable only through the MCP service a
   communication controller and the AI service (`HubException` `AgentTokenNotAccepted`), the inbound routes of the Mesh
   Adapter (`403`, `error_code="agent_token_not_accepted"`), the platform services and CK method calls on the bus
   (`METHOD_FORBIDDEN`, reason `agent-token-not-accepted`).
-- **Transport.** `McpAuthorizationPolicy` admits `octo_agent` only on a client token (no `sub`); a user token with
-  `octo_agent` only is refused at the endpoint, a user token that also carries `octo_api` passes the transport and is
+- **Transport.** `McpAuthorizationPolicy` admits `octo_agent` only on a client token (no `sub`) or a run-scoped delegated
+  token (a `sub` with `act` and `octo_run`, AB#5550); any other user token with `octo_agent` only is refused at the endpoint, a user token that also carries `octo_api` passes the transport and is
   refused by the agent check (`NotAnAgent`). Only the two MCP endpoints admit agent tokens (policy
   `McpEndpointPolicy`); the REST controllers of this service (system diagnostics, file transfer) keep the platform-scope
   policy `McpTransportPolicy`, so an agent token never reaches them.

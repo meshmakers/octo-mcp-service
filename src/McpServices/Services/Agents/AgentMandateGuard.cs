@@ -23,7 +23,8 @@ internal sealed record AgentMandateDecision(bool Allowed, string? Code, string? 
 ///     The static mandate check of AB#9729 (concept <c>tenant-builder-agent-concept.md</c> §3.4, without run token and
 ///     policy decision point): a caller whose <c>client_id</c> is the <c>ServiceAccountClientId</c> of an agent of its
 ///     own tenant (the token's <c>tenant_id</c>) may call a tool only when that agent is enabled and its mandate grants
-///     the tool at the tool's risk. Callers that are no agent pass unchanged.
+///     the tool at the tool's risk. Callers that are no agent pass unchanged. AB#5550: the same holds when the token's
+///     <c>act</c> names the agent (run-scoped delegated token); the four act rules are on <c>CheckActorsAsync</c>.
 ///     <para>
 ///     Order of the checks: agent found exactly once → <c>Enabled</c> is true (<see cref="AgentDisabled" />) → exactly one
 ///     readable <c>GovernedBy</c> mandate → a grant matches the tool (<see cref="ToolNotGranted" />) → tool risk ≤ the
@@ -112,6 +113,16 @@ internal static class AgentMandateGuard
     /// </summary>
     public const string ForbiddenForAgents = "ForbiddenForAgents";
 
+    /// <summary>
+    ///     AB#5550 rule (iii): the token's <c>act</c> cannot be read, names no agent of the token's tenant although the
+    ///     token carries the agent scope (unknown actor, or an agent of another tenant), or a delegated agent token
+    ///     carries no single <c>octo_run</c>. Never treated as "no act".
+    /// </summary>
+    public const string InvalidActor = "InvalidActor";
+
+    /// <summary>AB#5550 rule (iv): <c>client_id</c> and <c>act</c> (or two actors of the chain) name different agents.</summary>
+    public const string ConflictingAgents = "ConflictingAgents";
+
     /// <summary>Checks one tool call of <paramref name="caller" />.</summary>
     /// <param name="caller">The validated request principal, null when unauthenticated.</param>
     /// <param name="toolName">The tool the caller wants to run.</param>
@@ -121,13 +132,44 @@ internal static class AgentMandateGuard
     public static async Task<AgentMandateDecision> CheckAsync(McpCallerPrincipal? caller, string toolName,
         McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache)
     {
+        // AB#5550 rule (iii): an act that cannot be read is refused, whatever else the token carries.
+        if (caller?.ActMalformed == true)
+        {
+            return AgentMandateDecision.Refuse(InvalidActor,
+                "The token's act claim cannot be read (several act claims, an empty value or a malformed actor chain); " +
+                "the call is refused (fail closed).");
+        }
+
+        var hasAct = caller?.Actors is { Length: > 0 };
+
         // AB#9729: the agent scope is valid only for a client token whose client is an agent of the token's tenant. A
         // user token never acts as an agent, and a non-agent client with octo_agent is refused instead of passing as an
-        // ordinary caller.
-        if (caller?.HasAgentScope == true && caller.IsUserPrincipal)
+        // ordinary caller. AB#5550: the one exception is a run-scoped delegated token (sub = user, act = agent), judged
+        // by the act rules below.
+        if (caller?.HasAgentScope == true && caller.IsUserPrincipal && !hasAct)
         {
             return AgentMandateDecision.Refuse(NotAnAgent,
                 "A user token with the agent scope octo_agent is refused; the scope belongs to agent clients only.");
+        }
+
+        if (hasAct)
+        {
+            var actDecision = await CheckActorsAsync(caller!, toolName, toolRisk, tenantRepository, ckCache);
+            if (!ReferenceEquals(actDecision, AgentMandateDecision.NotAnAgent))
+            {
+                return Finish(caller, toolName, actDecision);
+            }
+
+            // No agent in client_id or act. With the agent scope that is an unknown actor or an agent of another tenant
+            // (rule iii); without it an ordinary on-behalf-of delegation of a service account (AB#5026), unchanged.
+            if (caller!.HasAgentScope)
+            {
+                return AgentMandateDecision.Refuse(InvalidActor,
+                    $"The token's act names no agent of tenant '{caller.TenantId}' although it carries the agent scope " +
+                    "octo_agent (unknown actor, or an agent of another tenant); the call is refused.");
+            }
+
+            return actDecision;
         }
 
         var decision = await CheckClientAsync(caller, toolName, toolRisk, tenantRepository, ckCache);
@@ -138,14 +180,30 @@ internal static class AgentMandateGuard
                 $"'{caller.TenantId}'; the call is refused.");
         }
 
+        return Finish(caller, toolName, decision);
+    }
+
+    /// <summary>The checks that hold for every decision about an agent, whichever claim named it.</summary>
+    private static AgentMandateDecision Finish(McpCallerPrincipal? caller, string toolName, AgentMandateDecision decision)
+    {
         // AB#9729: an agent's token must carry octo_agent. A token of an agent client with octo_api (a client created
         // before option A, or seeded with octo_api) would otherwise reach the platform APIs unexchanged and without act.
+        // The same holds for a token MCP's agent exchange issued (octo_api, act = agent): it never comes back in.
         if (decision.AgentName != null && caller?.HasAgentScope != true)
         {
             return AgentMandateDecision.Refuse(AgentScopeMissing,
                 $"The token of agent '{decision.AgentName}' (client '{caller?.ClientId}') does not carry the agent scope " +
                 "octo_agent; an agent client must hold octo_agent only (update its allowed scopes). The call is refused.",
                 decision.AgentName);
+        }
+
+        // AB#5550: a delegated agent token (sub = user, act = agent) is valid only run-scoped. Identity issues it only
+        // with one octo_run; without it the token is refused here as well as by the agent exchange.
+        if (decision.AgentName != null && caller is { IsUserPrincipal: true } && string.IsNullOrWhiteSpace(caller.RunId))
+        {
+            return AgentMandateDecision.Refuse(InvalidActor,
+                $"The delegated token of agent '{decision.AgentName}' carries no single octo_run; a user's token acts " +
+                "through an agent only run-scoped. The call is refused.", decision.AgentName);
         }
 
         // AB#9729: an agent never administers identity, agents, tenant backups, secrets or the LLM spend cap, so it can
@@ -162,20 +220,53 @@ internal static class AgentMandateGuard
         return decision;
     }
 
-    private static async Task<AgentMandateDecision> CheckClientAsync(McpCallerPrincipal? caller, string toolName,
+    /// <summary>
+    ///     AB#5550, the act rules: (i) when <c>act</c> names an agent client of the token's tenant, that agent's mandate
+    ///     applies, and the presenting client in <c>client_id</c> (e.g. the AI service's client) never counts as a caller
+    ///     with rights of its own; (ii) in a nested chain the mandate applies when any actor is an agent client; (iv)
+    ///     <c>client_id</c> and an actor, or two actors, naming different agents are refused. Returns
+    ///     <see cref="AgentMandateDecision.NotAnAgent" /> when neither <c>client_id</c> nor any actor is an agent.
+    /// </summary>
+    private static Task<AgentMandateDecision> CheckActorsAsync(McpCallerPrincipal caller, string toolName,
+        McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache)
+    {
+        var candidates = caller.Actors!.ToList();
+        if (!string.IsNullOrEmpty(caller.ClientId))
+        {
+            candidates.Add(caller.ClientId);
+        }
+
+        return JudgeCandidatesAsync(caller, candidates, $"act '{string.Join(" > ", caller.Actors!)}'", toolName,
+            toolRisk, tenantRepository, ckCache);
+    }
+
+    private static Task<AgentMandateDecision> CheckClientAsync(McpCallerPrincipal? caller, string toolName,
         McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache)
     {
         var clientId = caller?.ClientId;
         if (string.IsNullOrEmpty(clientId))
         {
             // No client: no agent. Unauthenticated calls are refused by the tools themselves.
-            return AgentMandateDecision.NotAnAgent;
+            return Task.FromResult(AgentMandateDecision.NotAnAgent);
         }
 
-        if (string.IsNullOrWhiteSpace(caller!.TenantId))
+        return JudgeCandidatesAsync(caller!, [clientId], $"client '{clientId}'", toolName, toolRisk, tenantRepository,
+            ckCache);
+    }
+
+    /// <summary>
+    ///     Finds the agents of the token's tenant whose service-account client is one of <paramref name="clientIds" />
+    ///     and judges the call against the mandate of the one agent found. Several distinct agents: refused
+    ///     (<see cref="ConflictingAgents" />); none: <see cref="AgentMandateDecision.NotAnAgent" />.
+    /// </summary>
+    private static async Task<AgentMandateDecision> JudgeCandidatesAsync(McpCallerPrincipal caller,
+        IReadOnlyList<string> clientIds, string subject, string toolName, McpRiskLevel toolRisk,
+        Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache)
+    {
+        if (string.IsNullOrWhiteSpace(caller.TenantId))
         {
             return AgentMandateDecision.Refuse(MandateUnavailable,
-                $"The token of client '{clientId}' carries no tenant_id, so it cannot be told whether it is an agent; " +
+                $"The token of {subject} carries no tenant_id, so it cannot be told whether it is an agent; " +
                 "the call is refused (fail closed).");
         }
 
@@ -194,10 +285,26 @@ internal static class AgentMandateGuard
 
             using var session = await repository.GetSessionAsync(RtSecurityContext.System);
             var agents = await AgentModel.ListAgentsAsync(repository, session);
-            var matches = agents
-                .Where(a => string.Equals(AgentModel.ClientIdOf(a), clientId, StringComparison.Ordinal))
-                .ToList();
-            if (matches.Count == 0)
+            var found = new Dictionary<string, RtEntity>(StringComparer.Ordinal);
+            foreach (var clientId in clientIds.Distinct(StringComparer.Ordinal))
+            {
+                var matches = agents
+                    .Where(a => string.Equals(AgentModel.ClientIdOf(a), clientId, StringComparison.Ordinal))
+                    .ToList();
+                if (matches.Count > 1)
+                {
+                    return AgentMandateDecision.Refuse(MandateUnavailable,
+                        $"Client '{clientId}' is the service account of {matches.Count} agents; the mandate is ambiguous " +
+                        "and the call is refused (fail closed).");
+                }
+
+                if (matches.Count == 1)
+                {
+                    found[matches[0].RtId.ToString()] = matches[0];
+                }
+            }
+
+            if (found.Count == 0)
             {
                 if (agents.Count >= AgentModel.MaxAgents)
                 {
@@ -209,14 +316,14 @@ internal static class AgentMandateGuard
                 return AgentMandateDecision.NotAnAgent;
             }
 
-            if (matches.Count > 1)
+            if (found.Count > 1)
             {
-                return AgentMandateDecision.Refuse(MandateUnavailable,
-                    $"Client '{clientId}' is the service account of {matches.Count} agents; the mandate is ambiguous and " +
-                    "the call is refused (fail closed).");
+                return AgentMandateDecision.Refuse(ConflictingAgents,
+                    $"The token names {found.Count} different agents ({string.Join(", ", found.Values.Select(NameOf))}) " +
+                    "in client_id and act; the call is refused.");
             }
 
-            agent = matches[0];
+            agent = found.Values.Single();
             var agentName = NameOf(agent);
             if (agent.GetAttributeValueOrDefault("Enabled") is not true)
             {
@@ -246,7 +353,7 @@ internal static class AgentMandateGuard
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return AgentMandateDecision.Refuse(MandateUnavailable,
-                $"The mandate of client '{clientId}' cannot be read ({ex.GetType().Name}); the call is refused (fail closed).");
+                $"The mandate of {subject} cannot be read ({ex.GetType().Name}); the call is refused (fail closed).");
         }
 
         return Judge(NameOf(agent), mandate, toolName, toolRisk);

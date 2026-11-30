@@ -29,13 +29,26 @@ namespace Meshmakers.Octo.Backend.McpServices.Services;
 /// <param name="TenantId">The <c>tenant_id</c> claim, i.e. the tenant the caller is homed in.</param>
 /// <param name="Roles">Role claim values, de-duplicated across both claim spellings.</param>
 /// <param name="Scopes">Scope values of the token (both wire forms, AB#9729); empty when unknown.</param>
+/// <param name="Actors">
+///     AB#5550: the client ids named by the token's <c>act</c> claim, outermost actor first (the flat string identity
+///     issues, or every <c>client_id</c>/<c>sub</c> of a nested RFC 8693 object); empty when the token has no
+///     <c>act</c>. See <see cref="ActorChain" />.
+/// </param>
+/// <param name="ActMalformed">AB#5550: the token carries an <c>act</c> claim that cannot be read (fail closed).</param>
+/// <param name="RunId">AB#5550: the <c>octo_run</c> claim of a run-scoped agent token, null when absent.</param>
 internal sealed record McpCallerPrincipal(
     string? UserSubjectId,
     string? ClientId,
     string? TenantId,
     string[] Roles,
-    string[]? Scopes = null)
+    string[]? Scopes = null,
+    string[]? Actors = null,
+    bool ActMalformed = false,
+    string? RunId = null)
 {
+    /// <summary>AB#5550: the token carries an <c>act</c> claim (readable or not).</summary>
+    public bool HasAct => ActMalformed || Actors is { Length: > 0 };
+
     /// <summary>
     ///     AB#9729: the token carries the agent scope <see cref="Constants.AgentScope" />. Such a token opens no platform
     ///     API: MCP admits it only when its client is an agent of the token's tenant (<c>AgentMandateGuard</c>) and
@@ -132,6 +145,10 @@ internal sealed record McpCallerPrincipal(
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        return new McpCallerPrincipal(userSubjectId, clientId, tenantId, roles, scopes);
+        var (actors, actMalformed) = ActorChain.Parse(user.FindAll(ActorChain.ActClaimType).ToList());
+        var runClaims = user.FindAll(ActorChain.RunClaimType).Select(c => c.Value).ToList();
+
+        return new McpCallerPrincipal(userSubjectId, clientId, tenantId, roles, scopes, actors, actMalformed,
+            runClaims.Count == 1 ? runClaims[0] : null);
     }
 }

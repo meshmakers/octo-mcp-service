@@ -326,7 +326,10 @@ internal static class McpSessionContext
     /// <summary>
     ///     AB#9729, the one place where an agent token is turned into a platform token: the agent's request token (scope
     ///     <c>octo_agent</c>, which no platform API accepts) is exchanged by <see cref="IAgentTokenExchanger" /> for a
-    ///     short-lived <c>octo_api</c> token of the agent client with <c>act</c> = the agent client id. The session store is
+    ///     short-lived <c>octo_api</c> token of the agent client with <c>act</c> = the agent client id. AB#5550: a
+    ///     run-scoped delegated token (sub = user, one flat <c>act</c> = agent, <c>octo_run</c>) is exchanged the same way;
+    ///     identity returns sub = user, act = agent and roles = agent ∩ user recomputed at exchange time. Every other user
+    ///     token with the agent scope is refused. The session store is
     ///     not consulted (an agent never logs in through the device flow), and the agent token itself is never returned:
     ///     no exchange (no secret configured, identity refused or unreachable) means the call is refused.
     /// </summary>
@@ -334,7 +337,12 @@ internal static class McpSessionContext
         McpCallerPrincipal caller, CancellationToken cancellationToken)
     {
         var agentToken = TryGetBearerHeader(server);
-        if (caller.IsUserPrincipal || string.IsNullOrWhiteSpace(caller.TenantId) || agentToken == null)
+        // AB#5550: a user principal reaches the exchange only as a run-scoped delegated token (act + octo_run, admitted
+        // by AgentMandateGuard); identity re-checks it and issues sub = user, act = agent, roles = agent ∩ user.
+        var delegatedRunToken = caller.IsUserPrincipal && caller.Actors is { Length: 1 } && !caller.ActMalformed &&
+                                !string.IsNullOrWhiteSpace(caller.RunId);
+        if ((caller.IsUserPrincipal && !delegatedRunToken) || string.IsNullOrWhiteSpace(caller.TenantId) ||
+            agentToken == null)
         {
             return new SessionAccessToken(null, Constants.AgentExchangeFailedError);
         }
