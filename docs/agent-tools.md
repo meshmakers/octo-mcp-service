@@ -170,8 +170,9 @@ tool with the stored arguments. `AgentProposalFlow.ExecutePinnedAsync` runs for 
 7. One atomic state change on the record's version (`executingBy` = the user) makes it single use; a second confirm
    loses here and runs nothing.
 8. The tool runs with the token's rights (agent ∩ confirming user, exchanged without cache, see below). Success records
-   Executed; a failure records Refused with `MissingRights` (the tool's message names a missing permission) or
-   `ExecutionFailed`.
+   Executed; a failure records Refused with `MissingRights` (the tool's message names a missing permission or 403, or
+   its error code is a role requirement of the platform such as `DataModelManagementRequired`, `...AdminRequired`,
+   `...RoleRequired`, or the message says "requires the role") or `ExecutionFailed`.
 
 Known limitation (v1, Security Office L7): steps 6 and 8 are two reads, not one transaction. A write of another caller
 between the stale check and the tool's own write is not detected, because the generic write tools take no expected

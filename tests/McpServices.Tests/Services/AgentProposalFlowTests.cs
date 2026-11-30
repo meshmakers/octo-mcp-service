@@ -304,6 +304,46 @@ public class AgentProposalFlowTests
         _store.Records[id].Payload!.OutcomeCode.Should().Be(AgentProposals.MissingRights);
     }
 
+    /// <summary>
+    ///     AB#5550 (lane e2e of AB#6062): the platform refuses a role with a stable code and the message "requires the role
+    ///     ...", e.g. import_ck_model without DataModelManagement; that is MissingRights, not ExecutionFailed.
+    /// </summary>
+    [Theory]
+    [InlineData("DataModelManagementRequired", "requires the role 'DataModelManagement'")]
+    [InlineData("StreamDataAdminRequired", "The archive needs a stream data administrator.")]
+    [InlineData(null, "This call requires the tenant role CommunicationManagement.")]
+    public async Task A9_PlatformRoleRefusal_IsMissingRights(string? errorCode, string errorMessage)
+    {
+        var (id, binding) = await ProposeAsync();
+        var body = new JsonObject { ["isSuccess"] = false, ["errorMessage"] = errorMessage };
+        if (errorCode != null)
+        {
+            body["errorCode"] = errorCode;
+        }
+
+        var result = await ConfirmAsync(binding, execute: () => Task.FromResult(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = body.ToJsonString() }]
+        }));
+
+        Code(result).Should().Be(AgentProposals.MissingRights);
+        _store.Records[id].Payload!.OutcomeCode.Should().Be(AgentProposals.MissingRights);
+    }
+
+    [Theory]
+    [InlineData("InputRequired", "pipelineDefinition is required.")]
+    [InlineData("CK_MODEL_COMPILE_FAILED", "The model does not compile.")]
+    public void OtherErrorCodes_AreNoRightsRefusal(string errorCode, string errorMessage)
+    {
+        var (_, summary) = AgentProposalFlow.Outcome(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = new JsonObject
+                { ["isSuccess"] = false, ["errorCode"] = errorCode, ["errorMessage"] = errorMessage }.ToJsonString() }]
+        });
+
+        AgentProposalFlow.IsMissingRights(summary).Should().BeFalse();
+    }
+
     [Fact]
     public async Task ToolFailsForAnotherReason_IsExecutionFailed()
     {

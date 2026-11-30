@@ -239,7 +239,11 @@ internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeP
                 var isSuccess = obj["isSuccess"] ?? obj["IsSuccess"];
                 if (isSuccess is JsonValue v && v.TryGetValue<bool>(out var ok) && !ok)
                 {
-                    return (false, (obj["errorMessage"] ?? obj["ErrorMessage"])?.ToString() ?? text);
+                    // AB#5550: the stable error code goes in front of the message, so a role refusal of the platform
+                    // (e.g. DataModelManagementRequired, AB#8529) is classified as MissingRights below.
+                    var message = (obj["errorMessage"] ?? obj["ErrorMessage"])?.ToString() ?? text;
+                    var code = (obj["errorCode"] ?? obj["ErrorCode"])?.ToString();
+                    return (false, string.IsNullOrWhiteSpace(code) ? message : $"{code}: {message}");
                 }
             }
         }
@@ -251,10 +255,14 @@ internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeP
         return (true, text);
     }
 
-    /// <summary>Whether a failure text says the caller lacked the rights.</summary>
+    /// <summary>
+    ///     Whether a failure text says the caller lacked the rights: a permission or 403 wording, or a role requirement of
+    ///     the platform - its error codes <c>...ManagementRequired</c>, <c>...AdminRequired</c>, <c>...RoleRequired</c>
+    ///     (<c>TenantRoleRequirement</c>, AB#8529) or the message "requires the role".
+    /// </summary>
     internal static bool IsMissingRights(string? text) => text != null && MissingRightsPattern().IsMatch(text);
 
-    [GeneratedRegex(@"permission|not authori[sz]ed|unauthori[sz]ed|forbidden|access denied|missing right|no right|\b403\b",
+    [GeneratedRegex(@"permission|not authori[sz]ed|unauthori[sz]ed|forbidden|access denied|missing right|no right|\b403\b|\b\w*(?:Management|Admin|Role)Required\b|requires? the (?:tenant )?role",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex MissingRightsPattern();
 
