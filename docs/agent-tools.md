@@ -173,6 +173,12 @@ tool with the stored arguments. `AgentProposalFlow.ExecutePinnedAsync` runs for 
    Executed; a failure records Refused with `MissingRights` (the tool's message names a missing permission) or
    `ExecutionFailed`.
 
+Known limitation (v1, Security Office L7): steps 6 and 8 are two reads, not one transaction. A write of another caller
+between the stale check and the tool's own write is not detected, because the generic write tools take no expected
+version and the pinned arguments cannot get one added (the hash pins them). The knowledge tools that accept
+`expectedVersion` honour it when the proposal's arguments carry it. The window is the few milliseconds between the
+check and the write.
+
 The exchanger (`AgentTokenExchanger`) never caches the downstream token of a confirm token and never serves one from the
 cache, so a replayed confirm token reaches identity again; the record's state still refuses it. The proposal record is
 read by people only through the AI service's owner-checked conversation API.
