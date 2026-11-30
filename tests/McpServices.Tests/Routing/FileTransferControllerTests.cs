@@ -230,6 +230,39 @@ public sealed class FileTransferControllerTests : IAsyncLifetime
         await OwnerCanStillUpload(id, Alice);
     }
 
+    /// <summary>
+    ///     AB#5550 (Security Office L5): a run-scoped delegated agent token (sub = user, act = agent, octo_run, scope
+    ///     octo_agent) is a user principal, but the HTTP transfer endpoints refuse it: they require octo_api, which no
+    ///     agent token carries. Neither an upload into nor a download from the user's namespace works with it.
+    /// </summary>
+    [Theory]
+    [InlineData("octo_run", "run-1")]
+    [InlineData("octo_proposal", "6751a0c2a9e3b1d4c5f60999:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")]
+    public async Task Transfer_WithARunScopedAgentToken_IsForbidden(string bindingClaim, string bindingValue)
+    {
+        var id = ReserveFor(Alice, out var target);
+        var (downloadId, _) = RegisterFile([1, 2, 3]);
+        var exp = DateTime.UtcNow.AddMinutes(10);
+        var runToken = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
+            claims:
+            [
+                new Claim("tenant_id", "t1"), new Claim("sub", "alice"), new Claim("client_id", "octo-ai-service"),
+                new Claim("act", "system-ai-builder-agent"), new Claim(bindingClaim, bindingValue),
+                new Claim("scope", "octo_agent")
+            ],
+            notBefore: exp.AddMinutes(-20),
+            expires: exp,
+            signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256)));
+
+        var upload = await _http.SendAsync(Put(id, runToken), Ct);
+        var download = await _http.SendAsync(Get(downloadId, runToken), Ct);
+
+        upload.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        download.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        File.Exists(target).Should().BeFalse();
+        _store.GetDownload(downloadId, Alice.Principal).Should().NotBeNull("the entry stays for its owner");
+    }
+
     [Fact]
     public async Task Download_WithoutToken_Is401_AndTheEntryStays()
     {

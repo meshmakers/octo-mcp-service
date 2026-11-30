@@ -1,0 +1,118 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Meshmakers.Octo.Backend.McpServices.Tools;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using ModelContextProtocol.Server;
+
+namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
+
+/// <summary>
+///     The <see cref="ProposalBeforeReader" /> of a live request (AB#8480): reads the entity with the caller's own rights
+///     (<see cref="RuntimeSecurityContextResolver" />, the same context the entity tools use), so a proposal never shows
+///     a value the run could not read. Secret attributes are recorded as <c>{ "isSet": … }</c> only, never their value.
+///     Besides the changed attributes it records <c>name</c> (for the proposal card) and the entity's version.
+/// </summary>
+internal static class ProposalBeforeValues
+{
+    /// <summary>The reader bound to <paramref name="server" />'s current request.</summary>
+    public static ProposalBeforeReader For(McpServer server) => async (rtId, ckTypeId, attributes, tenantArgument) =>
+    {
+        var none = new ProposalBeforeEntity(rtId, ckTypeId, false, null, new Dictionary<string, JsonNode?>());
+        var services = server.Services!;
+        var tenantResolution = services.GetRequiredService<ITenantResolutionService>();
+        var security = await RuntimeSecurityContextResolver.ResolveAsync(server, tenantResolution, tenantArgument);
+        if (security.Error != null || !OctoObjectId.TryParse(rtId, out var objectId))
+        {
+            return none;
+        }
+
+        var repository = await tenantResolution.GetTenantRepositoryAsync(tenantArgument);
+        var ckCache = services.GetRequiredService<ICkCacheService>();
+        var type = await RuntimeEntityCrudTools.ResolveCkTypeAsync(ckCache, repository, ckTypeId);
+        if (type.Error != null)
+        {
+            return none;
+        }
+
+        using var session = await repository.GetSessionAsync(security.SecurityContext!);
+        RtEntity? entity;
+        try
+        {
+            entity = await repository.GetRtEntityByRtIdAsync(session,
+                new RtEntityId(new RtCkId<CkTypeId>(type.RtCkId), objectId));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return none;
+        }
+
+        if (entity == null)
+        {
+            return none;
+        }
+
+        var values = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+        foreach (var attribute in attributes.Append("name").Distinct(StringComparer.Ordinal))
+        {
+            var isSecret = SecretAttributePaths.IsSecretPath(ckCache, repository.TenantId, type.FullId, attribute);
+            var raw = Read(entity, attribute);
+            values[attribute] = isSecret ? new JsonObject { ["isSet"] = raw != null } : ToNode(raw);
+        }
+
+        return new ProposalBeforeEntity(rtId, ckTypeId, true, entity.RtVersion, values);
+    };
+
+    /// <summary>
+    ///     The <see cref="ProposalSecretPaths" /> of <paramref name="server" />'s current request: the secret attribute
+    ///     paths among the written ones, from the CK model of the tenant the call writes; null when the type cannot be
+    ///     resolved.
+    /// </summary>
+    public static ProposalSecretPaths SecretPathsFor(McpServer server) => async (ckTypeId, attributes, tenantArgument) =>
+    {
+        var services = server.Services!;
+        var tenantResolution = services.GetRequiredService<ITenantResolutionService>();
+        var repository = await tenantResolution.GetTenantRepositoryAsync(tenantArgument);
+        var ckCache = services.GetRequiredService<ICkCacheService>();
+        var type = await RuntimeEntityCrudTools.ResolveCkTypeAsync(ckCache, repository, ckTypeId);
+        if (type.Error != null)
+        {
+            return null;
+        }
+
+        return attributes
+            .Where(attribute => SecretAttributePaths.MayCarrySecret(ckCache, repository.TenantId, type.FullId, attribute))
+            .ToList();
+    };
+
+    private static object? Read(RtEntity entity, string attribute)
+    {
+        var value = entity.GetAttributeValueOrDefault(attribute);
+        if (value == null && attribute.Length > 0)
+        {
+            value = entity.GetAttributeValueOrDefault(char.ToUpperInvariant(attribute[0]) + attribute[1..]);
+        }
+
+        return value;
+    }
+
+    private static JsonNode? ToNode(object? value)
+    {
+        if (value == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.SerializeToNode(value, AgentProposals.JsonOptions);
+        }
+        catch (Exception ex) when (ex is NotSupportedException or JsonException or InvalidOperationException)
+        {
+            return JsonValue.Create(value.ToString());
+        }
+    }
+}

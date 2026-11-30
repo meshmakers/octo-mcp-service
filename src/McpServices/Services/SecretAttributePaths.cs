@@ -32,6 +32,50 @@ internal static class SecretAttributePaths
     }
 
     /// <summary>
+    ///     Returns true when a value written at <paramref name="path" /> can carry a secret (AB#6062, agent proposals):
+    ///     the attribute is <see cref="AttributeValueTypesDto.Secret" />, or a Record or RecordArray whose record type
+    ///     graph holds a Secret attribute at any depth (a whole record value such as
+    ///     <c>{ attributePath: "Endpoints", value: { Token: … } }</c>). A record type that cannot be read counts as
+    ///     carrying a secret (fail closed); an unknown attribute does not (the engine rejects the write).
+    /// </summary>
+    public static bool MayCarrySecret(ICkCacheService ckCache, string tenantId, string ckTypeId, string path)
+    {
+        if (!TryResolve(ckCache, tenantId, ckTypeId, path, out var attribute, out _))
+        {
+            return false;
+        }
+
+        return HoldsSecret(ckCache, tenantId, attribute!, new HashSet<string>(StringComparer.Ordinal));
+    }
+
+    private static bool HoldsSecret(ICkCacheService ckCache, string tenantId, CkTypeAttributeGraph attribute,
+        HashSet<string> visited)
+    {
+        if (attribute.ValueType == AttributeValueTypesDto.Secret)
+        {
+            return true;
+        }
+
+        if (attribute.ValueType is not (AttributeValueTypesDto.Record or AttributeValueTypesDto.RecordArray))
+        {
+            return false;
+        }
+
+        if (attribute.ValueCkRecordId == null ||
+            !ckCache.TryGetCkRecord(tenantId, attribute.ValueCkRecordId, out CkRecordGraph? record) || record == null)
+        {
+            return true;
+        }
+
+        if (!visited.Add(attribute.ValueCkRecordId.ToString()!))
+        {
+            return false;
+        }
+
+        return record.AllAttributesByName.Values.Any(member => HoldsSecret(ckCache, tenantId, member, visited));
+    }
+
+    /// <summary>
     ///     Resolves a top-level attribute name case-insensitively and returns its PascalCase name when it
     ///     exists on the type, otherwise the input unchanged (the engine reports unknown names).
     /// </summary>

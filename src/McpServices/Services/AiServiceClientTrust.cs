@@ -17,7 +17,10 @@ internal static class AiServiceClientTrust
     internal static bool IsTrustedPair(McpCallerPrincipal caller, string? aiClientId, string? systemTenantId)
     {
         aiClientId = aiClientId?.Trim();
+        // AB#5550 rule (i): a token with act is never the AI service acting with rights of its own - the actor's rules
+        // apply (AgentMandateGuard), so the cross-tenant trust of the pair never extends to it.
         return !caller.IsUserPrincipal
+               && !caller.HasAct
                && !string.IsNullOrWhiteSpace(systemTenantId)
                && !string.IsNullOrEmpty(aiClientId)
                && string.Equals(caller.TenantId, systemTenantId, StringComparison.OrdinalIgnoreCase)

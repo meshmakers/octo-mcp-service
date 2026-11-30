@@ -1,0 +1,960 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using FluentAssertions;
+using Meshmakers.Octo.Backend.McpServices.Models;
+using Meshmakers.Octo.Backend.McpServices.Services;
+using Meshmakers.Octo.Backend.McpServices.Services.Agents;
+using ModelContextProtocol.Protocol;
+using Xunit;
+
+namespace McpServices.Tests.Services;
+
+/// <summary>
+///     AB#8480, the proposal flow (Security Office conditions on AB#5550 comment 6706329, invariants P1-P8 on AB#8480):
+///     a run token's Propose-mode write becomes a stored proposal (abuse case A5, run check M2), and a confirm token runs
+///     exactly its pinned call once (P2 hash before the mandate, P5 single use, P6 no other call, P8 stale and expired,
+///     A9 missing rights, A13 replay and the runner's own token).
+/// </summary>
+public class AgentProposalFlowTests
+{
+    private const string Tenant = "tenant-a";
+    private const string User = "user-1";
+    private const string OtherUser = "user-2";
+    private const string AgentClient = "system-ai-builder-agent";
+    private const string AiServiceClient = "octo-ai-service";
+    private const string RunId = "6751a0c2a9e3b1d4c5f60789";
+    private const string EntityId = "6751a0c2a9e3b1d4c5f60001";
+
+    private readonly FakeProposalStore _store = new();
+    private readonly FakeTime _time = new(DateTimeOffset.Parse("2026-11-30T08:00:00Z"));
+    private int _executions;
+    private ulong _entityVersion = 7;
+    private string _entityName = "Pump 1";
+
+    private AgentProposalFlow Flow => new(_store, _time);
+
+    private static McpCallerPrincipal RunToken(string user = User) =>
+        new(user, AiServiceClient, Tenant, ["DataModelManagement"], ["octo_agent"], [AgentClient], false, RunId,
+            null, 1, 0);
+
+    private static McpCallerPrincipal ConfirmToken(string binding, string user = User) =>
+        new(user, AiServiceClient, Tenant, ["DataModelManagement"], ["octo_agent"], [AgentClient], false, null,
+            binding, 0, 1);
+
+    private static Dictionary<string, JsonElement> UpdateArgs(string value = "Pump 1b") =>
+        JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
+            $$"""{"ckTypeId":"Basic/Asset","rtId":"{{EntityId}}","entityData":[{"attributePath":"name","value":"{{value}}"}]}""")!;
+
+    private static readonly AgentMandateDecision ProposeRequired = AgentMandateDecision.Refuse(
+        AgentMandateGuard.ProposeRequired, "propose", "Builder");
+
+    private ProposalBeforeReader Reader => (rtId, ckTypeId, _, _) =>
+    {
+        _beforeReads++;
+        return Task.FromResult(new ProposalBeforeEntity(rtId, ckTypeId, true, _entityVersion,
+            new Dictionary<string, JsonNode?> { ["name"] = JsonValue.Create(_entityName) }));
+    };
+
+    private static readonly IReadOnlyCollection<string> NoSecretParameters = [];
+
+    private static readonly ProposalSecretPaths NoSecretPaths = (_, _, _) =>
+        Task.FromResult<IReadOnlyList<string>?>([]);
+
+    private int _beforeReads;
+
+    private Task<CallToolResult> ExecuteOk()
+    {
+        _executions++;
+        return Task.FromResult(new CallToolResult
+        { Content = [new TextContentBlock { Text = """{"isSuccess":true}""" }] });
+    }
+
+    private static Task<AgentMandateDecision> MandateAllowsPropose() => Task.FromResult(ProposeRequired);
+
+    private async Task<(string Id, string Binding)> ProposeAsync()
+    {
+        var result = await Flow.ProposeAsync(RunToken(), "update_entity", McpRiskLevel.Medium, UpdateArgs(),
+            ProposeRequired, Reader, NoSecretParameters, NoSecretPaths, CancellationToken.None);
+        result.IsError.Should().NotBe(true, Text(result));
+        var id = JsonNode.Parse(Text(result))!["proposalId"]!.GetValue<string>();
+        return (id, AgentProposals.Binding(id, _store.Records[id].Payload!.PayloadHash));
+    }
+
+    private Task<CallToolResult> ConfirmAsync(string binding, Dictionary<string, JsonElement>? args = null,
+        string user = User, Func<Task<AgentMandateDecision>>? mandate = null, Func<Task<CallToolResult>>? execute = null,
+        string tool = "update_entity") =>
+        Flow.ExecutePinnedAsync(ConfirmToken(binding, user), tool, args ?? UpdateArgs(), mandate ?? MandateAllowsPropose,
+            Reader, execute ?? ExecuteOk, CancellationToken.None);
+
+    private static string Text(CallToolResult result) =>
+        string.Join("", result.Content.OfType<TextContentBlock>().Select(c => c.Text));
+
+    private static string? Code(CallToolResult result) =>
+        result.IsError == true ? JsonNode.Parse(Text(result))!["errorCode"]?.GetValue<string>() : null;
+
+    // ---- canonical form and hash ----------------------------------------------------------------------------------
+
+    [Fact]
+    public void Canonicalize_IsIndependentOfKeyOrder_AndTheHashBindsTheTenant()
+    {
+        var a = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>("""{"b":{"y":1,"x":2},"a":[{"d":1,"c":2}]}""");
+        var b = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>("""{"a":[{"c":2,"d":1}],"b":{"x":2,"y":1}}""");
+
+        AgentProposals.Canonicalize(a).Should().Be(AgentProposals.Canonicalize(b));
+        AgentProposals.Hash(Tenant, "t", "{}").Should().NotBe(AgentProposals.Hash("tenant-b", "t", "{}"));
+        AgentProposals.Hash(Tenant, "t", "{}").Should().MatchRegex("^[0-9a-f]{64}$");
+    }
+
+    // ---- propose ---------------------------------------------------------------------------------------------------
+
+    /// <summary>A5: a granted write of a run token is stored as a proposal with a renderable payload; nothing runs.</summary>
+    [Fact]
+    public async Task A5_RunToken_Write_IsStoredAsProposal_AndNothingExecutes()
+    {
+        var (id, _) = await ProposeAsync();
+
+        var record = _store.Records[id];
+        record.Status.Should().Be(AgentProposals.StatusProposed);
+        record.RunId.Should().Be(RunId);
+        var payload = record.Payload!;
+        payload.ToolName.Should().Be("update_entity");
+        payload.TenantId.Should().Be(Tenant);
+        payload.UserId.Should().Be(User);
+        payload.AgentClientId.Should().Be(AgentClient);
+        payload.Risk.Should().Be("Medium");
+        payload.Affected.Should().ContainSingle().Which.Should().Be(new ProposalAffected(EntityId, "Basic/Asset", "Pump 1"));
+        payload.Changes.Should().ContainSingle();
+        payload.Changes[0].Attribute.Should().Be("name");
+        payload.Changes[0].Before!.GetValue<string>().Should().Be("Pump 1");
+        payload.Changes[0].After!.GetValue<string>().Should().Be("Pump 1b");
+        payload.PayloadHash.Should().Be(AgentProposals.Hash(Tenant, "update_entity", payload.Arguments));
+        payload.ExpiresAt.Should().Be(_time.GetUtcNow() + AgentProposals.Lifetime);
+        record.Before!.Entities.Should().ContainSingle().Which.RtVersion.Should().Be(7);
+        _executions.Should().Be(0, "a proposal never runs the tool");
+    }
+
+    /// <summary>M2: identity does not tie octo_run to a run; a run of another user creates nothing.</summary>
+    [Fact]
+    public async Task M2_RunTokenNamingAnotherUsersRun_CreatesNothing()
+    {
+        _store.RunOwner = OtherUser;
+
+        var result = await Flow.ProposeAsync(RunToken(), "update_entity", McpRiskLevel.Medium, UpdateArgs(),
+            ProposeRequired, Reader, NoSecretParameters, NoSecretPaths, CancellationToken.None);
+
+        Code(result).Should().Be(AgentMandateGuard.InvalidActor);
+        _store.Records.Should().BeEmpty();
+    }
+
+    /// <summary>Security Office P5: a call carrying secret values is never stored.</summary>
+    [Fact]
+    public async Task SecretArgumentTool_IsRefused_AndNotStored()
+    {
+        var result = await Flow.ProposeAsync(RunToken(), "set_entity_secrets", McpRiskLevel.High, UpdateArgs(),
+            ProposeRequired, Reader, NoSecretParameters, NoSecretPaths, CancellationToken.None);
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        _store.Records.Should().BeEmpty();
+    }
+
+    // ---- confirm ---------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Confirm_RunsThePinnedCallOnce_AndRecordsExecuted()
+    {
+        var (id, binding) = await ProposeAsync();
+
+        var result = await ConfirmAsync(binding);
+
+        result.IsError.Should().NotBe(true, Text(result));
+        _executions.Should().Be(1);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusExecuted);
+        _store.Records[id].DecidedBy.Should().Be(User);
+    }
+
+    /// <summary>P5/A13: a second confirm (a replay of the token, or a new token for the same proposal) is refused.</summary>
+    [Fact]
+    public async Task A13_Replay_IsRefused_SingleUse()
+    {
+        var (_, binding) = await ProposeAsync();
+        await ConfirmAsync(binding);
+
+        var replay = await ConfirmAsync(binding);
+
+        Code(replay).Should().Be(AgentProposals.ProposalExpired);
+        _executions.Should().Be(1);
+    }
+
+    /// <summary>P5: the atomic state change decides when two confirms race; the loser runs nothing.</summary>
+    [Fact]
+    public async Task P5_LostClaim_RunsNothing()
+    {
+        var (_, binding) = await ProposeAsync();
+        _store.FailNextUpdate = true;
+
+        var result = await ConfirmAsync(binding);
+
+        Code(result).Should().Be(AgentProposals.ProposalExpired);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>P2/P6: a confirm token runs no other call: other arguments are refused before the mandate.</summary>
+    [Fact]
+    public async Task P6_OtherArguments_AreRefused_BeforeTheMandate()
+    {
+        var (id, binding) = await ProposeAsync();
+        var mandateChecked = false;
+
+        var result = await ConfirmAsync(binding, UpdateArgs("Something else"), mandate: () =>
+        {
+            mandateChecked = true;
+            return MandateAllowsPropose();
+        });
+
+        Code(result).Should().Be(AgentProposals.ProposalMismatch);
+        mandateChecked.Should().BeFalse("the hash of the call is compared before the mandate");
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusProposed);
+    }
+
+    /// <summary>P6: a confirm token runs no other tool.</summary>
+    [Fact]
+    public async Task P6_OtherTool_IsRefused()
+    {
+        var (_, binding) = await ProposeAsync();
+
+        var result = await ConfirmAsync(binding, tool: "delete_entity");
+
+        Code(result).Should().Be(AgentProposals.ProposalMismatch);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>P3: a binding whose hash is not the stored one is refused (a tampered or foreign claim).</summary>
+    [Fact]
+    public async Task P3_BindingWithAnotherHash_IsRefused()
+    {
+        var (id, _) = await ProposeAsync();
+        var otherArgs = UpdateArgs("x");
+        var forged = AgentProposals.Binding(id,
+            AgentProposals.Hash(Tenant, "update_entity", AgentProposals.Canonicalize(otherArgs)));
+
+        var result = await ConfirmAsync(forged, otherArgs);
+
+        Code(result).Should().Be(AgentProposals.ProposalMismatch);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>P2/A9: a confirm token of another user than the proposal's owner runs nothing.</summary>
+    [Fact]
+    public async Task A9_ConfirmTokenOfAnotherUser_IsRefused()
+    {
+        var (_, binding) = await ProposeAsync();
+
+        var result = await ConfirmAsync(binding, user: OtherUser);
+
+        Code(result).Should().Be(AgentProposals.ProposalMismatch);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>P8/A9: the entity changed since the proposal: ProposalStale, nothing runs.</summary>
+    [Fact]
+    public async Task P8_ChangedEntity_IsStale()
+    {
+        var (id, binding) = await ProposeAsync();
+        _entityVersion = 8;
+
+        var result = await ConfirmAsync(binding);
+
+        Code(result).Should().Be(AgentProposals.ProposalStale);
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+        _store.Records[id].Payload!.OutcomeCode.Should().Be(AgentProposals.ProposalStale);
+    }
+
+    /// <summary>P8: a proposal past its lifetime: ProposalExpired.</summary>
+    [Fact]
+    public async Task P8_Expired_IsRefused()
+    {
+        var (id, binding) = await ProposeAsync();
+        _time.Advance(AgentProposals.Lifetime + TimeSpan.FromMinutes(1));
+
+        var result = await ConfirmAsync(binding);
+
+        Code(result).Should().Be(AgentProposals.ProposalExpired);
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+    }
+
+    /// <summary>A9: the agent lacks the right now (mandate refusal): MissingRights, nothing runs.</summary>
+    [Fact]
+    public async Task A9_AgentLacksTheRight_IsMissingRights()
+    {
+        var (id, binding) = await ProposeAsync();
+
+        var result = await ConfirmAsync(binding, mandate: () => Task.FromResult(
+            AgentMandateDecision.Refuse(AgentMandateGuard.ToolNotGranted, "not granted", "Builder")));
+
+        Code(result).Should().Be(AgentProposals.MissingRights);
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+    }
+
+    /// <summary>
+    ///     A tool the agent may never run (ForbiddenForAgents) is never executed on confirm, whoever confirms:
+    ///     MissingRights, nothing runs.
+    /// </summary>
+    [Fact]
+    public async Task Confirm_ForbiddenForAgents_IsMissingRights_AndRunsNothing()
+    {
+        var (id, binding) = await ProposeAsync();
+
+        var result = await ConfirmAsync(binding, mandate: () => Task.FromResult(
+            AgentMandateDecision.Refuse(AgentMandateGuard.ForbiddenForAgents, "forbidden for agents", "Builder")));
+
+        Code(result).Should().Be(AgentProposals.MissingRights);
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+    }
+
+    /// <summary>A9: the confirming user (agent ∩ user) lacks the right: the tool refuses as for the user: MissingRights.</summary>
+    [Fact]
+    public async Task A9_ToolRefusesForMissingPermission_IsMissingRights()
+    {
+        var (id, binding) = await ProposeAsync();
+
+        var result = await ConfirmAsync(binding, execute: () => Task.FromResult(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = """{"isSuccess":false,"errorMessage":"Access denied: no permission to update Basic/Asset"}""" }]
+        }));
+
+        Code(result).Should().Be(AgentProposals.MissingRights);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+        _store.Records[id].Payload!.OutcomeCode.Should().Be(AgentProposals.MissingRights);
+    }
+
+    /// <summary>
+    ///     AB#5550 (lane e2e of AB#6062): the platform refuses a role with a stable code and the message "requires the role
+    ///     ...", e.g. import_ck_model without DataModelManagement; that is MissingRights, not ExecutionFailed.
+    /// </summary>
+    [Theory]
+    [InlineData("DataModelManagementRequired", "requires the role 'DataModelManagement'")]
+    [InlineData("StreamDataAdminRequired", "The archive needs a stream data administrator.")]
+    [InlineData(null, "This call requires the tenant role CommunicationManagement.")]
+    public async Task A9_PlatformRoleRefusal_IsMissingRights(string? errorCode, string errorMessage)
+    {
+        var (id, binding) = await ProposeAsync();
+        var body = new JsonObject { ["isSuccess"] = false, ["errorMessage"] = errorMessage };
+        if (errorCode != null)
+        {
+            body["errorCode"] = errorCode;
+        }
+
+        var result = await ConfirmAsync(binding, execute: () => Task.FromResult(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = body.ToJsonString() }]
+        }));
+
+        Code(result).Should().Be(AgentProposals.MissingRights);
+        _store.Records[id].Payload!.OutcomeCode.Should().Be(AgentProposals.MissingRights);
+    }
+
+    [Theory]
+    [InlineData("InputRequired", "pipelineDefinition is required.")]
+    [InlineData("CK_MODEL_COMPILE_FAILED", "The model does not compile.")]
+    public void OtherErrorCodes_AreNoRightsRefusal(string errorCode, string errorMessage)
+    {
+        var (_, summary) = AgentProposalFlow.Outcome(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = new JsonObject
+                { ["isSuccess"] = false, ["errorCode"] = errorCode, ["errorMessage"] = errorMessage }.ToJsonString() }]
+        });
+
+        AgentProposalFlow.IsMissingRights(summary).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ToolFailsForAnotherReason_IsExecutionFailed()
+    {
+        var (id, binding) = await ProposeAsync();
+
+        var result = await ConfirmAsync(binding, execute: () => Task.FromResult(new CallToolResult
+        {
+            IsError = true,
+            Content = [new TextContentBlock { Text = "CK type validation failed" }]
+        }));
+
+        Code(result).Should().Be(AgentProposals.ExecutionFailed);
+        _store.Records[id].Payload!.OutcomeCode.Should().Be(AgentProposals.ExecutionFailed);
+    }
+
+    /// <summary>P7: a token that carries a run id is no confirm token.</summary>
+    [Fact]
+    public async Task P7_ConfirmTokenWithRun_IsRefused()
+    {
+        var (_, binding) = await ProposeAsync();
+        var caller = ConfirmToken(binding) with { RunId = RunId };
+
+        var result = await Flow.ExecutePinnedAsync(caller, "update_entity", UpdateArgs(), MandateAllowsPropose, Reader,
+            ExecuteOk, CancellationToken.None);
+
+        Code(result).Should().Be(AgentProposals.ProposalMismatch);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>
+    ///     A13: the runner presents its own run token (octo_run, no octo_proposal) on the pinned path with the exact call
+    ///     of an open proposal: no confirm credential, so the execute delegate is never reached and the proposal stays
+    ///     open.
+    /// </summary>
+    [Fact]
+    public async Task A13_RunToken_OnThePinnedPath_NeverExecutes()
+    {
+        var (id, binding) = await ProposeAsync();
+
+        var withoutBinding = await Flow.ExecutePinnedAsync(RunToken(), "update_entity", UpdateArgs(),
+            MandateAllowsPropose, Reader, ExecuteOk, CancellationToken.None);
+        var runTokenWithBinding = await Flow.ExecutePinnedAsync(RunToken() with { ProposalBinding = binding },
+            "update_entity", UpdateArgs(), MandateAllowsPropose, Reader, ExecuteOk, CancellationToken.None);
+
+        Code(withoutBinding).Should().Be(AgentProposals.ProposalMismatch);
+        Code(runTokenWithBinding).Should().Be(AgentProposals.ProposalMismatch);
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusProposed);
+    }
+
+    // ---- what a proposal never stores (Security Office P5, review of PR 114) -----------------------------------------
+
+    private const string Canary = "canary-secret-6062";
+
+    private Task<CallToolResult> ProposeWith(string tool, string argumentsJson,
+        IReadOnlyCollection<string>? secretParameters = null, ProposalSecretPaths? secretPaths = null) =>
+        Flow.ProposeAsync(RunToken(), tool, McpRiskLevel.Medium,
+            JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(argumentsJson), ProposeRequired, Reader,
+            secretParameters ?? NoSecretParameters, secretPaths ?? NoSecretPaths, CancellationToken.None);
+
+    private string StoredText() => JsonSerializer.Serialize(_store.Records.Values.Select(r => new { r.Payload, r.Before }));
+
+    /// <summary>
+    ///     A tool with a secret parameter (its schema description starts with SENSITIVE:) is never stored: the canary
+    ///     value appears nowhere in the store.
+    /// </summary>
+    [Theory]
+    [InlineData("add_client_credentials_client", "clientSecret")]
+    [InlineData("add_oauth_identity_provider", "clientSecret")]
+    [InlineData("create_user", "password")]
+    [InlineData("update_client_secret", "valueEncrypted")]
+    [InlineData("create_agent", "clientSecret")]
+    public async Task P5_ToolWithASecretParameter_IsRefused_AndNothingIsStored(string tool, string parameter)
+    {
+        var result = await ProposeWith(tool, $$"""{"{{parameter}}":"{{Canary}}","name":"x"}""", [parameter]);
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain(parameter).And.NotContain(Canary);
+        _store.Records.Should().BeEmpty();
+        StoredText().Should().NotContain(Canary);
+    }
+
+    /// <summary>A tool whose schema cannot be read (null) is refused, fail closed.</summary>
+    [Fact]
+    public async Task P5_ToolWithoutAReadableSchema_IsRefused()
+    {
+        var result = await Flow.ProposeAsync(RunToken(), "update_entity", McpRiskLevel.Medium, UpdateArgs(),
+            ProposeRequired, Reader, null, NoSecretPaths, CancellationToken.None);
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        _store.Records.Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     A secret attribute written through a generic entity tool (update_entity, create_entity) is never stored; an
+    ///     unresolvable type is refused too (its secret attributes are unknown).
+    /// </summary>
+    [Theory]
+    [InlineData("update_entity", true)]
+    [InlineData("create_entity", false)]
+    public async Task P5_SecretAttributeInEntityData_IsRefused_AndNothingIsStored(string tool, bool withRtId)
+    {
+        var target = withRtId ? $"\"rtId\":\"{EntityId}\"," : string.Empty;
+        var args = $$"""{{{target}}"ckTypeId":"Basic/Asset","entityData":[{"attributePath":"name","value":"Pump"},{"attributePath":"apiKey","value":"{{Canary}}"}]}""";
+        IReadOnlyList<string>? asked = null;
+
+        var result = await ProposeWith(tool, args, secretPaths: (type, attributes, _) =>
+        {
+            asked = attributes;
+            return Task.FromResult<IReadOnlyList<string>?>(attributes.Where(a => a == "apiKey").ToList());
+        });
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain("apiKey").And.NotContain(Canary);
+        asked.Should().BeEquivalentTo("name", "apiKey");
+        _store.Records.Should().BeEmpty();
+
+        var unresolved = await ProposeWith(tool, args,
+            secretPaths: (_, _, _) => Task.FromResult<IReadOnlyList<string>?>(null));
+        Code(unresolved).Should().Be(AgentMandateGuard.ProposeRequired);
+        _store.Records.Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     Product decision (security rating Low): a pipeline definition (the weaker pipeline SENSITIVE prefix,
+    ///     no secret parameter) stays proposable.
+    /// </summary>
+    [Fact]
+    public async Task PipelineDefinition_StaysProposable()
+    {
+        var result = await ProposeWith("deploy_pipeline",
+            """{"adapterId":"a1","pipelineId":"p1","pipelineDefinition":"triggers: []"}""");
+
+        result.IsError.Should().NotBe(true, Text(result));
+        _store.Records.Should().ContainSingle().Which.Value.Payload!.ToolName.Should().Be("deploy_pipeline");
+    }
+
+    // ---- key casing and ambiguous calls (Security Office, review of PR 114) ------------------------------------------
+
+    /// <summary>
+    ///     The target and the changes are read whatever the key casing, so the card shows the entity and the stale check
+    ///     runs: a change of the entity after the proposal is ProposalStale.
+    /// </summary>
+    [Fact]
+    public async Task KeyCasing_TargetAndChangesAreRead_AndTheStaleCheckRuns()
+    {
+        var args = $$"""{"CkTypeId":"Basic/Asset","RtId":"{{EntityId}}","EntityData":[{"AttributePath":"name","Value":"Pump 1b"}]}""";
+        var result = await ProposeWith("update_entity", args);
+        var id = JsonNode.Parse(Text(result))!["proposalId"]!.GetValue<string>();
+        var payload = _store.Records[id].Payload!;
+
+        payload.Affected.Should().ContainSingle().Which.RtId.Should().Be(EntityId);
+        payload.Changes.Should().ContainSingle().Which.Attribute.Should().Be("name");
+        _store.Records[id].Before!.Entities.Should().ContainSingle();
+
+        _entityVersion = 8;
+        var confirm = await Flow.ExecutePinnedAsync(ConfirmToken(AgentProposals.Binding(id, payload.PayloadHash)),
+            "update_entity", JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(args), MandateAllowsPropose,
+            Reader, ExecuteOk, CancellationToken.None);
+
+        Code(confirm).Should().Be(AgentProposals.ProposalStale);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>Keys that differ only in casing, or the same attribute twice, cannot be shown unambiguously: refused.</summary>
+    [Theory]
+    [InlineData("""{"ckTypeId":"Basic/Asset","rtId":"6751a0c2a9e3b1d4c5f60001","RtId":"6751a0c2a9e3b1d4c5f60002","entityData":[]}""")]
+    [InlineData("""{"ckTypeId":"Basic/Asset","rtId":"6751a0c2a9e3b1d4c5f60001","entityData":[{"attributePath":"name","AttributePath":"state","value":1}]}""")]
+    [InlineData("""{"ckTypeId":"Basic/Asset","rtId":"6751a0c2a9e3b1d4c5f60001","entityData":[{"attributePath":"name","value":"a"},{"attributePath":"Name","value":"b"}]}""")]
+    [InlineData("""{"ckTypeId":"Basic/Asset","rtId":"6751a0c2a9e3b1d4c5f60001","entityData":[{"value":"no path"}]}""")]
+    [InlineData("""{"ckTypeId":"Basic/Asset","rtId":"6751a0c2a9e3b1d4c5f60001","entityData":{"attributePath":"name"}}""")]
+    [InlineData("""{"rtId":"6751a0c2a9e3b1d4c5f60001","entityData":[{"attributePath":"name","value":"a"}]}""")]
+    [InlineData("""{"ckTypeId":7,"rtId":"6751a0c2a9e3b1d4c5f60001"}""")]
+    public async Task AmbiguousCall_IsRefused_AndNothingIsStored(string args)
+    {
+        var result = await ProposeWith("update_entity", args);
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain("cannot be shown unambiguously");
+        _store.Records.Should().BeEmpty();
+        _beforeReads.Should().Be(0);
+    }
+
+    /// <summary>
+    ///     A call that clears secret attributes is never proposed: the card shows no secret, so it could not show that a
+    ///     stored credential is cleared. An empty or null list is no clear and stays proposable.
+    /// </summary>
+    [Theory]
+    [InlineData("""["password"]""", false)]
+    [InlineData("""["Password","token"]""", false)]
+    [InlineData("""[]""", true)]
+    [InlineData("null", true)]
+    public async Task ClearSecretAttributes_IsNeverProposed(string cleared, bool proposable)
+    {
+        var args = $$"""{"ckTypeId":"Basic/Asset","rtId":"{{EntityId}}","entityData":[],"clearSecretAttributes":{{cleared}}}""";
+
+        var result = await ProposeWith("update_entity", args);
+
+        if (proposable)
+        {
+            _store.Records.Should().ContainSingle();
+            return;
+        }
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain("clears secret attributes");
+        _store.Records.Should().BeEmpty();
+        _beforeReads.Should().Be(0);
+    }
+
+    /// <summary>A call naming another tenant than the run's is refused before any lookup in that tenant.</summary>
+    [Theory]
+    [InlineData("tenant-b", false)]
+    [InlineData("Tenant-A", true)]
+    public async Task CallNamingAnotherTenant_IsRefused_BeforeAnyLookup(string tenantId, bool proposable)
+    {
+        var args = $$"""{"tenantId":"{{tenantId}}","ckTypeId":"Basic/Asset","rtId":"{{EntityId}}","entityData":[{"attributePath":"name","value":"x"}]}""";
+        var secretLookups = 0;
+
+        var result = await ProposeWith("update_entity", args, secretPaths: (_, _, _) =>
+        {
+            secretLookups++;
+            return Task.FromResult<IReadOnlyList<string>?>([]);
+        });
+
+        if (proposable)
+        {
+            _store.Records.Should().ContainSingle();
+            return;
+        }
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain("another tenant");
+        _store.Records.Should().BeEmpty();
+        _beforeReads.Should().Be(0);
+        secretLookups.Should().Be(0);
+    }
+
+    // ---- confirm: tampering, tenants, outcome --------------------------------------------------------------------------
+
+    /// <summary>
+    ///     A stored record whose arguments were changed after it was recorded (a write through another API) no longer
+    ///     matches its own hash: ProposalMismatch, nothing runs.
+    /// </summary>
+    [Fact]
+    public async Task TamperedStoredArguments_AreRefused()
+    {
+        var (id, binding) = await ProposeAsync();
+        var record = _store.Records[id];
+        var tampered = AgentProposals.Canonicalize(UpdateArgs("Tampered"));
+        _store.Records[id] = record with { Payload = record.Payload! with { Arguments = tampered } };
+
+        var result = await ConfirmAsync(binding, UpdateArgs("Tampered"));
+        var withOriginal = await ConfirmAsync(binding);
+
+        Code(result).Should().Be(AgentProposals.ProposalMismatch);
+        Code(withOriginal).Should().Be(AgentProposals.ProposalMismatch);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>A confirm token of tenant B for a proposal of tenant A runs nothing.</summary>
+    [Fact]
+    public async Task ConfirmTokenOfAnotherTenant_IsRefused()
+    {
+        var (id, binding) = await ProposeAsync();
+        var otherTenant = ConfirmToken(binding) with { TenantId = "tenant-b" };
+        var bindingForB = AgentProposals.Binding(id,
+            AgentProposals.Hash("tenant-b", "update_entity", AgentProposals.Canonicalize(UpdateArgs())));
+
+        var sameBinding = await Flow.ExecutePinnedAsync(otherTenant, "update_entity", UpdateArgs(), MandateAllowsPropose,
+            Reader, ExecuteOk, CancellationToken.None);
+        var rebound = await Flow.ExecutePinnedAsync(otherTenant with { ProposalBinding = bindingForB }, "update_entity",
+            UpdateArgs(), MandateAllowsPropose, Reader, ExecuteOk, CancellationToken.None);
+
+        Code(sameBinding).Should().Be(AgentProposals.ProposalMismatch);
+        Code(rebound).Should().Be(AgentProposals.ProposalMismatch);
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusProposed);
+    }
+
+    /// <summary>A stored payload naming another agent client or another tenant than the token is refused.</summary>
+    [Theory]
+    [InlineData("other-agent", Tenant)]
+    [InlineData(AgentClient, "tenant-b")]
+    public async Task StoredPayloadOfAnotherAgentOrTenant_IsRefused(string agentClient, string tenant)
+    {
+        var (id, binding) = await ProposeAsync();
+        var record = _store.Records[id];
+        _store.Records[id] = record with { Payload = record.Payload! with { AgentClientId = agentClient, TenantId = tenant } };
+
+        var result = await ConfirmAsync(binding);
+
+        Code(result).Should().Be(AgentProposals.ProposalMismatch);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>
+    ///     L7: the stale check runs after the mandate check, right before the single-use claim: a change made while the
+    ///     mandate is checked is still detected.
+    /// </summary>
+    [Fact]
+    public async Task L7_ChangeDuringTheMandateCheck_IsStale()
+    {
+        var (_, binding) = await ProposeAsync();
+
+        var result = await ConfirmAsync(binding, mandate: () =>
+        {
+            _entityVersion = 9;
+            return MandateAllowsPropose();
+        });
+
+        Code(result).Should().Be(AgentProposals.ProposalStale);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>
+    ///     Known limitation (Security Office, low, AB#10157): a proposal of a tool that names no entity records no
+    ///     before-values; a confirm runs exactly the pinned definition, once, and nothing else.
+    /// </summary>
+    [Fact]
+    public async Task NonEntityProposal_RunsExactlyThePinnedDefinition_Once()
+    {
+        const string args = """{"adapterId":"a1","pipelineId":"p1","pipelineDefinition":"triggers: []"}""";
+        var result = await ProposeWith("deploy_pipeline", args);
+        var id = JsonNode.Parse(Text(result))!["proposalId"]!.GetValue<string>();
+        var binding = AgentProposals.Binding(id, _store.Records[id].Payload!.PayloadHash);
+        _store.Records[id].Before!.Entities.Should().BeEmpty();
+
+        var other = await Flow.ExecutePinnedAsync(ConfirmToken(binding), "deploy_pipeline",
+            JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(args.Replace("triggers: []", "triggers: [x]")),
+            MandateAllowsPropose, Reader, ExecuteOk, CancellationToken.None);
+        var pinned = await Flow.ExecutePinnedAsync(ConfirmToken(binding), "deploy_pipeline",
+            JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(args), MandateAllowsPropose, Reader, ExecuteOk,
+            CancellationToken.None);
+
+        Code(other).Should().Be(AgentProposals.ProposalMismatch);
+        pinned.IsError.Should().NotBe(true, Text(pinned));
+        _executions.Should().Be(1);
+    }
+
+    /// <summary>
+    ///     The call has run, so a failing outcome write never turns the result into an error; the record stays closed
+    ///     (executingBy set) for every further confirm.
+    /// </summary>
+    [Fact]
+    public async Task OutcomeWriteThrows_TheExecutedResultIsStillReturned_AndTheRecordStaysClosed()
+    {
+        var (id, binding) = await ProposeAsync();
+        _store.ThrowAfterClaim = true;
+
+        var result = await ConfirmAsync(binding);
+        _store.ThrowAfterClaim = false;
+        var again = await ConfirmAsync(binding);
+
+        result.IsError.Should().NotBe(true, Text(result));
+        _executions.Should().Be(1);
+        _store.Records[id].Payload!.ExecutingBy.Should().Be(User);
+        Code(again).Should().Be(AgentProposals.ProposalExpired);
+        _executions.Should().Be(1);
+    }
+
+    /// <summary>
+    ///     The caller disconnects (its request is cancelled) after the pinned call ran: the outcome is still saved, the
+    ///     record ends Executed and is not left open.
+    /// </summary>
+    [Fact]
+    public async Task CallerCancelsAfterTheCallRan_TheOutcomeIsStillSaved()
+    {
+        var (id, binding) = await ProposeAsync();
+        using var request = new CancellationTokenSource();
+
+        var result = await Flow.ExecutePinnedAsync(ConfirmToken(binding), "update_entity", UpdateArgs(),
+            MandateAllowsPropose, Reader, async () =>
+            {
+                var ran = await ExecuteOk();
+                await request.CancelAsync();
+                return ran;
+            }, request.Token);
+
+        result.IsError.Should().NotBe(true, Text(result));
+        _executions.Should().Be(1);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusExecuted);
+    }
+
+    /// <summary>A version conflict on the outcome write is retried once with the version read again.</summary>
+    [Fact]
+    public async Task OutcomeWriteVersionConflict_IsRetriedOnce()
+    {
+        var (id, binding) = await ProposeAsync();
+        _store.FailUpdateAfterClaim = 1;
+
+        var result = await ConfirmAsync(binding);
+
+        result.IsError.Should().NotBe(true, Text(result));
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusExecuted);
+    }
+
+    /// <summary>
+    ///     The outcome summary is a fixed marker on success (never the tool's result) and the redacted error text on
+    ///     failure; a refused proposal keeps its hash, its arguments are emptied.
+    /// </summary>
+    [Fact]
+    public async Task OutcomeSummary_IsFixedOnSuccess_RedactedOnFailure_AndRefusedArgumentsArePurged()
+    {
+        var (ok, okBinding) = await ProposeAsync();
+        await ConfirmAsync(okBinding, execute: () =>
+        {
+            _executions++;
+            return Task.FromResult(new CallToolResult
+            { Content = [new TextContentBlock { Text = $$"""{"isSuccess":true,"token":"{{Canary}}"}""" }] });
+        });
+        _store.Records[ok].Payload!.OutcomeSummary.Should().Be(AgentProposals.ExecutedSummary);
+        _store.Records[ok].Payload!.Arguments.Should().NotBe(AgentProposals.PurgedArguments, "an executed call is audited");
+
+        _entityName = "Pump 2";
+        var (failed, failedBinding) = await ProposeAsync();
+        var result = await ConfirmAsync(failedBinding, execute: () => Task.FromResult(new CallToolResult
+        {
+            IsError = true,
+            Content = [new TextContentBlock { Text = "Call failed. Authorization: Bearer " + Canary }]
+        }));
+
+        Code(result).Should().Be(AgentProposals.ExecutionFailed);
+        Text(result).Should().NotContain(Canary);
+        var payload = _store.Records[failed].Payload!;
+        payload.OutcomeSummary.Should().NotContain(Canary);
+        payload.Arguments.Should().Be(AgentProposals.PurgedArguments);
+        payload.PayloadHash.Should().MatchRegex("^[0-9a-f]{64}$");
+    }
+
+    /// <summary>
+    ///     A MissingRights outcome purges the stored arguments like every other refusal, on both paths: the mandate
+    ///     refuses before the call (the agent lost the right) and the call itself refuses for a missing permission.
+    ///     Hash and metadata stay.
+    /// </summary>
+    [Fact]
+    public async Task MissingRightsProposals_ArePurged()
+    {
+        var (mandateRefused, mandateBinding) = await ProposeAsync();
+        var mandateResult = await ConfirmAsync(mandateBinding, mandate: () => Task.FromResult(
+            AgentMandateDecision.Refuse(AgentMandateGuard.ToolNotGranted, "not granted", "Builder")));
+
+        _entityName = "Pump 2";
+        var (toolRefused, toolBinding) = await ProposeAsync();
+        var toolResult = await ConfirmAsync(toolBinding, execute: () => Task.FromResult(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = """{"isSuccess":false,"errorMessage":"Access denied: no permission to update Basic/Asset"}""" }]
+        }));
+
+        Code(mandateResult).Should().Be(AgentProposals.MissingRights);
+        Code(toolResult).Should().Be(AgentProposals.MissingRights);
+        foreach (var id in new[] { mandateRefused, toolRefused })
+        {
+            var payload = _store.Records[id].Payload!;
+            _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+            payload.OutcomeCode.Should().Be(AgentProposals.MissingRights);
+            payload.Arguments.Should().Be(AgentProposals.PurgedArguments);
+            payload.PayloadHash.Should().MatchRegex("^[0-9a-f]{64}$");
+            payload.Title.Should().NotBeNullOrEmpty();
+        }
+    }
+
+    /// <summary>Expired and stale proposals keep their hash and metadata; their arguments are emptied.</summary>
+    [Fact]
+    public async Task ExpiredAndStaleProposals_ArePurged()
+    {
+        var (expired, expiredBinding) = await ProposeAsync();
+        _time.Advance(AgentProposals.Lifetime + TimeSpan.FromMinutes(1));
+        await ConfirmAsync(expiredBinding);
+
+        var (stale, staleBinding) = await ProposeAsync();
+        _entityVersion = 8;
+        await ConfirmAsync(staleBinding);
+
+        foreach (var id in new[] { expired, stale })
+        {
+            _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+            _store.Records[id].Payload!.Arguments.Should().Be(AgentProposals.PurgedArguments);
+            _store.Records[id].Payload!.Title.Should().NotBeNullOrEmpty();
+        }
+    }
+
+    /// <summary>
+    ///     A10 (AB#5550, MCP's part): a proposal holds no token. The run token's raw value is not known to the flow; the
+    ///     stored payload and before-values carry neither the canary token of the caller nor the confirm binding.
+    /// </summary>
+    [Fact]
+    public async Task A10_StoredProposal_HoldsNoTokenOrBinding()
+    {
+        var (id, binding) = await ProposeAsync();
+        await ConfirmAsync(binding);
+
+        var stored = StoredText();
+        stored.Should().NotContain(binding).And.NotContain("eyJ").And.NotContain("Bearer");
+        _store.Records[id].Payload!.UserId.Should().Be(User);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("p1")]
+    [InlineData("p1:abc")]
+    [InlineData("p1:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef")]
+    public void ParseBinding_RefusesMalformedValues(string? binding) =>
+        AgentProposals.ParseBinding(binding).Should().BeNull();
+
+    // ---- fakes -----------------------------------------------------------------------------------------------------
+
+    private sealed class FakeTime(DateTimeOffset now) : TimeProvider
+    {
+        private DateTimeOffset _now = now;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan by) => _now += by;
+    }
+
+    private sealed record FakeRecord(int Status, ulong Version, ProposalPayload? Payload, ProposalBefore? Before,
+        string RunId, string? DecidedBy);
+
+    private sealed class FakeProposalStore : IAgentProposalStore
+    {
+        public Dictionary<string, FakeRecord> Records { get; } = new();
+        public string RunOwner { get; set; } = User;
+        public bool FailNextUpdate { get; set; }
+        public bool ThrowAfterClaim { get; set; }
+        public int FailUpdateAfterClaim { get; set; }
+
+        public Task<ProposalRunCheck> CheckRunAsync(string tenantId, string runId, string userId, string agentClientId,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(runId == RunId && userId == RunOwner && agentClientId == AgentClient
+                ? new ProposalRunCheck(true, null)
+                : new ProposalRunCheck(false, "not this user's run"));
+
+        public Task<string> CreateAsync(string tenantId, ProposalPayload payload, ProposalBefore before,
+            string? targetRef, CancellationToken cancellationToken)
+        {
+            var id = $"{Records.Count + 1:D24}";
+            Records[id] = new FakeRecord(AgentProposals.StatusProposed, 1, payload, before, payload.RunId, null);
+            return Task.FromResult(id);
+        }
+
+        public Task<StoredProposal?> GetAsync(string tenantId, string proposalId, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Records.TryGetValue(proposalId, out var claimed) && claimed.Payload?.ExecutingBy != null && ThrowAfterClaim)
+            {
+                throw new InvalidOperationException("store unavailable");
+            }
+
+            return Task.FromResult(Records.TryGetValue(proposalId, out var r)
+                ? new StoredProposal(proposalId, r.Status, r.Version, r.Payload, r.Before)
+                : null);
+        }
+
+        public Task<bool> TryUpdateAsync(string tenantId, string proposalId, ulong expectedRtVersion, int status,
+            ProposalPayload payload, string? decidedBy, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (FailNextUpdate)
+            {
+                FailNextUpdate = false;
+                return Task.FromResult(false);
+            }
+
+            var r = Records[proposalId];
+            if (r.Payload?.ExecutingBy != null && FailUpdateAfterClaim > 0)
+            {
+                FailUpdateAfterClaim--;
+                Records[proposalId] = r with { Version = r.Version + 1 };
+                return Task.FromResult(false);
+            }
+
+            if (r.Version != expectedRtVersion)
+            {
+                return Task.FromResult(false);
+            }
+
+            Records[proposalId] = r with
+            {
+                Status = status,
+                Version = r.Version + 1,
+                Payload = payload,
+                DecidedBy = decidedBy ?? r.DecidedBy
+            };
+            return Task.FromResult(true);
+        }
+    }
+}

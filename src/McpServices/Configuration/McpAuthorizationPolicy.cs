@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Meshmakers.Octo.Backend.McpServices.Options;
+using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Services.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
 
@@ -92,13 +93,25 @@ internal static class McpAuthorizationPolicy
     ///     AB#9729: a client token (no <c>sub</c>) with the agent scope <see cref="Constants.AgentScope" /> also passes the
     ///     MCP endpoints (<see cref="EndpointPolicyName" />), never the REST controllers. It opens nothing by itself: <c>AgentMandateFilter</c> refuses every tool call of it unless its client
     ///     is an enabled agent of the token's tenant whose mandate grants the tool, and every downstream call uses the
-    ///     <c>octo_api</c> token MCP obtains by exchanging it. A user token with the agent scope does not pass here.
+    ///     <c>octo_api</c> token MCP obtains by exchanging it. A user token with the agent scope does not pass here -
+    ///     except, AB#5550, a run-scoped delegated token (a <c>sub</c>, a <c>client_id</c>, an <c>act</c> and an
+    ///     <c>octo_run</c> claim): <c>AgentMandateGuard</c> applies the mandate of the agent named in <c>act</c> and
+    ///     identity's agent exchange recomputes its roles (agent ∩ user).
     /// </summary>
     /// <param name="principal">The validated request principal.</param>
     public static bool IsAgentClientToken(ClaimsPrincipal? principal)
     {
-        if (principal == null || principal.FindFirst("sub") != null ||
-            principal.FindFirst(ClaimTypes.NameIdentifier) != null || principal.FindFirst("client_id") == null)
+        if (principal == null || principal.FindFirst("client_id") == null)
+        {
+            return false;
+        }
+
+        var hasSubject = principal.FindFirst("sub") != null || principal.FindFirst(ClaimTypes.NameIdentifier) != null;
+        // AB#8480: a confirm token (octo_proposal instead of octo_run) is the same shape; a token with both claims is
+        // neither and is refused here already (the mandate check refuses it too, InvalidActor).
+        var hasRun = principal.FindFirst(ActorChain.RunClaimType) != null;
+        var hasProposal = principal.FindFirst(ActorChain.ProposalClaimType) != null;
+        if (hasSubject && (principal.FindFirst(ActorChain.ActClaimType) == null || hasRun == hasProposal))
         {
             return false;
         }

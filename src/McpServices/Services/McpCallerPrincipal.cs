@@ -29,13 +29,39 @@ namespace Meshmakers.Octo.Backend.McpServices.Services;
 /// <param name="TenantId">The <c>tenant_id</c> claim, i.e. the tenant the caller is homed in.</param>
 /// <param name="Roles">Role claim values, de-duplicated across both claim spellings.</param>
 /// <param name="Scopes">Scope values of the token (both wire forms, AB#9729); empty when unknown.</param>
+/// <param name="Actors">
+///     AB#5550: the client ids named by the token's <c>act</c> claim, outermost actor first (the flat string identity
+///     issues, or every <c>client_id</c>/<c>sub</c> of a nested RFC 8693 object); empty when the token has no
+///     <c>act</c>. See <see cref="ActorChain" />.
+/// </param>
+/// <param name="ActMalformed">AB#5550: the token carries an <c>act</c> claim that cannot be read (fail closed).</param>
+/// <param name="RunId">AB#5550: the <c>octo_run</c> claim of a run-scoped agent token, null when absent.</param>
+/// <param name="ProposalBinding">
+///     AB#8480: the <c>octo_proposal</c> claim of a confirm token (<c>&lt;proposal id&gt;:&lt;hash&gt;</c>), null when
+///     absent or repeated.
+/// </param>
+/// <param name="RunClaimCount">AB#8480: how many <c>octo_run</c> claims the token carries (a repeated one is refused).</param>
+/// <param name="ProposalClaimCount">AB#8480: how many <c>octo_proposal</c> claims the token carries.</param>
 internal sealed record McpCallerPrincipal(
     string? UserSubjectId,
     string? ClientId,
     string? TenantId,
     string[] Roles,
-    string[]? Scopes = null)
+    string[]? Scopes = null,
+    string[]? Actors = null,
+    bool ActMalformed = false,
+    string? RunId = null,
+    string? ProposalBinding = null,
+    int RunClaimCount = 0,
+    int ProposalClaimCount = 0)
 {
+    /// <summary>AB#8480: the token carries both <c>octo_run</c> and <c>octo_proposal</c>, or one of them repeated.</summary>
+    public bool BindingClaimsInvalid =>
+        RunClaimCount > 1 || ProposalClaimCount > 1 || (RunClaimCount > 0 && ProposalClaimCount > 0);
+
+    /// <summary>AB#5550: the token carries an <c>act</c> claim (readable or not).</summary>
+    public bool HasAct => ActMalformed || Actors is { Length: > 0 };
+
     /// <summary>
     ///     AB#9729: the token carries the agent scope <see cref="Constants.AgentScope" />. Such a token opens no platform
     ///     API: MCP admits it only when its client is an agent of the token's tenant (<c>AgentMandateGuard</c>) and
@@ -132,6 +158,12 @@ internal sealed record McpCallerPrincipal(
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        return new McpCallerPrincipal(userSubjectId, clientId, tenantId, roles, scopes);
+        var (actors, actMalformed) = ActorChain.Parse(user.FindAll(ActorChain.ActClaimType).ToList());
+        var runClaims = user.FindAll(ActorChain.RunClaimType).Select(c => c.Value).ToList();
+        var proposalClaims = user.FindAll(ActorChain.ProposalClaimType).Select(c => c.Value).ToList();
+
+        return new McpCallerPrincipal(userSubjectId, clientId, tenantId, roles, scopes, actors, actMalformed,
+            runClaims.Count == 1 ? runClaims[0] : null, proposalClaims.Count == 1 ? proposalClaims[0] : null,
+            runClaims.Count, proposalClaims.Count);
     }
 }

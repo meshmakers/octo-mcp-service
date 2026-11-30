@@ -34,6 +34,7 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
     private readonly AgentMandateTestTenant _tenant = new(Tenant);
     private readonly Mock<ITenantResolutionService> _tenantResolution = new();
     private readonly DefaultHttpContext _httpContext = new();
+    private readonly RecordingProposalStore _proposals = new();
     private ServiceProvider? _services;
     private Task? _serverRun;
 
@@ -59,6 +60,8 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
         services.AddSingleton(_tenant.CkCache.Object);
         services.AddSingleton(_tenantResolution.Object);
         services.AddSingleton<IToolRiskRegistry, ToolRiskRegistry>();
+        services.AddSingleton<IAgentProposalStore>(_proposals);
+        services.AddSingleton<AgentProposalFlow>();
         services.AddMcpServer(McpServerSetup.ConfigureOptions)
             .WithStreamServerTransport(_clientToServer.Reader.AsStream(), _serverToClient.Writer.AsStream())
             .WithOctoCapabilities();
@@ -212,6 +215,51 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
         ("knowledge_search", 0), ("knowledge_get", 0)
     ];
 
+    /// <summary>
+    ///     AB#8480, abuse case A5 over the real MCP protocol: the run token of an interactive run (sub = user, act = the
+    ///     builder, octo_run) calling a granted writing tool gets a proposal: the tool does not run, one ActionRecord is
+    ///     stored, and the result names the proposal id the runner turns into a proposal event.
+    /// </summary>
+    [Fact]
+    public async Task A5_RunToken_GrantedWritingTool_IsRecordedAsProposal_AndTheToolDoesNotRun()
+    {
+        GivenTheSeededBuilder();
+        var claims = new List<Claim>
+        {
+            new("tenant_id", Tenant), new(ClaimTypes.NameIdentifier, "user-1"), new("client_id", "octo-ai-service"),
+            new("act", AgentClient), new("octo_run", "6751a0c2a9e3b1d4c5f60789"), new("scope", "octo_agent")
+        };
+        await using var client = await ConnectAsync(new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer")));
+
+        var result = await client.CallToolAsync("deploy_pipeline", new Dictionary<string, object?>(),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        result.IsError.Should().NotBe(true);
+        var text = result.Content.OfType<TextContentBlock>().Should().ContainSingle().Subject.Text;
+        JsonDocument.Parse(text).RootElement.GetProperty("proposalId").GetString().Should().Be("6751a0c2a9e3b1d4c5f60999");
+        var created = _proposals.Created.Should().ContainSingle().Subject;
+        created.ToolName.Should().Be("deploy_pipeline");
+        created.UserId.Should().Be("user-1");
+        created.AgentClientId.Should().Be(AgentClient);
+        created.RunId.Should().Be("6751a0c2a9e3b1d4c5f60789");
+        created.TenantId.Should().Be(Tenant);
+        ToolRan(false);
+    }
+
+    /// <summary>A plain agent client token (no octo_run) keeps the ProposeRequired refusal and stores nothing.</summary>
+    [Fact]
+    public async Task AgentClientToken_WithoutRun_StoresNoProposal()
+    {
+        GivenTheSeededBuilder();
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        var refusal = RefusalOf(await client.CallToolAsync("deploy_pipeline", new Dictionary<string, object?>(),
+            cancellationToken: TestContext.Current.CancellationToken));
+
+        refusal.GetProperty("errorCode").GetString().Should().Be(AgentMandateGuard.ProposeRequired);
+        _proposals.Created.Should().BeEmpty();
+    }
+
     private void GivenTheSeededBuilder()
     {
         _tenant.WriteMode = 0; // Propose
@@ -251,7 +299,7 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
             cancellationToken: TestContext.Current.CancellationToken));
 
         refusal.GetProperty("errorCode").GetString().Should().Be(AgentMandateGuard.ProposeRequired);
-        refusal.GetProperty("errorMessage").GetString().Should().Contain("proposal flow not available yet");
+        refusal.GetProperty("errorMessage").GetString().Should().Contain("only an interactive run (octo_run) records it as a proposal");
         ToolRan(false);
     }
 
@@ -267,6 +315,252 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
         var text = result.Content.OfType<TextContentBlock>().FirstOrDefault()?.Text ?? string.Empty;
         text.Should().NotContain(AgentMandateGuard.ToolNotGranted).And.NotContain(AgentMandateGuard.ProposeRequired)
             .And.NotContain(AgentMandateGuard.RiskAboveCeiling);
+    }
+
+    // ---- confirm tokens through the real filter and guard (AB#8480, review of PR 114) -----------------------------------
+
+    private const string RunId = "6751a0c2a9e3b1d4c5f60789";
+    private const string StoredProposalId = "6751a0c2a9e3b1d4c5f60aaa";
+
+    private static ClaimsPrincipal DelegatedToken(string bindingClaim, string bindingValue, string tenant = Tenant)
+    {
+        var claims = new List<Claim>
+        {
+            new("tenant_id", tenant), new(ClaimTypes.NameIdentifier, "user-1"), new("client_id", "octo-ai-service"),
+            new("act", AgentClient), new(bindingClaim, bindingValue), new("scope", "octo_agent")
+        };
+        return new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer"));
+    }
+
+    private static Dictionary<string, object?> EchoArgs(string message = "ping") => new() { ["message"] = message };
+
+    /// <summary>Stores an open proposal of user-1 through the builder for <paramref name="tool" /> and returns its binding.</summary>
+    private string GivenAStoredProposal(string tool, string argumentsJson)
+    {
+        var canonical = AgentProposals.Canonicalize(
+            JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(argumentsJson));
+        var hash = AgentProposals.Hash(Tenant, tool, canonical);
+        var now = DateTimeOffset.UtcNow;
+        _proposals.Seed(StoredProposalId, new ProposalPayload
+        {
+            ToolName = tool,
+            Arguments = canonical,
+            TenantId = Tenant,
+            PayloadHash = hash,
+            Title = $"Run {tool}",
+            Description = "test",
+            Affected = [],
+            Changes = [],
+            Risk = "Low",
+            RunId = RunId,
+            UserId = "user-1",
+            AgentClientId = AgentClient,
+            ProposedAt = now,
+            ExpiresAt = now.AddHours(1)
+        });
+        return AgentProposals.Binding(StoredProposalId, hash);
+    }
+
+    private void GivenTheBuilderWith(int writeMode, params (string Pattern, int? MaxRisk)[] grants)
+    {
+        _tenant.WriteMode = writeMode;
+        _tenant.AddAgent("Builder", AgentClient, 2, grants);
+    }
+
+    private int ToolRuns => _tenantResolution.Invocations.Count(i => i.Method.Name == "ResolveTenantId");
+
+    /// <summary>
+    ///     A confirm token with the matching call runs the tool once through the real filter and is recorded Executed;
+    ///     the same token again runs nothing (single use).
+    /// </summary>
+    [Fact]
+    public async Task ConfirmToken_MatchingCall_RunsOnce_AndIsRecordedExecuted()
+    {
+        GivenTheBuilderWith(0, ("Echo", 0));
+        var binding = GivenAStoredProposal("Echo", """{"message":"ping"}""");
+        await using var client = await ConnectAsync(DelegatedToken("octo_proposal", binding));
+
+        var result = await client.CallToolAsync("Echo", EchoArgs(), cancellationToken: TestContext.Current.CancellationToken);
+        var runsAfterFirst = ToolRuns;
+        var replay = RefusalOf(await client.CallToolAsync("Echo", EchoArgs(),
+            cancellationToken: TestContext.Current.CancellationToken));
+
+        result.IsError.Should().NotBe(true);
+        runsAfterFirst.Should().BeGreaterThan(0);
+        _proposals.StatusOf(StoredProposalId).Should().Be(AgentProposals.StatusExecuted);
+        replay.GetProperty("errorCode").GetString().Should().Be(AgentProposals.ProposalExpired);
+        ToolRuns.Should().Be(runsAfterFirst, "a replayed confirm runs nothing");
+    }
+
+    /// <summary>
+    ///     A confirm token runs only its pinned call: other arguments are refused and the tool does not run - under a
+    ///     Propose mandate and under a Direct one, where the guard alone would allow the call.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task ConfirmToken_OtherArguments_AreRefused_AndTheToolDoesNotRun(int writeMode)
+    {
+        GivenTheBuilderWith(writeMode, ("Echo", 0));
+        var binding = GivenAStoredProposal("Echo", """{"message":"ping"}""");
+        await using var client = await ConnectAsync(DelegatedToken("octo_proposal", binding));
+
+        var refusal = RefusalOf(await client.CallToolAsync("Echo", EchoArgs("pong"),
+            cancellationToken: TestContext.Current.CancellationToken));
+
+        refusal.GetProperty("errorCode").GetString().Should().Be(AgentProposals.ProposalMismatch);
+        _proposals.StatusOf(StoredProposalId).Should().Be(AgentProposals.StatusProposed);
+        ToolRan(false);
+    }
+
+    /// <summary>
+    ///     A proposal of a tool forbidden for agents (stored by any means) never runs on confirm: the real guard refuses
+    ///     it (ForbiddenForAgents), the confirm answers MissingRights, also under a Direct mandate whose grant matches.
+    /// </summary>
+    [Fact]
+    public async Task ConfirmToken_ForbiddenTool_RealGuard_IsMissingRights_AndTheToolDoesNotRun()
+    {
+        GivenTheBuilderWith(1, ("get_*", 2));
+        var binding = GivenAStoredProposal("get_clients", "{}");
+        await using var client = await ConnectAsync(DelegatedToken("octo_proposal", binding));
+
+        var refusal = RefusalOf(await client.CallToolAsync("get_clients", new Dictionary<string, object?>(),
+            cancellationToken: TestContext.Current.CancellationToken));
+
+        refusal.GetProperty("errorCode").GetString().Should().Be(AgentProposals.MissingRights);
+        refusal.GetProperty("errorMessage").GetString().Should().Contain(AgentMandateGuard.ForbiddenForAgents);
+        _proposals.StatusOf(StoredProposalId).Should().Be(AgentProposals.StatusRefused);
+        ToolRan(false);
+    }
+
+    /// <summary>
+    ///     A13 through the filter: the run token (octo_run, no octo_proposal) sending exactly the call of an open
+    ///     proposal never executes it - it is proposed again, the stored proposal stays open, the tool does not run.
+    /// </summary>
+    [Fact]
+    public async Task A13_RunToken_SendingAProposalsCall_NeverExecutesIt()
+    {
+        GivenTheSeededBuilder();
+        GivenAStoredProposal("deploy_pipeline", "{}");
+        await using var client = await ConnectAsync(DelegatedToken("octo_run", RunId));
+
+        var result = await client.CallToolAsync("deploy_pipeline", new Dictionary<string, object?>(),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        result.IsError.Should().NotBe(true);
+        JsonDocument.Parse(result.Content.OfType<TextContentBlock>().Single().Text).RootElement
+            .GetProperty("proposed").GetBoolean().Should().BeTrue();
+        _proposals.StatusOf(StoredProposalId).Should().Be(AgentProposals.StatusProposed);
+        ToolRan(false);
+    }
+
+    /// <summary>A token with both octo_run and octo_proposal is refused (InvalidActor); nothing runs or is stored.</summary>
+    [Fact]
+    public async Task TokenWithRunAndProposal_IsRefused_AndNothingRuns()
+    {
+        GivenTheBuilderWith(0, ("Echo", 0));
+        var binding = GivenAStoredProposal("Echo", """{"message":"ping"}""");
+        var claims = new List<Claim>
+        {
+            new("tenant_id", Tenant), new(ClaimTypes.NameIdentifier, "user-1"), new("client_id", "octo-ai-service"),
+            new("act", AgentClient), new("octo_run", RunId), new("octo_proposal", binding), new("scope", "octo_agent")
+        };
+        await using var client = await ConnectAsync(new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer")));
+
+        var refusal = RefusalOf(await client.CallToolAsync("Echo", EchoArgs(),
+            cancellationToken: TestContext.Current.CancellationToken));
+
+        refusal.GetProperty("errorCode").GetString().Should().Be(AgentMandateGuard.InvalidActor);
+        _proposals.StatusOf(StoredProposalId).Should().Be(AgentProposals.StatusProposed);
+        _proposals.Created.Should().BeEmpty();
+        ToolRan(false);
+    }
+
+    /// <summary>
+    ///     A run token and a confirm token read no MCP resource: the resources/read filter refuses them like the agent's
+    ///     own client (a confirm token is bound to its pinned call and reads nothing else).
+    /// </summary>
+    [Theory]
+    [InlineData("octo_run", "knowledge-page://tenant-a/getting-started")]
+    [InlineData("octo_run", "ck-schema://tenant-a/domain")]
+    [InlineData("octo_proposal", "knowledge-page://tenant-a/getting-started")]
+    [InlineData("octo_proposal", "ck-schema://tenant-a/domain")]
+    public async Task RunAndConfirmTokens_ResourceRead_IsRefused_AndTheResourceDoesNotRun(string claim, string uri)
+    {
+        GivenTheBuilderWith(0, ("knowledge_*", 2));
+        var value = claim == "octo_run" ? RunId : GivenAStoredProposal("Echo", """{"message":"ping"}""");
+        await using var client = await ConnectAsync(DelegatedToken(claim, value));
+
+        var act = () => client.ReadResourceAsync(uri, cancellationToken: TestContext.Current.CancellationToken).AsTask();
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should()
+            .Contain(AgentMandateGuard.ForbiddenForAgents);
+        ToolRan(false);
+    }
+
+    /// <summary>
+    ///     Product decision: a pipeline deploy with a definition stays proposable over the protocol (the secret
+    ///     parameter refusals are in AgentProposalFlowTests and SecretParameters_OfTheRealTools).
+    /// </summary>
+    [Fact]
+    public async Task RunToken_PipelineDefinition_IsProposed()
+    {
+        GivenTheBuilderWith(0, ("deploy_pipeline", 2));
+        await using var client = await ConnectAsync(DelegatedToken("octo_run", RunId));
+
+        var pipeline = await client.CallToolAsync("deploy_pipeline", new Dictionary<string, object?>
+        {
+            ["adapterId"] = "a1",
+            ["pipelineId"] = "p1",
+            ["pipelineDefinition"] = "triggers: []"
+        }, cancellationToken: TestContext.Current.CancellationToken);
+
+        pipeline.IsError.Should().NotBe(true);
+        _proposals.Created.Should().ContainSingle().Which.ToolName.Should().Be("deploy_pipeline");
+        ToolRan(false);
+    }
+
+    /// <summary>
+    ///     The secret parameters of every tool of the real server: the identity, secret and password parameters are found,
+    ///     the pipeline definition and input are not (they stay proposable).
+    /// </summary>
+    [Fact]
+    public async Task SecretParameters_OfTheRealTools()
+    {
+        await using var client = await ConnectAsync(Principal("user-1", null));
+        var tools = await client.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var secrets = tools.ToDictionary(t => t.Name, t => AgentProposals.SecretParametersOf(t.ProtocolTool.InputSchema));
+
+        secrets["create_agent"].Should().Contain("clientSecret");
+        secrets["add_client_credentials_client"].Should().Contain("clientSecret");
+        secrets["add_oauth_identity_provider"].Should().Contain("clientSecret");
+        secrets["add_azure_entra_id_identity_provider"].Should().Contain("clientSecret");
+        secrets["update_client_secret"].Should().Contain("valueEncrypted");
+        secrets["create_user"].Should().Contain("password");
+        secrets["reset_user_password"].Should().NotBeEmpty();
+        secrets["deploy_pipeline"].Should().BeEmpty();
+        secrets["execute_pipeline"].Should().BeEmpty();
+        secrets["update_entity"].Should().BeEmpty();
+        secrets["import_ck_model"].Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     A10 (AB#5550, MCP's part): a proposal stored from a run token holds neither the presented token nor any
+    ///     bearer value of the request.
+    /// </summary>
+    [Fact]
+    public async Task A10_StoredProposal_HoldsNoTokenOfTheRequest()
+    {
+        GivenTheSeededBuilder();
+        const string presented = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.canary-signature";
+        _httpContext.Request.Headers.Authorization = "Bearer " + presented;
+        await using var client = await ConnectAsync(DelegatedToken("octo_run", RunId));
+
+        await client.CallToolAsync("deploy_pipeline", new Dictionary<string, object?> { ["pipelineId"] = "p1" },
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        var stored = JsonSerializer.Serialize(_proposals.Created.Should().ContainSingle().Subject);
+        stored.Should().NotContain(presented).And.NotContain("canary-signature").And.NotContain("Bearer");
     }
 
     public async ValueTask DisposeAsync()
@@ -290,5 +584,51 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
         }
 
         _stop.Dispose();
+    }
+
+    /// <summary>
+    ///     Proposal store of the protocol tests: the run of user-1 through the builder is open; keeps creations and the
+    ///     seeded records with a version for the atomic state change.
+    /// </summary>
+    private sealed class RecordingProposalStore : IAgentProposalStore
+    {
+        private readonly Dictionary<string, (int Status, ulong Version, ProposalPayload Payload)> _records = new();
+
+        public List<ProposalPayload> Created { get; } = [];
+
+        public void Seed(string id, ProposalPayload payload) => _records[id] = (AgentProposals.StatusProposed, 1, payload);
+
+        public int? StatusOf(string id) => _records.TryGetValue(id, out var r) ? r.Status : null;
+
+        public Task<ProposalRunCheck> CheckRunAsync(string tenantId, string runId, string userId, string agentClientId,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(tenantId == Tenant && runId == "6751a0c2a9e3b1d4c5f60789" && userId == "user-1" &&
+                            agentClientId == AgentClient
+                ? new ProposalRunCheck(true, null)
+                : new ProposalRunCheck(false, "no such run"));
+
+        public Task<string> CreateAsync(string tenantId, ProposalPayload payload, ProposalBefore before,
+            string? targetRef, CancellationToken cancellationToken)
+        {
+            Created.Add(payload);
+            return Task.FromResult("6751a0c2a9e3b1d4c5f60999");
+        }
+
+        public Task<StoredProposal?> GetAsync(string tenantId, string proposalId, CancellationToken cancellationToken) =>
+            Task.FromResult(tenantId == Tenant && _records.TryGetValue(proposalId, out var r)
+                ? new StoredProposal(proposalId, r.Status, r.Version, r.Payload, new ProposalBefore([]))
+                : null);
+
+        public Task<bool> TryUpdateAsync(string tenantId, string proposalId, ulong expectedRtVersion, int status,
+            ProposalPayload payload, string? decidedBy, CancellationToken cancellationToken)
+        {
+            if (tenantId != Tenant || !_records.TryGetValue(proposalId, out var r) || r.Version != expectedRtVersion)
+            {
+                return Task.FromResult(false);
+            }
+
+            _records[proposalId] = (status, r.Version + 1, payload);
+            return Task.FromResult(true);
+        }
     }
 }
