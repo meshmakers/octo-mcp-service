@@ -747,6 +747,38 @@ public class AgentProposalFlowTests
         payload.PayloadHash.Should().MatchRegex("^[0-9a-f]{64}$");
     }
 
+    /// <summary>
+    ///     A MissingRights outcome purges the stored arguments like every other refusal, on both paths: the mandate
+    ///     refuses before the call (the agent lost the right) and the call itself refuses for a missing permission.
+    ///     Hash and metadata stay.
+    /// </summary>
+    [Fact]
+    public async Task MissingRightsProposals_ArePurged()
+    {
+        var (mandateRefused, mandateBinding) = await ProposeAsync();
+        var mandateResult = await ConfirmAsync(mandateBinding, mandate: () => Task.FromResult(
+            AgentMandateDecision.Refuse(AgentMandateGuard.ToolNotGranted, "not granted", "Builder")));
+
+        _entityName = "Pump 2";
+        var (toolRefused, toolBinding) = await ProposeAsync();
+        var toolResult = await ConfirmAsync(toolBinding, execute: () => Task.FromResult(new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = """{"isSuccess":false,"errorMessage":"Access denied: no permission to update Basic/Asset"}""" }]
+        }));
+
+        Code(mandateResult).Should().Be(AgentProposals.MissingRights);
+        Code(toolResult).Should().Be(AgentProposals.MissingRights);
+        foreach (var id in new[] { mandateRefused, toolRefused })
+        {
+            var payload = _store.Records[id].Payload!;
+            _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+            payload.OutcomeCode.Should().Be(AgentProposals.MissingRights);
+            payload.Arguments.Should().Be(AgentProposals.PurgedArguments);
+            payload.PayloadHash.Should().MatchRegex("^[0-9a-f]{64}$");
+            payload.Title.Should().NotBeNullOrEmpty();
+        }
+    }
+
     /// <summary>Expired and stale proposals keep their hash and metadata; their arguments are emptied.</summary>
     [Fact]
     public async Task ExpiredAndStaleProposals_ArePurged()
