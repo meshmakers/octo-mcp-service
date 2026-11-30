@@ -115,8 +115,8 @@ and that carries no `octo_agent` (AB#5026, for example the mesh adapter's `LlmMc
 MCP's own agent exchange (`client_id` = `act` = agent, scope `octo_api`) is refused with `AgentScopeMissing`, so it never
 comes back in. The run-scoped delegated token passes the MCP endpoints (`McpAuthorizationPolicy.IsAgentClientToken`: a
 `sub` only together with `act` and either `octo_run` or, for a confirm token, `octo_proposal`) and is exchanged like an agent's client token; identity re-checks it and
-issues sub = user, `act` = agent, roles = agent ∩ user recomputed at the exchange (octo-identity-services
-`docs/cross-tenant-authentication.md`, "Agent exchange of a run-scoped delegated token").
+issues sub = user, `act` = agent, roles = agent ∩ user recomputed at the exchange
+(`octo-identity-services/docs/cross-tenant-authentication.md`, "Agent exchange of a run-scoped delegated token").
 
 | Code | When |
 |---|---|
@@ -306,8 +306,8 @@ Invariant: a token of an agent's client is usable only through the MCP service a
   identity data on every start). **Without a secret** nothing is registered and every downstream call of an agent is
   refused (fail closed); MCP logs a warning per tenant at start.
 
-Identity's side (who may exchange, what the issued token carries): octo-identity-services
-`docs/cross-tenant-authentication.md`, "Agent token exchange".
+Identity's side (who may exchange, what the issued token carries):
+`octo-identity-services/docs/cross-tenant-authentication.md`, "Agent token exchange".
 
 ## Tests
 
