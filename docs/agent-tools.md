@@ -65,13 +65,17 @@ enabled); `true` switches the client on first and turns it off again when the ag
 
 `AgentMandateFilter` is a `tools/call` request filter in front of every tool of this server (registered in
 `McpServerSetup.WithOctoCapabilities`); `AgentMandateGuard` decides. A caller whose `client_id` is the
-`ServiceAccountClientId` of an agent in the token's own tenant (`tenant_id`) runs a tool only when the agent is enabled and
-its mandate grants the tool at the tool's risk (`IToolRiskRegistry`). This covers client-credentials and on-behalf-of
-tokens of the agent's client. Every other caller (people, octo-cli, Studio, other clients) is not affected. There is no
-run token and no policy decision point yet (concept §3.4, AB#8461): no argument constraints or change budget are enforced
-here, and no proposal is created. Until the proposal flow exists (AB#8461/AB#8480), write mode `Propose` is enforced as
-"no change without a proposal" (AB#9730): a mandate whose `WriteMode` is not `Direct` (Propose, or no value) runs only
-reading tools; every other tool is refused with `ProposeRequired`.
+`ServiceAccountClientId` of an agent in the token's own tenant (`tenant_id`), or a token whose `act` names such an agent
+(AB#5550: the run token and the confirm token of an interactive run, which the AI service's client presents; `act` rules
+below), runs a tool only when the agent is enabled and its mandate grants the tool at the tool's risk
+(`IToolRiskRegistry`). This covers client-credentials and on-behalf-of tokens of the agent's client. Every other caller
+(people, octo-cli, Studio, other clients) is not affected. There is no policy decision point yet (concept §3.4,
+AB#8461): no argument constraints or change budget are enforced here. Write mode `Propose` means "no change without a
+proposal" (AB#9730, AB#8480): under a mandate whose `WriteMode` is not `Direct` (Propose, or no value) a tool that is
+no reading tool gets `ProposeRequired`. A run token's call then becomes a stored proposal, and a confirm token runs only
+the pinned call of its proposal ([Proposals of interactive runs and confirm tokens](#proposals-of-interactive-runs-and-confirm-tokens-ab8480));
+every other agent token keeps the `ProposeRequired` refusal, and so does a call that may never be stored (secret
+parameters or attributes, an ambiguous call).
 
 Checks, in order: exactly one agent with the client id → `Enabled` is true → exactly one readable `GovernedBy` mandate → a
 grant matches the tool (exact name, or a prefix ending in one `*`; a bare `*`, a `*` elsewhere or an unknown `MaxRisk`
@@ -88,8 +92,9 @@ listed tool is renamed, removed or classified above Low. `dry_run_pipeline` stay
 pipeline and records an execution, and load nodes that are not retrofitted still fire their real side effect. So until
 AB#8461 the builder validates with `validate_ck_model`, `validate_blueprint` (AB#9371) and `validate_pipeline_definition`, without a dry run. The
 long-term fix is read-only metadata on the tools themselves. For the seeded builder agent (System.Ai.Builder, Propose) this means: the
-read and validation tools run; `import_ck_model`, `dry_run_pipeline` and `deploy_pipeline` are refused with
-`ProposeRequired`; identity and tenant tools are refused with `ToolNotGranted`.
+read and validation tools run; `import_ck_model` and `deploy_pipeline` become proposals for the run token of an
+interactive run and are refused with `ProposeRequired` for the agent's own client token; `dry_run_pipeline` and the
+identity and tenant tools are refused with `ToolNotGranted`.
 
 **`act` rules (AB#5550).** A token with an `act` claim (`ActorChain`: the flat client id identity issues, or a nested
 RFC 8693 object whose `client_id`/`sub` entries form the chain) is judged by the agents named in `client_id` and in every
@@ -123,7 +128,7 @@ issues sub = user, `act` = agent, roles = agent ∩ user recomputed at the excha
 | `NotAnAgent` | The token carries the agent scope `octo_agent`, but the caller is no agent of the token's tenant (user token, client that is no agent, tenant without agent types) |
 | `AgentScopeMissing` | The caller is an agent, but its token does not carry `octo_agent` (an agent client created before AB#9729 option A, or seeded with `octo_api`): such a token would reach the platform unexchanged and without `act`. Give the client the scope `octo_agent` only |
 | `ForbiddenForAgents` | The tool administers identity, agents, tenant backups, secrets or the LLM spend cap (every tool of the client, client secret, API scope and resource, role, user, group, identity provider, external user mapping, e-mail domain rule, cross-tenant grant, client overlay and admin provisioning tools, the agent tools, the tenant dump/restore and secret maintenance tools, and `get_ai_spend`/`set_ai_spend_cap`; `AgentForbiddenTools`). An agent never runs them, whatever its mandate grants or its client's roles: otherwise it could add `octo_api` or roles to its own client, take over `octo-mcpServices-agent-exchange` or create a client outside this check, restore an older, broader mandate or raise its own budget, and so raise its own mandate. This holds under a `Propose` mandate too: such a call never becomes a proposal, so no confirm can run it with the confirming user's rights |
-| `ProposeRequired` | The mandate's write mode is `Propose` (or has no value) and the tool is no reading tool, and the token is no run token (no `octo_run`), or the tool's arguments carry secret values (`create_entity_with_secrets`, `set_entity_secrets`). A run token's call becomes a proposal instead (below) |
+| `ProposeRequired` | The mandate's write mode is `Propose` (or has no value) and the tool is no reading tool, and either the token is no run token (no `octo_run`) or the call may never be stored as a proposal: a tool with a secret parameter (every parameter whose description starts with `SENSITIVE:`, read from the tool's input schema, so a tool added later is covered too; and `create_entity_with_secrets`, `set_entity_secrets`), a tool whose schema cannot be read, a write of a Secret attribute path in `entityData`, a `ckTypeId` that cannot be resolved, or arguments that cannot be shown unambiguously (below). Otherwise a run token's call becomes a proposal (below) |
 | `MandateUnavailable` | Fail closed: no `tenant_id` on a token with a client id, the agents or the mandate cannot be read (store error), several agents with the same client id, the agent list at its read limit (`AgentModel.MaxAgents`), no or several mandates, a mandate that does not exist, a risk ceiling outside Low..High |
 
 A refusal is an error result (`isError: true`) whose text is JSON: `isSuccess` false, `errorCode`, `errorMessage` (the
@@ -143,10 +148,30 @@ is written on a system session (System.Ai 4.15.0 admits no other writer), linked
 
 | Attribute | Content |
 |---|---|
-| `ToolName`, `ChangeKind`, `TargetRef` | the tool, its kind of change (`create_` Create, `delete_` Delete, pipeline deploy, CK import, blueprint, else Update), `<ckTypeId>/<rtId>` of an entity call |
-| `AfterState` | the payload JSON (`ProposalPayload`): tool, canonical arguments, tenant, `payloadHash`, title, description, affected entities, per-attribute changes (before/after), risk, run, user, agent client, `proposedAt`, `expiresAt` (24 h), and while or after it runs `executingBy`, `outcomeCode`, `outcomeSummary` |
-| `BeforeState` | per affected entity its `RtVersion` and the values of the changed attributes and `name`, read with the run's own rights; Secret attributes only as `{ "isSet": … }` |
-| `ActionStatus` | Proposed → Executed or Refused; `DecidedBy` the confirming user |
+| `Tool`, `ChangeKind`, `TargetRef` | the tool, its kind of change (`create_` Create, `delete_` Delete, pipeline deploy, CK import, blueprint, else Update), `<ckTypeId>/<rtId>` of an entity call |
+| `After` | the payload JSON (`ProposalPayload`): tool, canonical arguments, tenant, `payloadHash`, title, description, affected entities, per-attribute changes (before/after), risk, run, user, agent client, `proposedAt`, `expiresAt` (24 h), and while or after it runs `executingBy`, `outcomeCode`, `outcomeSummary` |
+| `Before` | per affected entity its `RtVersion` and the values of the changed attributes and `name`, read with the run's own rights; Secret attributes only as `{ "isSet": … }` |
+| `Status` | Proposed → Executed or Refused; `DecidedBy` the confirming user |
+
+(System.Ai 4.15 names; the CK model's definition ids are `ActionRecord.Tool`, `.After`, `.Before`, `.Status`.)
+
+**What a proposal never stores** (Security Office P5, AB#6062 review of PR 114). A call is refused with
+`ProposeRequired` and nothing is stored when the tool has a secret parameter (every input-schema property whose
+description starts with `SENSITIVE:`: client, identity-provider and API secrets, passwords, an agent's client secret;
+`AgentProposals.SecretParametersOf`), when its schema cannot be read, when `entityData` writes an attribute whose CK value
+type is Secret (or the `ckTypeId` cannot be resolved to tell), and when the call cannot be shown unambiguously
+(`AgentProposals.ShapeOf`): the keys `rtId`, `ckTypeId`, `entityData`, `tenantId`, `attributePath` and `value` are read
+whatever their casing, so a call spelling `RtId` is shown with its target and its stale check runs; two keys that differ
+only in casing, an `entityData` that is no list or has no `ckTypeId`, an item without `attributePath`, or the same
+attribute twice are refused. The pipeline definition and input of `deploy_pipeline` and `execute_pipeline` carry the
+weaker prefix `SENSITIVE: sent only in the CK method call` and stay proposable (decided by Odin 2026-11-30, Security
+Office rating Low, AB#6062 c.6707475): a proposal is an ActionRecord the runtime-data policy (AB#10115) hides from
+everyone but the session owner, read only through the AI service's owner-checked session API, and a deployed definition
+becomes tenant data anyway, so no new reader gains access. Known limitation: a definition with inline credentials is
+stored in the proposal until it is decided; the builder is to use secret references (AB#10157). The arguments of a
+proposal that ends Refused or expired here (`ProposalExpired`, `ProposalStale`, `MissingRights`, `ExecutionFailed`) are
+emptied (`{}`); its hash, title, changes and outcome stay. `outcomeSummary` is `Executed` on success and otherwise the
+error text with secrets removed (`ErrorTextRedactor`), at most 500 characters; a tool's result is never stored.
 
 The canonical arguments sort object keys at every level; `payloadHash` = SHA-256 (lowercase hex) of
 `v1\n<tenant>\n<tool>\n<canonical arguments>`.
@@ -172,7 +197,9 @@ tool with the stored arguments. `AgentProposalFlow.ExecutePinnedAsync` runs for 
 8. The tool runs with the token's rights (agent ∩ confirming user, exchanged without cache, see below). Success records
    Executed; a failure records Refused with `MissingRights` (the tool's message names a missing permission or 403, or
    its error code is a role requirement of the platform such as `DataModelManagementRequired`, `...AdminRequired`,
-   `...RoleRequired`, or the message says "requires the role") or `ExecutionFailed`.
+   `...RoleRequired`, or the message says "requires the role") or `ExecutionFailed`. The call has run at this point, so a
+   failed write of the outcome never turns the result into an error: it is retried once with the version read again and
+   otherwise logged; the record then keeps `executingBy` and stays closed for every further confirm.
 
 Known limitation (v1, Security Office L7): steps 6 and 8 are two reads, not one transaction. A write of another caller
 between the stale check and the tool's own write is not detected, because the generic write tools take no expected
@@ -182,9 +209,17 @@ check and the write.
 
 The exchanger (`AgentTokenExchanger`) never caches the downstream token of a confirm token and never serves one from the
 cache, so a replayed confirm token reaches identity again; the record's state still refuses it. The proposal record is
-read by people only through the AI service's owner-checked conversation API.
+read by people only through the AI service's owner-checked conversation API. The transport
+(`McpAuthorizationPolicy.IsAgentClientToken`) admits a token with a `sub` only with `act` and exactly one of `octo_run`
+and `octo_proposal`; a token with both, or neither, is refused before any filter runs.
 
-`resources/read` gets the same check (`AgentMandateFilter.ReadResourceFilter`): an agent's client reads no MCP resource
+Known limitation (Security Office, low): a proposal of a tool that names no entity (`deploy_pipeline`,
+`import_ck_model`, the blueprint tools) records no before-values, so a confirm within the 24 h runs the pinned
+definition also when the pipeline, model or blueprint changed in between; the person confirms the definition the card
+shows. Tracked in AB#10157.
+
+`resources/read` gets the same check (`AgentMandateFilter.ReadResourceFilter`): an agent's client, and a run or confirm
+token whose `act` names an agent, reads no MCP resource
 (`knowledge-page://`, `knowledge://`, `ck-schema://`), enabled or not (`ForbiddenForAgents`, `AgentDisabled`), and a
 token with `octo_agent` whose caller is no agent is refused (`NotAnAgent`); the refusal is a JSON-RPC error
 (`InvalidRequest`) with code and reason. An agent reads knowledge through the tools its mandate grants. Users and
@@ -280,4 +315,13 @@ mandate, version raise, kill-switch order in both directions, list/get, risk cla
 `tests/McpServices.Tests/Services/AgentMandateGuardTests.cs`: every refusal code, grant patterns, `MaxRisk` absent and
 unknown, the kill switch and grant changes on the next call (no cache), every fail-closed path, the tenant boundary and
 on-behalf-of tokens. `AgentMandateFilterProtocolTests.cs`: the filter in the real server over in-memory MCP pipes (refused
-calls never run the tool; callers that are no agent are unaffected).
+calls never run the tool; callers that are no agent are unaffected; a run token's write becomes a proposal; a confirm
+token runs its pinned call once and nothing else, also under a `Direct` mandate and for a forbidden tool with the real
+guard; `resources/read` refuses run and confirm tokens; secret parameters of every tool of the server are found).
+
+`AgentMandateActRulesTests.cs`: the `act` rules (i)-(iv) and abuse case A6, one test per variant.
+`AgentProposalFlowTests.cs`: propose (A5, M2, secret parameters and attributes, key casing and ambiguous keys) and
+confirm (P2-P8, A9, A13, tampered record, another tenant, outcome write failures, purged arguments).
+`AgentProposalStoreTests.cs`: the ActionRecord and Run attribute names the store reads and writes.
+`AgentTokenExchangeTests.cs`: the transport shapes of run and confirm tokens, the one exchange point (also for a
+confirm token, never sent itself, never cached) and the exchange client registration.

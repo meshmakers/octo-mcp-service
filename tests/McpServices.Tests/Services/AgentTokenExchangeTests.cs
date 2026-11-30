@@ -66,6 +66,60 @@ public class AgentTokenExchangeTests
         McpAuthorizationPolicy.IsAgentClientToken(Delegated(act: null, run: "run-1")).Should().BeFalse();
     }
 
+    private const string Binding =
+        "6751a0c2a9e3b1d4c5f60999:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// <summary>
+    ///     AB#8480: a confirm token (sub, act, octo_proposal, no octo_run) passes the transport; without act, with both
+    ///     octo_run and octo_proposal, or with neither it does not.
+    /// </summary>
+    [Fact]
+    public void Transport_AdmitsAConfirmToken_OnlyWithActAndExactlyOneBinding()
+    {
+        McpAuthorizationPolicy.IsAgentClientToken(Delegated(act: AgentClient, run: null, proposal: Binding))
+            .Should().BeTrue();
+        McpAuthorizationPolicy.IsAgentClientToken(Delegated(act: null, run: null, proposal: Binding))
+            .Should().BeFalse("a confirm token without act names no agent");
+        McpAuthorizationPolicy.IsAgentClientToken(Delegated(act: AgentClient, run: "run-1", proposal: Binding))
+            .Should().BeFalse("a token is a run token or a confirm token, never both");
+        McpAuthorizationPolicy.IsAgentClientToken(Delegated(act: AgentClient, run: null, proposal: null))
+            .Should().BeFalse("a delegated agent token needs octo_run or octo_proposal");
+    }
+
+    /// <summary>A confirm token is exchanged like a run token; the presented token is never returned for a downstream call.</summary>
+    [Fact]
+    public async Task DelegatedConfirmToken_IsExchanged_NeverSentItself()
+    {
+        var exchanger = new Mock<IAgentTokenExchanger>();
+        exchanger.Setup(e => e.ExchangeAsync(AgentToken, Tenant, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("octo-api-token-agent-and-confirming-user");
+        var server = Server(Delegated(act: AgentClient, run: null, proposal: Binding), exchanger.Object);
+
+        var resolved = await McpSessionContext.ResolveAccessTokenAsync(server, TestContext.Current.CancellationToken);
+
+        resolved.AccessToken.Should().Be("octo-api-token-agent-and-confirming-user");
+        resolved.AccessToken.Should().NotBe(AgentToken);
+        exchanger.Verify(e => e.ExchangeAsync(AgentToken, Tenant, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     A1 (AB#5550, MCP's part): identity refuses the exchange of a run token whose user shares no role with the
+    ///     agent (empty intersection); MCP then sends nothing downstream - no token at all, never the presented one.
+    /// </summary>
+    [Fact]
+    public async Task A1_RunTokenWithAnEmptyIntersection_IsRefused_AndNothingIsSentDownstream()
+    {
+        var exchanger = new Mock<IAgentTokenExchanger>();
+        exchanger.Setup(e => e.ExchangeAsync(AgentToken, Tenant, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string?)null);
+        var server = Server(Delegated(act: AgentClient, run: "run-1"), exchanger.Object);
+
+        var resolved = await McpSessionContext.ResolveAccessTokenAsync(server, TestContext.Current.CancellationToken);
+
+        resolved.AccessToken.Should().BeNull();
+        resolved.Error.Should().Be(Constants.AgentExchangeFailedError);
+    }
+
     [Fact]
     public async Task DelegatedRunToken_IsExchanged_NeverSentItself()
     {
@@ -440,7 +494,7 @@ public class AgentTokenExchangeTests
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer"));
     }
 
-    private static ClaimsPrincipal Delegated(string? act, string? run)
+    private static ClaimsPrincipal Delegated(string? act, string? run, string? proposal = null)
     {
         var claims = new List<Claim>
         {
@@ -455,6 +509,11 @@ public class AgentTokenExchangeTests
         if (run != null)
         {
             claims.Add(new Claim("octo_run", run));
+        }
+
+        if (proposal != null)
+        {
+            claims.Add(new Claim("octo_proposal", proposal));
         }
 
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer"));

@@ -5,13 +5,14 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Meshmakers.Octo.Backend.McpServices.Models;
+using Meshmakers.Octo.Backend.McpServices.Tools;
 
 namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
 
 /// <summary>
 ///     The stored payload of a proposal (AB#8480): the pinned call (tool, canonical arguments, tenant, hash) and what a
-///     person sees before confirming it. Serialized as JSON into the <c>AfterState</c> attribute of the
-///     <c>System.Ai/ActionRecord</c>; the before-values go into <c>BeforeState</c> (<see cref="ProposalBefore" />).
+///     person sees before confirming it. Serialized as JSON into the <c>After</c> attribute of the
+///     <c>System.Ai/ActionRecord</c>; the before-values go into <c>Before</c> (<see cref="ProposalBefore" />).
 ///     The AI service reads the same JSON (octo-ai-services <c>docs/concepts/agent-conversations.md</c>).
 /// </summary>
 internal sealed record ProposalPayload
@@ -67,7 +68,10 @@ internal sealed record ProposalPayload
     /// <summary>The outcome code of a decided proposal (MissingRights, ProposalStale, ProposalExpired, ...).</summary>
     public string? OutcomeCode { get; init; }
 
-    /// <summary>A short outcome summary (never a secret, at most 4 KB).</summary>
+    /// <summary>
+    ///     A short outcome summary: <c>Executed</c> on success, else the error text with secrets removed
+    ///     (<see cref="ErrorTextRedactor" />), at most 500 characters; never the tool's result.
+    /// </summary>
     public string? OutcomeSummary { get; init; }
 }
 
@@ -82,6 +86,14 @@ internal sealed record ProposalAffected(string RtId, string CkTypeId, string Dis
 /// <param name="Before">The value read when the proposal was recorded; null when unknown or new.</param>
 /// <param name="After">The value the call writes.</param>
 internal sealed record ProposalChange(string Attribute, JsonNode? Before, JsonNode? After);
+
+/// <summary>The shape of a call (<see cref="AgentProposals.ShapeOf" />).</summary>
+/// <param name="Target">The entity the call changes (<c>rtId</c>, <c>ckTypeId</c>), when it names one.</param>
+/// <param name="CkTypeId">The call's <c>ckTypeId</c>, also without an <c>rtId</c> (an entity the call creates).</param>
+/// <param name="TenantId">The call's own <c>tenantId</c> argument.</param>
+/// <param name="Changes">The attribute changes of <c>entityData</c>.</param>
+internal sealed record ProposalShape((string RtId, string CkTypeId)? Target, string? CkTypeId, string? TenantId,
+    IReadOnlyList<(string Attribute, JsonNode? After)> Changes);
 
 /// <summary>
 ///     The before-values of a proposal (<c>BeforeState</c>): per affected entity its <c>RtVersion</c> and the values of
@@ -207,45 +219,147 @@ internal static class AgentProposals
         _ => 1
     };
 
-    /// <summary>The <c>rtId</c> and <c>ckTypeId</c> arguments of an entity call, when it has both.</summary>
-    public static (string RtId, string CkTypeId)? TargetOf(IReadOnlyDictionary<string, JsonElement>? arguments)
+    /// <summary>
+    ///     The shape of a call as the proposal card and the stale check read it (Security Office, AB#6062 review of
+    ///     PR 114): the keys <c>rtId</c>, <c>ckTypeId</c>, <c>entityData</c> and <c>tenantId</c> and, inside each
+    ///     <c>entityData</c> item, <c>attributePath</c> and <c>value</c> are read whatever their casing, so a call that
+    ///     spells <c>RtId</c> is not shown without its target and does not skip the stale check. A call is refused (null,
+    ///     with <paramref name="error" />) when it cannot be read unambiguously: two keys that differ only in casing at the
+    ///     top level or in an <c>entityData</c> item, a target or <c>entityData</c> of the wrong kind, <c>entityData</c>
+    ///     without a <c>ckTypeId</c>, an item without an <c>attributePath</c>, or the same attribute twice. A call with an
+    ///     <c>rtId</c> but no <c>ckTypeId</c> (the rule and mapping tools) names no entity type, so it has no target.
+    /// </summary>
+    public static ProposalShape? ShapeOf(IReadOnlyDictionary<string, JsonElement>? arguments, out string? error)
     {
-        if (arguments == null || !arguments.TryGetValue("rtId", out var rtId) ||
-            !arguments.TryGetValue("ckTypeId", out var ckTypeId) || rtId.ValueKind != JsonValueKind.String ||
-            ckTypeId.ValueKind != JsonValueKind.String)
+        error = null;
+        var top = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in arguments ?? new Dictionary<string, JsonElement>())
         {
+            if (!top.TryAdd(key, value))
+            {
+                error = $"the argument '{key}' is given twice in different casing";
+                return null;
+            }
+        }
+
+        string? StringOf(string name, out bool wrongKind)
+        {
+            wrongKind = false;
+            if (!top.TryGetValue(name, out var element) || element.ValueKind is JsonValueKind.Null)
+            {
+                return null;
+            }
+
+            if (element.ValueKind != JsonValueKind.String)
+            {
+                wrongKind = true;
+                return null;
+            }
+
+            return element.GetString();
+        }
+
+        var rtId = StringOf("rtId", out var rtIdWrong);
+        var ckTypeId = StringOf("ckTypeId", out var ckTypeWrong);
+        var tenantId = StringOf("tenantId", out var tenantWrong);
+        if (rtIdWrong || ckTypeWrong || tenantWrong)
+        {
+            error = "rtId, ckTypeId and tenantId must be strings";
             return null;
         }
 
-        return (rtId.GetString()!, ckTypeId.GetString()!);
+        var changes = new List<(string Attribute, JsonNode? After)>();
+        if (top.TryGetValue("entityData", out var data) && data.ValueKind != JsonValueKind.Null)
+        {
+            if (data.ValueKind != JsonValueKind.Array || ckTypeId == null)
+            {
+                error = "entityData must be a list and needs a ckTypeId";
+                return null;
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in data.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    error = "every entityData item must be an object";
+                    return null;
+                }
+
+                var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+                foreach (var property in item.EnumerateObject())
+                {
+                    if (!fields.TryAdd(property.Name, property.Value))
+                    {
+                        error = $"an entityData item gives '{property.Name}' twice";
+                        return null;
+                    }
+                }
+
+                if (!fields.TryGetValue("attributePath", out var path) || path.ValueKind != JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(path.GetString()))
+                {
+                    error = "every entityData item needs an attributePath";
+                    return null;
+                }
+
+                if (!seen.Add(path.GetString()!))
+                {
+                    error = $"the attribute '{path.GetString()}' is changed twice";
+                    return null;
+                }
+
+                changes.Add((path.GetString()!,
+                    fields.TryGetValue("value", out var value) ? JsonNode.Parse(value.GetRawText()) : null));
+            }
+        }
+
+        return new ProposalShape(rtId != null && ckTypeId != null ? (rtId, ckTypeId) : null, ckTypeId, tenantId, changes);
     }
 
     /// <summary>
-    ///     The attribute changes of an entity call (<c>entityData: [{ attributePath, value }]</c>); empty for other
-    ///     calls.
+    ///     The parameters of a tool that carry a secret (Security Office P5, AB#6062): every property of its input schema
+    ///     whose description starts with <c>SENSITIVE:</c> (client and identity-provider secrets, passwords, API secret
+    ///     values, an agent's client secret, and every such parameter added later), except the pipeline definition and
+    ///     input (<see cref="CommunicationMethodCall.SensitiveParameterPrefix" />). Those stay proposable (decided by
+    ///     Odin 2026-11-30, Security Office rating Low, AB#6062 c.6707475): a proposal is an ActionRecord the runtime-data
+    ///     policy (AB#10115) hides from everyone but the session owner, and a deployed definition becomes tenant data
+    ///     anyway. A call of a tool with a secret parameter is never recorded as a proposal.
     /// </summary>
-    public static IReadOnlyList<(string Attribute, JsonNode? After)> AttributeChangesOf(
-        IReadOnlyDictionary<string, JsonElement>? arguments)
+    public static IReadOnlyList<string> SecretParametersOf(JsonElement inputSchema)
     {
-        if (arguments == null || !arguments.TryGetValue("entityData", out var data) ||
-            data.ValueKind != JsonValueKind.Array)
+        if (inputSchema.ValueKind != JsonValueKind.Object ||
+            !inputSchema.TryGetProperty("properties", out var properties) ||
+            properties.ValueKind != JsonValueKind.Object)
         {
             return [];
         }
 
-        var changes = new List<(string, JsonNode?)>();
-        foreach (var item in data.EnumerateArray())
+        var secret = new List<string>();
+        foreach (var property in properties.EnumerateObject())
         {
-            if (item.ValueKind == JsonValueKind.Object &&
-                TryGetCaseInsensitive(item, "attributePath", out var path) && path.ValueKind == JsonValueKind.String)
+            if (property.Value.ValueKind == JsonValueKind.Object &&
+                property.Value.TryGetProperty("description", out var description) &&
+                description.ValueKind == JsonValueKind.String &&
+                description.GetString() is { } text &&
+                text.StartsWith(SensitiveMarker, StringComparison.Ordinal) &&
+                !text.StartsWith(CommunicationMethodCall.SensitiveParameterPrefix, StringComparison.Ordinal))
             {
-                changes.Add((path.GetString()!,
-                    TryGetCaseInsensitive(item, "value", out var value) ? JsonNode.Parse(value.GetRawText()) : null));
+                secret.Add(property.Name);
             }
         }
 
-        return changes;
+        return secret;
     }
+
+    /// <summary>The description marker of a parameter that carries a secret value.</summary>
+    public const string SensitiveMarker = "SENSITIVE:";
+
+    /// <summary>The outcome summary of an executed proposal; the tool's result is never stored.</summary>
+    public const string ExecutedSummary = "Executed";
+
+    /// <summary>The stored arguments of a refused or expired proposal: emptied, the hash and the metadata stay.</summary>
+    public const string PurgedArguments = "{}";
 
     /// <summary>A one-line title for the proposal card.</summary>
     public static string TitleOf(string toolName, ProposalAffected? target) =>
@@ -290,21 +404,6 @@ internal static class AgentProposals
         5 => "Install",
         _ => "Update"
     };
-
-    private static bool TryGetCaseInsensitive(JsonElement element, string name, out JsonElement value)
-    {
-        foreach (var property in element.EnumerateObject())
-        {
-            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-            {
-                value = property.Value;
-                return true;
-            }
-        }
-
-        value = default;
-        return false;
-    }
 
     private static JsonNode? Sort(JsonNode? node) => node switch
     {

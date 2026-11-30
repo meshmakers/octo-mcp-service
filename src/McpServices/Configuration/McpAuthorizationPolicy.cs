@@ -107,10 +107,11 @@ internal static class McpAuthorizationPolicy
         }
 
         var hasSubject = principal.FindFirst("sub") != null || principal.FindFirst(ClaimTypes.NameIdentifier) != null;
-        // AB#8480: a confirm token (octo_proposal instead of octo_run) is the same shape.
-        if (hasSubject && (principal.FindFirst(ActorChain.ActClaimType) == null ||
-                           (principal.FindFirst(ActorChain.RunClaimType) == null &&
-                            principal.FindFirst(ActorChain.ProposalClaimType) == null)))
+        // AB#8480: a confirm token (octo_proposal instead of octo_run) is the same shape; a token with both claims is
+        // neither and is refused here already (the mandate check refuses it too, InvalidActor).
+        var hasRun = principal.FindFirst(ActorChain.RunClaimType) != null;
+        var hasProposal = principal.FindFirst(ActorChain.ProposalClaimType) != null;
+        if (hasSubject && (principal.FindFirst(ActorChain.ActClaimType) == null || hasRun == hasProposal))
         {
             return false;
         }

@@ -11,7 +11,14 @@
   (`octo_proposal`) runs only the pinned call: hash of the call checked before the mandate, owner, agent and tenant
   matched, open and unexpired, mandate still admitting it, entity not changed (ProposalStale), one atomic state change
   (single use), then Executed or Refused (MissingRights, ExecutionFailed). Its exchanged token is never cached. The
-  mandate log line names the agent's own client (from `act`) apart from the presenting client. Docs:
+  mandate log line names the agent's own client (from `act`) apart from the presenting client. Never stored (the
+  `ProposeRequired` refusal stays): a tool with a secret parameter (read from its schema: every parameter whose
+  description starts with `SENSITIVE:`, so new tools are covered; the pipeline definition and input stay proposable,
+  decided 2026-11-30), a write of a Secret attribute path in `entityData`, and a call that cannot be shown unambiguously
+  (keys read whatever their casing, so `RtId` does not skip the stale check; keys differing only in casing refused). A
+  refused or expired proposal keeps its hash and metadata, its arguments are emptied; `outcomeSummary` is `Executed` or
+  the redacted error text, never the tool's result; a failed outcome write after the call ran is retried once and
+  logged, the result stays the call's. The transport refuses a token with both `octo_run` and `octo_proposal`. Docs:
   `docs/agent-tools.md`, "Proposals of interactive runs and confirm tokens".
 
 - **The mandate guard keys on `act` (AB#5550, AB#6062).** A token whose `act` names an agent client of the token's

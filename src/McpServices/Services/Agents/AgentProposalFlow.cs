@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Meshmakers.Octo.Backend.McpServices.Models;
+using Meshmakers.Octo.Backend.McpServices.Tools;
 using ModelContextProtocol.Protocol;
 
 namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
@@ -13,6 +14,16 @@ namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
 /// <param name="tenantArgument">The call's own <c>tenantId</c> argument, null when it has none.</param>
 internal delegate Task<ProposalBeforeEntity> ProposalBeforeReader(string rtId, string ckTypeId,
     IReadOnlyList<string> attributes, string? tenantArgument);
+
+/// <summary>
+///     The secret attribute paths among <paramref name="attributes" /> of <paramref name="ckTypeId" />
+///     (<see cref="AgentProposalFlow" />); null when the type cannot be resolved (the proposal is then refused).
+/// </summary>
+/// <param name="ckTypeId">CK type the call writes.</param>
+/// <param name="attributes">The attribute paths the call writes.</param>
+/// <param name="tenantArgument">The call's own <c>tenantId</c> argument, null when it has none.</param>
+internal delegate Task<IReadOnlyList<string>?> ProposalSecretPaths(string ckTypeId, IReadOnlyList<string> attributes,
+    string? tenantArgument);
 
 /// <summary>
 ///     The proposal flow of AB#8480 behind <see cref="AgentMandateFilter" />.
@@ -35,15 +46,30 @@ internal delegate Task<ProposalBeforeEntity> ProposalBeforeReader(string rtId, s
 ///     record ends Executed or Refused (MissingRights, ExecutionFailed).
 ///     </para>
 /// </summary>
-internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeProvider? timeProvider = null)
+internal sealed partial class AgentProposalFlow(
+    IAgentProposalStore store,
+    TimeProvider? timeProvider = null,
+    ILogger<AgentProposalFlow>? logger = null)
 {
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
-    /// <summary>Records the call as a proposal; returns the tool result for the runner.</summary>
+    /// <summary>
+    ///     Records the call as a proposal; returns the tool result for the runner. Never recorded (the ProposeRequired
+    ///     refusal stays, Security Office P5): a tool with a secret parameter (<paramref name="secretParameters" />,
+    ///     <see cref="AgentProposals.SecretParametersOf" />; null when the tool's schema is unknown), a write of a secret
+    ///     attribute path (<paramref name="secretPaths" />), and a call whose shape cannot be read unambiguously
+    ///     (<see cref="AgentProposals.ShapeOf" />).
+    /// </summary>
     public async Task<CallToolResult> ProposeAsync(McpCallerPrincipal caller, string toolName, McpRiskLevel risk,
         IReadOnlyDictionary<string, JsonElement>? arguments, AgentMandateDecision decision,
-        ProposalBeforeReader readBefore, CancellationToken cancellationToken)
+        ProposalBeforeReader readBefore, IReadOnlyCollection<string>? secretParameters, ProposalSecretPaths secretPaths,
+        CancellationToken cancellationToken)
     {
+        CallToolResult NotProposable(string reason) =>
+            AgentMandateFilter.Refusal(toolName, AgentMandateDecision.Refuse(AgentMandateGuard.ProposeRequired,
+                $"Agent '{decision.AgentName}' may not call '{toolName}': {reason}. The call is refused and nothing is " +
+                "stored.", decision.AgentName));
+
         var agentClientId = caller.Actors is [var actor] ? actor : null;
         if (!caller.IsUserPrincipal || string.IsNullOrWhiteSpace(caller.RunId) || caller.ProposalBinding != null ||
             agentClientId == null || string.IsNullOrWhiteSpace(caller.TenantId))
@@ -53,9 +79,42 @@ internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeP
 
         if (AgentProposals.SecretArgumentTools.Contains(toolName))
         {
-            return AgentMandateFilter.Refusal(toolName, AgentMandateDecision.Refuse(AgentMandateGuard.ProposeRequired,
-                $"Agent '{decision.AgentName}' may not call '{toolName}': its arguments carry secret values, which " +
-                "are never stored in a proposal. The call is refused.", decision.AgentName));
+            return NotProposable("its arguments carry secret values, which are never stored in a proposal");
+        }
+
+        if (secretParameters == null)
+        {
+            return NotProposable("the tool's parameters cannot be read, so it cannot be shown that no secret is stored");
+        }
+
+        if (secretParameters.Count > 0)
+        {
+            return NotProposable(
+                $"its parameter(s) {string.Join(", ", secretParameters)} carry secret values, which are never stored " +
+                "in a proposal");
+        }
+
+        var shape = AgentProposals.ShapeOf(arguments, out var shapeError);
+        if (shape == null)
+        {
+            return NotProposable($"the call cannot be shown unambiguously ({shapeError})");
+        }
+
+        if (shape.Changes.Count > 0 && shape.CkTypeId != null)
+        {
+            var secretAttributes = await secretPaths(shape.CkTypeId, shape.Changes.Select(c => c.Attribute).ToList(),
+                shape.TenantId);
+            if (secretAttributes == null)
+            {
+                return NotProposable($"the type '{shape.CkTypeId}' cannot be resolved, so its secret attributes are unknown");
+            }
+
+            if (secretAttributes.Count > 0)
+            {
+                return NotProposable(
+                    $"the attribute(s) {string.Join(", ", secretAttributes)} are secret, and secret values are never " +
+                    "stored in a proposal");
+            }
         }
 
         var runCheck = await store.CheckRunAsync(caller.TenantId, caller.RunId, caller.UserSubjectId!, agentClientId,
@@ -68,9 +127,9 @@ internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeP
 
         var canonical = AgentProposals.Canonicalize(arguments);
         var hash = AgentProposals.Hash(caller.TenantId, toolName, canonical);
-        var target = AgentProposals.TargetOf(arguments);
-        var changes = AgentProposals.AttributeChangesOf(arguments);
-        var tenantArgument = TenantArgument(arguments);
+        var target = shape.Target;
+        var changes = shape.Changes;
+        var tenantArgument = shape.TenantId;
 
         ProposalBeforeEntity? before = null;
         if (target is { } t)
@@ -80,8 +139,8 @@ internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeP
 
         ProposalAffected? affected = target is { } a
             ? new ProposalAffected(a.RtId, a.CkTypeId, DisplayNameOf(before, a.RtId))
-            : arguments != null && arguments.TryGetValue("ckTypeId", out var type) && type.ValueKind == JsonValueKind.String
-                ? new ProposalAffected(string.Empty, type.GetString()!, "new entity")
+            : shape.CkTypeId != null
+                ? new ProposalAffected(string.Empty, shape.CkTypeId, "new entity")
                 : null;
 
         var now = _time.GetUtcNow();
@@ -163,7 +222,8 @@ internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeP
         if (_time.GetUtcNow() > payload.ExpiresAt)
         {
             await store.TryUpdateAsync(caller.TenantId, stored.Id, stored.RtVersion, AgentProposals.StatusRefused,
-                payload with { OutcomeCode = AgentProposals.ProposalExpired }, caller.UserSubjectId, cancellationToken);
+                Purged(payload) with { OutcomeCode = AgentProposals.ProposalExpired }, caller.UserSubjectId,
+                cancellationToken);
             return Refuse(AgentProposals.ProposalExpired, "The proposal expired. Refused.");
         }
 
@@ -171,7 +231,7 @@ internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeP
         if (!mandate.Allowed && mandate.Code != AgentMandateGuard.ProposeRequired)
         {
             await store.TryUpdateAsync(caller.TenantId, stored.Id, stored.RtVersion, AgentProposals.StatusRefused,
-                payload with { OutcomeCode = AgentProposals.MissingRights, OutcomeSummary = mandate.Code },
+                Purged(payload) with { OutcomeCode = AgentProposals.MissingRights, OutcomeSummary = mandate.Code },
                 caller.UserSubjectId, cancellationToken);
             return Refuse(AgentProposals.MissingRights,
                 $"The agent may not run the pinned call any more ({mandate.Code}: {mandate.Message}). Refused.");
@@ -181,11 +241,13 @@ internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeP
         var storedBefore = stored.Before?.Entities ?? [];
         foreach (var entity in storedBefore)
         {
-            var now = await readBefore(entity.RtId, entity.CkTypeId, entity.Values.Keys.ToList(), TenantArgument(parsed));
+            var now = await readBefore(entity.RtId, entity.CkTypeId, entity.Values.Keys.ToList(),
+                AgentProposals.ShapeOf(parsed, out _)?.TenantId);
             if (now.Exists != entity.Exists || now.RtVersion != entity.RtVersion || !SameValues(entity.Values, now.Values))
             {
                 await store.TryUpdateAsync(caller.TenantId, stored.Id, stored.RtVersion, AgentProposals.StatusRefused,
-                    payload with { OutcomeCode = AgentProposals.ProposalStale }, caller.UserSubjectId, cancellationToken);
+                    Purged(payload) with { OutcomeCode = AgentProposals.ProposalStale }, caller.UserSubjectId,
+                    cancellationToken);
                 return Refuse(AgentProposals.ProposalStale,
                     $"{entity.CkTypeId} '{entity.RtId}' changed since the proposal was recorded. Refused.");
             }
@@ -210,18 +272,61 @@ internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeP
         }
 
         var (succeeded, summary) = Outcome(result);
+        var redacted = Shorten(ErrorTextRedactor.Redact(summary));
         var code = succeeded ? null : IsMissingRights(summary) ? AgentProposals.MissingRights : AgentProposals.ExecutionFailed;
-        var claimed = await store.GetAsync(caller.TenantId, stored.Id, cancellationToken);
-        if (claimed != null)
+        var outcome = succeeded
+            ? executing with { OutcomeSummary = AgentProposals.ExecutedSummary }
+            : Purged(executing) with { OutcomeCode = code, OutcomeSummary = redacted };
+        await SaveOutcomeAsync(caller, stored.Id, succeeded ? AgentProposals.StatusExecuted : AgentProposals.StatusRefused,
+            outcome, cancellationToken);
+
+        return succeeded ? result : Refuse(code!, $"The pinned call did not succeed: {redacted}");
+    }
+
+    /// <summary>
+    ///     Saves the outcome of an executed call. The tenant has changed already, so a failed write never turns the
+    ///     result into an error: it is retried once on a version conflict (with the version read again) and otherwise
+    ///     logged; the record then keeps <c>ExecutingBy</c> set, which stays closed for every further confirm.
+    /// </summary>
+    private async Task SaveOutcomeAsync(McpCallerPrincipal caller, string proposalId, int status,
+        ProposalPayload outcome, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            await store.TryUpdateAsync(caller.TenantId, stored.Id, claimed.RtVersion,
-                succeeded ? AgentProposals.StatusExecuted : AgentProposals.StatusRefused,
-                executing with { OutcomeCode = code, OutcomeSummary = Truncate(summary) }, caller.UserSubjectId,
-                cancellationToken);
+            try
+            {
+                var claimed = await store.GetAsync(caller.TenantId!, proposalId, cancellationToken);
+                if (claimed == null)
+                {
+                    break;
+                }
+
+                if (await store.TryUpdateAsync(caller.TenantId!, proposalId, claimed.RtVersion, status, outcome,
+                        caller.UserSubjectId, cancellationToken))
+                {
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogError(ex,
+                    "The outcome of confirmed proposal {ProposalId} (tenant {TenantId}) could not be saved; the call ran",
+                    proposalId, caller.TenantId);
+                return;
+            }
         }
 
-        return succeeded ? result : Refuse(code!, $"The pinned call did not succeed: {Truncate(summary)}");
+        logger?.LogError(
+            "The outcome of confirmed proposal {ProposalId} (tenant {TenantId}) could not be saved after a retry; the call ran",
+            proposalId, caller.TenantId);
     }
+
+    /// <summary>
+    ///     A refused or expired proposal keeps its hash and metadata; its arguments are emptied (Security Office,
+    ///     AB#6062 c.6707475): the pinned call cannot run any more, so nothing keeps the definition it carried.
+    /// </summary>
+    private static ProposalPayload Purged(ProposalPayload payload) =>
+        payload with { Arguments = AgentProposals.PurgedArguments };
 
     /// <summary>Whether a tool result reports success: no <c>isError</c> and no <c>isSuccess: false</c> in its JSON.</summary>
     internal static (bool Succeeded, string? Summary) Outcome(CallToolResult result)
@@ -266,17 +371,12 @@ internal sealed partial class AgentProposalFlow(IAgentProposalStore store, TimeP
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex MissingRightsPattern();
 
-    private static string? Truncate(string? text) => text is { Length: > 4000 } ? text[..4000] : text;
+    private static string Shorten(string text) => text.Length > 500 ? text[..500] : text;
 
     private static string DisplayNameOf(ProposalBeforeEntity? before, string rtId) =>
         before?.Values.TryGetValue("name", out var name) == true && name is JsonValue v && v.ToString() is { Length: > 0 } s
             ? s
             : rtId;
-
-    private static string? TenantArgument(IReadOnlyDictionary<string, JsonElement>? arguments) =>
-        arguments != null && arguments.TryGetValue("tenantId", out var tenant) && tenant.ValueKind == JsonValueKind.String
-            ? tenant.GetString()
-            : null;
 
     private static Dictionary<string, JsonElement> ParseArguments(string canonical)
     {

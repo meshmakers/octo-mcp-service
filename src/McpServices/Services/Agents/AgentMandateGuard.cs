@@ -36,8 +36,11 @@ internal sealed record AgentMandateDecision(bool Allowed, string? Code, string? 
 ///     A grant without <c>MaxRisk</c> admits Low (the engine stores no record defaults).
 ///     </para>
 ///     <para>
-///     Interim write-mode rule (AB#9730): the proposal flow (AB#8461/AB#8480) does not exist yet, so a mandate whose
-///     <c>WriteMode</c> is not <c>Direct</c> (Propose, or no value) may only run tools that write nothing. The tools of
+///     Write-mode rule (AB#9730, AB#8480): under a mandate whose <c>WriteMode</c> is not <c>Direct</c> (Propose, or no
+///     value) a tool that writes gets <see cref="ProposeRequired" />. <see cref="AgentMandateFilter" /> turns that into a
+///     stored proposal for a run token (<c>octo_run</c>, <see cref="AgentProposalFlow.ProposeAsync" />) and lets a
+///     confirm token (<c>octo_proposal</c>) run only its pinned call (<see cref="AgentProposalFlow.ExecutePinnedAsync" />);
+///     every other agent token keeps the refusal. Which tools write: the tools of
 ///     this server carry no read-only or destructive flag, and Low also holds single-instance writes
 ///     (<c>create_entity</c>, <c>update_entity</c>). So a tool counts as reading only when it is named in the exact
 ///     allow list <see cref="ReadingTools" /> and its risk class is Low (<see cref="IToolRiskRegistry" />); every other

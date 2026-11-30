@@ -235,8 +235,10 @@ public sealed class FileTransferControllerTests : IAsyncLifetime
     ///     octo_agent) is a user principal, but the HTTP transfer endpoints refuse it: they require octo_api, which no
     ///     agent token carries. Neither an upload into nor a download from the user's namespace works with it.
     /// </summary>
-    [Fact]
-    public async Task Transfer_WithARunScopedAgentToken_IsForbidden()
+    [Theory]
+    [InlineData("octo_run", "run-1")]
+    [InlineData("octo_proposal", "6751a0c2a9e3b1d4c5f60999:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")]
+    public async Task Transfer_WithARunScopedAgentToken_IsForbidden(string bindingClaim, string bindingValue)
     {
         var id = ReserveFor(Alice, out var target);
         var (downloadId, _) = RegisterFile([1, 2, 3]);
@@ -245,7 +247,8 @@ public sealed class FileTransferControllerTests : IAsyncLifetime
             claims:
             [
                 new Claim("tenant_id", "t1"), new Claim("sub", "alice"), new Claim("client_id", "octo-ai-service"),
-                new Claim("act", "system-ai-builder-agent"), new Claim("octo_run", "run-1"), new Claim("scope", "octo_agent")
+                new Claim("act", "system-ai-builder-agent"), new Claim(bindingClaim, bindingValue),
+                new Claim("scope", "octo_agent")
             ],
             notBefore: exp.AddMinutes(-20),
             expires: exp,

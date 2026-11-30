@@ -66,6 +66,28 @@ internal static class ProposalBeforeValues
         return new ProposalBeforeEntity(rtId, ckTypeId, true, entity.RtVersion, values);
     };
 
+    /// <summary>
+    ///     The <see cref="ProposalSecretPaths" /> of <paramref name="server" />'s current request: the secret attribute
+    ///     paths among the written ones, from the CK model of the tenant the call writes; null when the type cannot be
+    ///     resolved.
+    /// </summary>
+    public static ProposalSecretPaths SecretPathsFor(McpServer server) => async (ckTypeId, attributes, tenantArgument) =>
+    {
+        var services = server.Services!;
+        var tenantResolution = services.GetRequiredService<ITenantResolutionService>();
+        var repository = await tenantResolution.GetTenantRepositoryAsync(tenantArgument);
+        var ckCache = services.GetRequiredService<ICkCacheService>();
+        var type = await RuntimeEntityCrudTools.ResolveCkTypeAsync(ckCache, repository, ckTypeId);
+        if (type.Error != null)
+        {
+            return null;
+        }
+
+        return attributes
+            .Where(attribute => SecretAttributePaths.IsSecretPath(ckCache, repository.TenantId, type.FullId, attribute))
+            .ToList();
+    };
+
     private static object? Read(RtEntity entity, string attribute)
     {
         var value = entity.GetAttributeValueOrDefault(attribute);

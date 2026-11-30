@@ -83,7 +83,8 @@ internal static class AgentMandateFilter
             if (decision.Code == AgentMandateGuard.ProposeRequired && flow != null && caller is { RunId: not null })
             {
                 return await flow.ProposeAsync(caller, toolName, risk, arguments, decision,
-                    ProposalBeforeValues.For(context.Server), cancellationToken);
+                    ProposalBeforeValues.For(context.Server), SecretParametersOfTool(context.Server, toolName),
+                    ProposalBeforeValues.SecretPathsFor(context.Server), cancellationToken);
             }
 
             return Refusal(toolName, decision);
@@ -158,6 +159,23 @@ internal static class AgentMandateFilter
             }
         ]
     };
+
+    /// <summary>
+    ///     The secret parameters of a tool of this server (<see cref="AgentProposals.SecretParametersOf" />), read from its
+    ///     input schema; null when the tool is not found (the proposal is then refused, fail closed).
+    /// </summary>
+    internal static IReadOnlyList<string>? SecretParametersOfTool(McpServer server, string toolName)
+    {
+        McpServerTool? tool = null;
+        if (server.ServerOptions.ToolCollection is { } collection)
+        {
+            collection.TryGetPrimitive(toolName, out tool);
+        }
+
+        tool ??= server.Services?.GetServices<McpServerTool>()
+            .FirstOrDefault(t => string.Equals(t.ProtocolTool.Name, toolName, StringComparison.Ordinal));
+        return tool == null ? null : AgentProposals.SecretParametersOf(tool.ProtocolTool.InputSchema);
+    }
 
     /// <summary>The tool's risk class; High (fail closed) when the risk registry is not available.</summary>
     private static McpRiskLevel RiskOf(IServiceProvider? services, string toolName) =>
