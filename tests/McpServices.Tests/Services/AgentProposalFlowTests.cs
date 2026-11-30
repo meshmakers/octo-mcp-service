@@ -288,6 +288,23 @@ public class AgentProposalFlowTests
         _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
     }
 
+    /// <summary>
+    ///     A tool the agent may never run (ForbiddenForAgents) is never executed on confirm, whoever confirms:
+    ///     MissingRights, nothing runs.
+    /// </summary>
+    [Fact]
+    public async Task Confirm_ForbiddenForAgents_IsMissingRights_AndRunsNothing()
+    {
+        var (id, binding) = await ProposeAsync();
+
+        var result = await ConfirmAsync(binding, mandate: () => Task.FromResult(
+            AgentMandateDecision.Refuse(AgentMandateGuard.ForbiddenForAgents, "forbidden for agents", "Builder")));
+
+        Code(result).Should().Be(AgentProposals.MissingRights);
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+    }
+
     /// <summary>A9: the confirming user (agent ∩ user) lacks the right: the tool refuses as for the user: MissingRights.</summary>
     [Fact]
     public async Task A9_ToolRefusesForMissingPermission_IsMissingRights()

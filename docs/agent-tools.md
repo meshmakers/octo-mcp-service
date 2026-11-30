@@ -109,7 +109,7 @@ A token without `act` is judged as before. An on-behalf-of token whose `act` nam
 and that carries no `octo_agent` (AB#5026, for example the mesh adapter's `LlmMcpSession`) passes unchanged. A token of
 MCP's own agent exchange (`client_id` = `act` = agent, scope `octo_api`) is refused with `AgentScopeMissing`, so it never
 comes back in. The run-scoped delegated token passes the MCP endpoints (`McpAuthorizationPolicy.IsAgentClientToken`: a
-`sub` only together with `act` and `octo_run`) and is exchanged like an agent's client token; identity re-checks it and
+`sub` only together with `act` and either `octo_run` or, for a confirm token, `octo_proposal`) and is exchanged like an agent's client token; identity re-checks it and
 issues sub = user, `act` = agent, roles = agent ∩ user recomputed at the exchange (octo-identity-services
 `docs/cross-tenant-authentication.md`, "Agent exchange of a run-scoped delegated token").
 
@@ -122,7 +122,7 @@ issues sub = user, `act` = agent, roles = agent ∩ user recomputed at the excha
 | `RiskAboveCeiling` | The tool's risk is above the matching grant's `MaxRisk` or above the mandate's `RiskCeiling` (the message says which) |
 | `NotAnAgent` | The token carries the agent scope `octo_agent`, but the caller is no agent of the token's tenant (user token, client that is no agent, tenant without agent types) |
 | `AgentScopeMissing` | The caller is an agent, but its token does not carry `octo_agent` (an agent client created before AB#9729 option A, or seeded with `octo_api`): such a token would reach the platform unexchanged and without `act`. Give the client the scope `octo_agent` only |
-| `ForbiddenForAgents` | The tool administers identity, agents, tenant backups, secrets or the LLM spend cap (every tool of the client, client secret, API scope and resource, role, user, group, identity provider, external user mapping, e-mail domain rule, cross-tenant grant, client overlay and admin provisioning tools, the agent tools, the tenant dump/restore and secret maintenance tools, and `get_ai_spend`/`set_ai_spend_cap`; `AgentForbiddenTools`). An agent never runs them, whatever its mandate grants or its client's roles: otherwise it could add `octo_api` or roles to its own client, take over `octo-mcpServices-agent-exchange` or create a client outside this check, restore an older, broader mandate or raise its own budget, and so raise its own mandate |
+| `ForbiddenForAgents` | The tool administers identity, agents, tenant backups, secrets or the LLM spend cap (every tool of the client, client secret, API scope and resource, role, user, group, identity provider, external user mapping, e-mail domain rule, cross-tenant grant, client overlay and admin provisioning tools, the agent tools, the tenant dump/restore and secret maintenance tools, and `get_ai_spend`/`set_ai_spend_cap`; `AgentForbiddenTools`). An agent never runs them, whatever its mandate grants or its client's roles: otherwise it could add `octo_api` or roles to its own client, take over `octo-mcpServices-agent-exchange` or create a client outside this check, restore an older, broader mandate or raise its own budget, and so raise its own mandate. This holds under a `Propose` mandate too: such a call never becomes a proposal, so no confirm can run it with the confirming user's rights |
 | `ProposeRequired` | The mandate's write mode is `Propose` (or has no value) and the tool is no reading tool, and the token is no run token (no `octo_run`), or the tool's arguments carry secret values (`create_entity_with_secrets`, `set_entity_secrets`). A run token's call becomes a proposal instead (below) |
 | `MandateUnavailable` | Fail closed: no `tenant_id` on a token with a client id, the agents or the mandate cannot be read (store error), several agents with the same client id, the agent list at its read limit (`AgentModel.MaxAgents`), no or several mandates, a mandate that does not exist, a risk ceiling outside Low..High |
 
@@ -244,7 +244,8 @@ Invariant: a token of an agent's client is usable only through the MCP service a
   Adapter (`403`, `error_code="agent_token_not_accepted"`), the platform services and CK method calls on the bus
   (`METHOD_FORBIDDEN`, reason `agent-token-not-accepted`).
 - **Transport.** `McpAuthorizationPolicy` admits `octo_agent` only on a client token (no `sub`) or a run-scoped delegated
-  token (a `sub` with `act` and `octo_run`, AB#5550); any other user token with `octo_agent` only is refused at the endpoint, a user token that also carries `octo_api` passes the transport and is
+  token (a `sub` with `act` and `octo_run`, AB#5550) or a confirm token (a `sub` with `act` and `octo_proposal` instead of
+  `octo_run`); any other user token with `octo_agent` only is refused at the endpoint, a user token that also carries `octo_api` passes the transport and is
   refused by the agent check (`NotAnAgent`). Only the two MCP endpoints admit agent tokens (policy
   `McpEndpointPolicy`); the REST controllers of this service (system diagnostics, file transfer) keep the platform-scope
   policy `McpTransportPolicy`, so an agent token never reaches them.

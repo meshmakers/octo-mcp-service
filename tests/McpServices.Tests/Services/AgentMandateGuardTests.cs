@@ -556,6 +556,36 @@ public class AgentMandateGuardTests
         decision.Message.Should().Contain(tool).And.Contain("Builder").And.Contain("only an interactive run (octo_run) records it as a proposal");
     }
 
+    /// <summary>
+    ///     A forbidden tool under a Propose mandate is refused as ForbiddenForAgents, not ProposeRequired: it never becomes
+    ///     a proposal, so no confirm can run it with the confirming user's rights.
+    /// </summary>
+    [Theory]
+    [InlineData("update_agent")]
+    [InlineData("update_client_secret")]
+    [InlineData("add_client_to_role")]
+    public async Task ProposeMandate_ForbiddenTool_IsRefusedWithForbiddenForAgents(string tool)
+    {
+        _tenant.WriteMode = Propose;
+        _tenant.AddAgent("Builder", AgentClient, High, (tool, High));
+
+        var decision = await CheckAsync(Client(AgentClient, Tenant, "TenantManagement", "UserManagement"), tool,
+            McpRiskLevel.Medium);
+
+        decision.Allowed.Should().BeFalse();
+        decision.Code.Should().Be(AgentMandateGuard.ForbiddenForAgents);
+    }
+
+    [Fact]
+    public async Task ProposeMandate_ForbiddenTool_PrefixGrant_IsRefusedWithForbiddenForAgents()
+    {
+        _tenant.WriteMode = Propose;
+        _tenant.AddAgent("Builder", AgentClient, High, ("update_*", High));
+
+        (await CheckAsync(Client(AgentClient), "update_agent", McpRiskLevel.Medium)).Code.Should()
+            .Be(AgentMandateGuard.ForbiddenForAgents);
+    }
+
     [Fact]
     public async Task MandateWithoutWriteMode_WritingTool_IsRefusedFailSafe()
     {

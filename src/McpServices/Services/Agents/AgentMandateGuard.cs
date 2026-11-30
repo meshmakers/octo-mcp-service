@@ -221,7 +221,8 @@ internal static class AgentMandateGuard
         // AB#9729: an agent never administers identity, agents, tenant backups, secrets or the LLM spend cap, so it can
         // never widen its own client, roles, scopes, mandate or budget, nor take over the exchange client - even when a
         // (prefix) grant covers the tool.
-        if (decision.AgentName != null && decision.Allowed && AgentForbiddenTools.Contains(toolName))
+        if (decision.AgentName != null && (decision.Allowed || decision.Code == ProposeRequired) &&
+            AgentForbiddenTools.Contains(toolName))
         {
             return AgentMandateDecision.Refuse(ForbiddenForAgents,
                 $"Tool '{toolName}' administers identity, agents, tenant backups, secrets or the LLM spend cap; agent " +
