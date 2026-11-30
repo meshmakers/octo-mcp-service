@@ -278,7 +278,7 @@ internal sealed partial class AgentProposalFlow(
             ? executing with { OutcomeSummary = AgentProposals.ExecutedSummary }
             : Purged(executing) with { OutcomeCode = code, OutcomeSummary = redacted };
         await SaveOutcomeAsync(caller, stored.Id, succeeded ? AgentProposals.StatusExecuted : AgentProposals.StatusRefused,
-            outcome, cancellationToken);
+            outcome);
 
         return succeeded ? result : Refuse(code!, $"The pinned call did not succeed: {redacted}");
     }
@@ -286,11 +286,13 @@ internal sealed partial class AgentProposalFlow(
     /// <summary>
     ///     Saves the outcome of an executed call. The tenant has changed already, so a failed write never turns the
     ///     result into an error: it is retried once on a version conflict (with the version read again) and otherwise
-    ///     logged; the record then keeps <c>ExecutingBy</c> set, which stays closed for every further confirm.
+    ///     logged; the record then keeps <c>ExecutingBy</c> set, which stays closed for every further confirm. It does not
+    ///     follow the request's cancellation: a caller that disconnects after the call ran still gets its outcome saved.
     /// </summary>
     private async Task SaveOutcomeAsync(McpCallerPrincipal caller, string proposalId, int status,
-        ProposalPayload outcome, CancellationToken cancellationToken)
+        ProposalPayload outcome)
     {
+        var cancellationToken = CancellationToken.None;
         for (var attempt = 0; attempt < 2; attempt++)
         {
             try
@@ -307,7 +309,7 @@ internal sealed partial class AgentProposalFlow(
                     return;
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 logger?.LogError(ex,
                     "The outcome of confirmed proposal {ProposalId} (tenant {TenantId}) could not be saved; the call ran",

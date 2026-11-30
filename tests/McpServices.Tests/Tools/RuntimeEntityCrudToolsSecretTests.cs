@@ -3,6 +3,7 @@ using FluentAssertions;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Models.Aggregation;
 using Meshmakers.Octo.Backend.McpServices.Models.Filters;
+using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Backend.McpServices.Tools;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
@@ -68,6 +69,38 @@ public class RuntimeEntityCrudToolsSecretTests : TestBase
             It.IsAny<RtCkId<CkTypeId>>(), It.IsAny<OctoObjectId>(), It.IsAny<RtEntity>()), Times.Never);
         MockTenantRepository.Verify(r => r.ApplyChangesAsync(It.IsAny<IOctoSession>(),
             It.IsAny<IReadOnlyList<IEntityUpdateInfo<RtEntity>>>(), It.IsAny<OperationResult>()), Times.Never);
+    }
+
+    /// <summary>
+    ///     AB#6062 (agent proposals): a value written at a Secret attribute, or a whole Record/RecordArray value whose
+    ///     record type holds a Secret member, may carry a secret, so it is never stored in a proposal.
+    /// </summary>
+    [Theory]
+    [InlineData("Password", true)]
+    [InlineData("apiKey", true)]
+    [InlineData("Endpoints", true)]
+    [InlineData("endpoints[0].token", true)]
+    [InlineData("Endpoints[0].Key", false)]
+    [InlineData("Name", false)]
+    [InlineData("Unknown", false)]
+    public void MayCarrySecret_SecretOrRecordWithASecretMember(string path, bool expected) =>
+        SecretAttributePaths.MayCarrySecret(MockCkCacheService.Object, DefaultTestTenantId,
+            "TestModule-1/Credential-1", path).Should().Be(expected);
+
+    /// <summary>A record type that cannot be read counts as carrying a secret (fail closed).</summary>
+    [Fact]
+    public void MayCarrySecret_UnreadableRecordType_IsTreatedAsSecret()
+    {
+        var other = new CkId<CkRecordId>("TestModule-1/Missing-1");
+        var type = CkGraphTestBuilder.BuildType("TestModule-1/Credential-1",
+            ("Hidden", AttributeValueTypesDto.Record, other));
+        MockCkCacheService
+            .Setup(c => c.GetRtCkType(It.IsAny<string>(), It.IsAny<RtCkId<CkTypeId>>()))
+            .Returns(type);
+        CkGraphTestBuilder.SetupTryGetRtCkType(MockCkCacheService, type);
+
+        SecretAttributePaths.MayCarrySecret(MockCkCacheService.Object, DefaultTestTenantId,
+            "TestModule-1/Credential-1", "Hidden").Should().BeTrue();
     }
 
     // ── update_entity ──────────────────────────────────────────────────────

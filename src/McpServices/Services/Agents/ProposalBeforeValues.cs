@@ -84,7 +84,7 @@ internal static class ProposalBeforeValues
         }
 
         return attributes
-            .Where(attribute => SecretAttributePaths.IsSecretPath(ckCache, repository.TenantId, type.FullId, attribute))
+            .Where(attribute => SecretAttributePaths.MayCarrySecret(ckCache, repository.TenantId, type.FullId, attribute))
             .ToList();
     };
 

@@ -678,6 +678,29 @@ public class AgentProposalFlowTests
         _executions.Should().Be(1);
     }
 
+    /// <summary>
+    ///     The caller disconnects (its request is cancelled) after the pinned call ran: the outcome is still saved, the
+    ///     record ends Executed and is not left open.
+    /// </summary>
+    [Fact]
+    public async Task CallerCancelsAfterTheCallRan_TheOutcomeIsStillSaved()
+    {
+        var (id, binding) = await ProposeAsync();
+        using var request = new CancellationTokenSource();
+
+        var result = await Flow.ExecutePinnedAsync(ConfirmToken(binding), "update_entity", UpdateArgs(),
+            MandateAllowsPropose, Reader, async () =>
+            {
+                var ran = await ExecuteOk();
+                await request.CancelAsync();
+                return ran;
+            }, request.Token);
+
+        result.IsError.Should().NotBe(true, Text(result));
+        _executions.Should().Be(1);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusExecuted);
+    }
+
     /// <summary>A version conflict on the outcome write is retried once with the version read again.</summary>
     [Fact]
     public async Task OutcomeWriteVersionConflict_IsRetriedOnce()
@@ -803,6 +826,7 @@ public class AgentProposalFlowTests
 
         public Task<StoredProposal?> GetAsync(string tenantId, string proposalId, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (Records.TryGetValue(proposalId, out var claimed) && claimed.Payload?.ExecutingBy != null && ThrowAfterClaim)
             {
                 throw new InvalidOperationException("store unavailable");
@@ -816,6 +840,7 @@ public class AgentProposalFlowTests
         public Task<bool> TryUpdateAsync(string tenantId, string proposalId, ulong expectedRtVersion, int status,
             ProposalPayload payload, string? decidedBy, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (FailNextUpdate)
             {
                 FailNextUpdate = false;

@@ -159,7 +159,9 @@ is written on a system session (System.Ai 4.15.0 admits no other writer), linked
 `ProposeRequired` and nothing is stored when the tool has a secret parameter (every input-schema property whose
 description starts with `SENSITIVE:`: client, identity-provider and API secrets, passwords, an agent's client secret;
 `AgentProposals.SecretParametersOf`), when its schema cannot be read, when `entityData` writes an attribute whose CK value
-type is Secret (or the `ckTypeId` cannot be resolved to tell), and when the call cannot be shown unambiguously
+type is Secret or a Record/RecordArray whose record type holds a Secret member at any depth
+(`SecretAttributePaths.MayCarrySecret`; an unreadable record type counts as secret), or the `ckTypeId` cannot be resolved
+to tell, and when the call cannot be shown unambiguously
 (`AgentProposals.ShapeOf`): the keys `rtId`, `ckTypeId`, `entityData`, `tenantId`, `attributePath` and `value` are read
 whatever their casing, so a call spelling `RtId` is shown with its target and its stale check runs; two keys that differ
 only in casing, an `entityData` that is no list or has no `ckTypeId`, an item without `attributePath`, or the same
@@ -199,7 +201,8 @@ tool with the stored arguments. `AgentProposalFlow.ExecutePinnedAsync` runs for 
    its error code is a role requirement of the platform such as `DataModelManagementRequired`, `...AdminRequired`,
    `...RoleRequired`, or the message says "requires the role") or `ExecutionFailed`. The call has run at this point, so a
    failed write of the outcome never turns the result into an error: it is retried once with the version read again and
-   otherwise logged; the record then keeps `executingBy` and stays closed for every further confirm.
+   otherwise logged; the record then keeps `executingBy` and stays closed for every further confirm. The outcome is saved
+   also when the caller disconnects after the call ran (the write does not follow the request's cancellation).
 
 Known limitation (v1, Security Office L7): steps 6 and 8 are two reads, not one transaction. A write of another caller
 between the stale check and the tool's own write is not detected, because the generic write tools take no expected
