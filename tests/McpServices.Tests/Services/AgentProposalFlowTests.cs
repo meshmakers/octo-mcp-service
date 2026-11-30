@@ -55,7 +55,7 @@ public class AgentProposalFlowTests
     {
         _executions++;
         return Task.FromResult(new CallToolResult
-            { Content = [new TextContentBlock { Text = """{"isSuccess":true}""" }] });
+        { Content = [new TextContentBlock { Text = """{"isSuccess":true}""" }] });
     }
 
     private static Task<AgentMandateDecision> MandateAllowsPropose() => Task.FromResult(ProposeRequired);
@@ -446,7 +446,10 @@ public class AgentProposalFlowTests
 
             Records[proposalId] = r with
             {
-                Status = status, Version = r.Version + 1, Payload = payload, DecidedBy = decidedBy ?? r.DecidedBy
+                Status = status,
+                Version = r.Version + 1,
+                Payload = payload,
+                DecidedBy = decidedBy ?? r.DecidedBy
             };
             return Task.FromResult(true);
         }

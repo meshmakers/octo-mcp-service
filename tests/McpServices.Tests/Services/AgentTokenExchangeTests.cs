@@ -251,7 +251,9 @@ public class AgentTokenExchangeTests
             {
                 Claims = new Dictionary<string, object>
                 {
-                    ["sub"] = "user-1", ["act"] = AgentClient, ["octo_proposal"] = "p1:" + new string('a', 64)
+                    ["sub"] = "user-1",
+                    ["act"] = AgentClient,
+                    ["octo_proposal"] = "p1:" + new string('a', 64)
                 }
             });
 
@@ -300,7 +302,7 @@ public class AgentTokenExchangeTests
     public void Registration_IsAConfidentialExchangeOnlyClient_WithOctoApiOnly()
     {
         var client = AgentExchangeClientRegistration.BuildClient(new McpServiceOptions
-            { AgentExchangeClientSecret = Secret })!;
+        { AgentExchangeClientSecret = Secret })!;
 
         client.ClientId.Should().Be("octo-mcpServices-agent-exchange");
         client.RequireClientSecret.Should().BeTrue();
@@ -492,7 +494,7 @@ public class AgentTokenExchangeTests
         SingleHandlerFactory? factory = null) =>
         new(factory ?? new SingleHandlerFactory(handler),
             Options.Create(new McpServiceOptions
-                { AuthorityUrl = "https://identity.example.com", AgentExchangeClientSecret = secret }),
+            { AuthorityUrl = "https://identity.example.com", AgentExchangeClientSecret = secret }),
             NullLogger<AgentTokenExchanger>.Instance);
 
     private sealed class CapturingHandler(HttpStatusCode status, string body) : HttpMessageHandler
