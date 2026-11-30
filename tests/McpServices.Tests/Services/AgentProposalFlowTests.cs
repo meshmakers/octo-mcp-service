@@ -496,7 +496,7 @@ public class AgentProposalFlowTests
     }
 
     /// <summary>
-    ///     Decided 2026-11-30 (Odin, Security Office Low): a pipeline definition (the weaker pipeline SENSITIVE prefix,
+    ///     Product decision (security rating Low): a pipeline definition (the weaker pipeline SENSITIVE prefix,
     ///     no secret parameter) stays proposable.
     /// </summary>
     [Fact]
@@ -553,6 +553,61 @@ public class AgentProposalFlowTests
         Text(result).Should().Contain("cannot be shown unambiguously");
         _store.Records.Should().BeEmpty();
         _beforeReads.Should().Be(0);
+    }
+
+    /// <summary>
+    ///     A call that clears secret attributes is never proposed: the card shows no secret, so it could not show that a
+    ///     stored credential is cleared. An empty or null list is no clear and stays proposable.
+    /// </summary>
+    [Theory]
+    [InlineData("""["password"]""", false)]
+    [InlineData("""["Password","token"]""", false)]
+    [InlineData("""[]""", true)]
+    [InlineData("null", true)]
+    public async Task ClearSecretAttributes_IsNeverProposed(string cleared, bool proposable)
+    {
+        var args = $$"""{"ckTypeId":"Basic/Asset","rtId":"{{EntityId}}","entityData":[],"clearSecretAttributes":{{cleared}}}""";
+
+        var result = await ProposeWith("update_entity", args);
+
+        if (proposable)
+        {
+            _store.Records.Should().ContainSingle();
+            return;
+        }
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain("clears secret attributes");
+        _store.Records.Should().BeEmpty();
+        _beforeReads.Should().Be(0);
+    }
+
+    /// <summary>A call naming another tenant than the run's is refused before any lookup in that tenant.</summary>
+    [Theory]
+    [InlineData("tenant-b", false)]
+    [InlineData("Tenant-A", true)]
+    public async Task CallNamingAnotherTenant_IsRefused_BeforeAnyLookup(string tenantId, bool proposable)
+    {
+        var args = $$"""{"tenantId":"{{tenantId}}","ckTypeId":"Basic/Asset","rtId":"{{EntityId}}","entityData":[{"attributePath":"name","value":"x"}]}""";
+        var secretLookups = 0;
+
+        var result = await ProposeWith("update_entity", args, secretPaths: (_, _, _) =>
+        {
+            secretLookups++;
+            return Task.FromResult<IReadOnlyList<string>?>([]);
+        });
+
+        if (proposable)
+        {
+            _store.Records.Should().ContainSingle();
+            return;
+        }
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain("another tenant");
+        _store.Records.Should().BeEmpty();
+        _beforeReads.Should().Be(0);
+        secretLookups.Should().Be(0);
     }
 
     // ---- confirm: tampering, tenants, outcome --------------------------------------------------------------------------

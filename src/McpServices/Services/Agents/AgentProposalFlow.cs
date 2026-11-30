@@ -100,6 +100,13 @@ internal sealed partial class AgentProposalFlow(
             return NotProposable($"the call cannot be shown unambiguously ({shapeError})");
         }
 
+        // A run's confirm token is exchanged only in its own tenant, so a call naming another tenant could never run;
+        // it is refused before any lookup in that tenant.
+        if (shape.TenantId != null && !string.Equals(shape.TenantId, caller.TenantId, StringComparison.OrdinalIgnoreCase))
+        {
+            return NotProposable("it names another tenant than the run's");
+        }
+
         if (shape.Changes.Count > 0 && shape.CkTypeId != null)
         {
             var secretAttributes = await secretPaths(shape.CkTypeId, shape.Changes.Select(c => c.Attribute).ToList(),
@@ -324,8 +331,9 @@ internal sealed partial class AgentProposalFlow(
     }
 
     /// <summary>
-    ///     A refused or expired proposal keeps its hash and metadata; its arguments are emptied (Security Office,
-    ///     AB#6062 c.6707475): the pinned call cannot run any more, so nothing keeps the definition it carried.
+    ///     A refused or expired proposal keeps its hash and metadata; its arguments are emptied: the pinned call cannot
+    ///     run any more, so nothing keeps the definition it carried. An executed proposal keeps its arguments as the
+    ///     audit of the call that ran.
     /// </summary>
     private static ProposalPayload Purged(ProposalPayload payload) =>
         payload with { Arguments = AgentProposals.PurgedArguments };

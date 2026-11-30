@@ -165,12 +165,15 @@ to tell, and when the call cannot be shown unambiguously
 (`AgentProposals.ShapeOf`): the keys `rtId`, `ckTypeId`, `entityData`, `tenantId`, `attributePath` and `value` are read
 whatever their casing, so a call spelling `RtId` is shown with its target and its stale check runs; two keys that differ
 only in casing, an `entityData` that is no list or has no `ckTypeId`, an item without `attributePath`, or the same
-attribute twice are refused. The pipeline definition and input of `deploy_pipeline` and `execute_pipeline` carry the
-weaker prefix `SENSITIVE: sent only in the CK method call` and stay proposable (decided by Odin 2026-11-30, Security
-Office rating Low, AB#6062 c.6707475): a proposal is an ActionRecord the runtime-data policy (AB#10115) hides from
+attribute twice are refused, and so is a call with a non-empty `clearSecretAttributes` (the card shows no secret, so it
+could not show that a stored credential is cleared). A call whose `tenantId` names another tenant than the token's is
+refused before any lookup. The pipeline definition and input of `deploy_pipeline` and `execute_pipeline` carry the
+weaker prefix `SENSITIVE: sent only in the CK method call` and stay proposable (a product decision; the security rating
+is Low): a proposal is an ActionRecord the runtime-data policy (AB#10115) hides from
 everyone but the session owner, read only through the AI service's owner-checked session API, and a deployed definition
 becomes tenant data anyway, so no new reader gains access. Known limitation: a definition with inline credentials is
-stored in the proposal until it is decided; the builder is to use secret references (AB#10157). The arguments of a
+stored in the proposal until it is decided, and an executed proposal keeps its arguments as the audit of the call that
+ran (also such a definition); the builder is to use secret references (AB#10157). The arguments of a
 proposal that ends Refused or expired here (`ProposalExpired`, `ProposalStale`, `MissingRights`, `ExecutionFailed`) are
 emptied (`{}`); its hash, title, changes and outcome stay. `outcomeSummary` is `Executed` on success and otherwise the
 error text with secrets removed (`ErrorTextRedactor`), at most 500 characters; a tool's result is never stored.

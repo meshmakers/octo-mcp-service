@@ -226,7 +226,9 @@ internal static class AgentProposals
     ///     spells <c>RtId</c> is not shown without its target and does not skip the stale check. A call is refused (null,
     ///     with <paramref name="error" />) when it cannot be read unambiguously: two keys that differ only in casing at the
     ///     top level or in an <c>entityData</c> item, a target or <c>entityData</c> of the wrong kind, <c>entityData</c>
-    ///     without a <c>ckTypeId</c>, an item without an <c>attributePath</c>, or the same attribute twice. A call with an
+    ///     without a <c>ckTypeId</c>, an item without an <c>attributePath</c>, the same attribute twice, or a
+    ///     non-empty <c>clearSecretAttributes</c> (the card shows no secret, so it could not show that a stored
+    ///     credential is cleared). A call with an
     ///     <c>rtId</c> but no <c>ckTypeId</c> (the rule and mapping tools) names no entity type, so it has no target.
     /// </summary>
     public static ProposalShape? ShapeOf(IReadOnlyDictionary<string, JsonElement>? arguments, out string? error)
@@ -265,6 +267,14 @@ internal static class AgentProposals
         if (rtIdWrong || ckTypeWrong || tenantWrong)
         {
             error = "rtId, ckTypeId and tenantId must be strings";
+            return null;
+        }
+
+        if (top.TryGetValue("clearSecretAttributes", out var cleared) &&
+            !(cleared.ValueKind is JsonValueKind.Null ||
+              (cleared.ValueKind is JsonValueKind.Array && cleared.GetArrayLength() == 0)))
+        {
+            error = "it clears secret attributes, which a proposal cannot show";
             return null;
         }
 
@@ -321,8 +331,8 @@ internal static class AgentProposals
     ///     The parameters of a tool that carry a secret (Security Office P5, AB#6062): every property of its input schema
     ///     whose description starts with <c>SENSITIVE:</c> (client and identity-provider secrets, passwords, API secret
     ///     values, an agent's client secret, and every such parameter added later), except the pipeline definition and
-    ///     input (<see cref="CommunicationMethodCall.SensitiveParameterPrefix" />). Those stay proposable (decided by
-    ///     Odin 2026-11-30, Security Office rating Low, AB#6062 c.6707475): a proposal is an ActionRecord the runtime-data
+    ///     input (<see cref="CommunicationMethodCall.SensitiveParameterPrefix" />). Those stay proposable (a product
+    ///     decision; the security rating is Low): a proposal is an ActionRecord the runtime-data
     ///     policy (AB#10115) hides from everyone but the session owner, and a deployed definition becomes tenant data
     ///     anyway. A call of a tool with a secret parameter is never recorded as a proposal.
     /// </summary>

@@ -499,7 +499,7 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
     }
 
     /// <summary>
-    ///     Decided 2026-11-30 (Odin): a pipeline deploy with a definition stays proposable over the protocol (the secret
+    ///     Product decision: a pipeline deploy with a definition stays proposable over the protocol (the secret
     ///     parameter refusals are in AgentProposalFlowTests and SecretParameters_OfTheRealTools).
     /// </summary>
     [Fact]
