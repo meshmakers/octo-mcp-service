@@ -21,6 +21,7 @@ internal sealed class AgentMandateTestTenant
 {
     private readonly Dictionary<OctoObjectId, RtEntity> _entities = new();
     private readonly List<(OctoObjectId Agent, OctoObjectId Mandate)> _governedBy = [];
+    private readonly List<(OctoObjectId Origin, string Role, OctoObjectId Target)> _links = [];
 
     public AgentMandateTestTenant(string tenantId)
     {
@@ -56,10 +57,15 @@ internal sealed class AgentMandateTestTenant
         Repository
             .Setup(r => r.GetRtAssociationsAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>(),
                 It.IsAny<RtAssociationExtendedQueryOptions>()))
-            .ReturnsAsync((IOctoSession _, RtEntityId origin, RtAssociationExtendedQueryOptions _) =>
+            .ReturnsAsync((IOctoSession _, RtEntityId origin, RtAssociationExtendedQueryOptions options) =>
             {
-                var items = _governedBy.Where(g => g.Agent == origin.RtId)
-                    .Select(g => new RtAssociation { OriginRtId = g.Agent, TargetRtId = g.Mandate }).ToList();
+                // AB#10273: other roles than GovernedBy come from the generic link list (Link).
+                var role = options.RoleId?.ToString();
+                var items = role == null || role.Contains("GovernedBy", StringComparison.Ordinal)
+                    ? _governedBy.Where(g => g.Agent == origin.RtId)
+                        .Select(g => new RtAssociation { OriginRtId = g.Agent, TargetRtId = g.Mandate }).ToList()
+                    : _links.Where(l => l.Origin == origin.RtId && role.Contains(l.Role.Split('/')[^1], StringComparison.Ordinal))
+                        .Select(l => new RtAssociation { OriginRtId = l.Origin, TargetRtId = l.Target }).ToList();
                 return new ResultSet<RtAssociation>(items, items.Count, null, null);
             });
 
@@ -116,7 +122,33 @@ internal sealed class AgentMandateTestTenant
         return agent;
     }
 
-    public RtEntity AddMandate(int riskCeiling, params (string Pattern, int? MaxRisk)[] grants)
+    public RtEntity AddMandate(int riskCeiling, params (string Pattern, int? MaxRisk)[] grants) =>
+        AddConstrainedMandate(riskCeiling, grants.Select(g => (g.Pattern, g.MaxRisk, (string?)null)).ToArray());
+
+    /// <summary>AB#10273: adds an agent whose mandate's grants may carry ArgumentConstraints.</summary>
+    public (RtEntity Agent, RtEntity Mandate) AddConstrainedAgent(string name, string clientId, int riskCeiling,
+        params (string Pattern, int? MaxRisk, string? Constraints)[] grants)
+    {
+        var mandate = AddConstrainedMandate(riskCeiling, grants);
+        var agent = AddAgentOnly(name, clientId);
+        Govern(agent, mandate);
+        return (agent, mandate);
+    }
+
+    /// <summary>AB#10273: adds any entity (e.g. the Application a grant pins).</summary>
+    public RtEntity AddEntity(RtEntity entity)
+    {
+        _entities[entity.RtId] = entity;
+        return entity;
+    }
+
+    /// <summary>AB#10273: an outbound association of <paramref name="role" /> from origin to target.</summary>
+    public void Link(OctoObjectId origin, string role, OctoObjectId target) => _links.Add((origin, role, target));
+
+    /// <summary>AB#10273: removes every outbound association of <paramref name="role" /> of origin.</summary>
+    public void Unlink(OctoObjectId origin, string role) => _links.RemoveAll(l => l.Origin == origin && l.Role == role);
+
+    public RtEntity AddConstrainedMandate(int riskCeiling, params (string Pattern, int? MaxRisk, string? Constraints)[] grants)
     {
         var mandate = new RtEntity { RtId = OctoObjectId.GenerateNewId(), CkTypeId = AgentModel.MandateTypeId };
         mandate.SetAttributeValue("RiskCeiling", AttributeValueTypesDto.Enum, riskCeiling);
@@ -131,6 +163,11 @@ internal sealed class AgentMandateTestTenant
             if (g.MaxRisk != null)
             {
                 attributes["MaxRisk"] = g.MaxRisk.Value;
+            }
+
+            if (g.Constraints != null)
+            {
+                attributes["ArgumentConstraints"] = g.Constraints;
             }
 
             return new RtRecord(new RtCkId<CkRecordId>(AgentModel.ToolGrantRecord), attributes);

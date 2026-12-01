@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts;
@@ -13,8 +14,12 @@ namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
 /// <param name="AgentName">The name of the calling agent, null when the caller is no agent.</param>
 /// <param name="AgentClientId">AB#8480: the service-account client of the agent the decision is about (from
 /// <c>client_id</c> or <c>act</c>), null when the caller is no agent.</param>
+/// <param name="Pinned">AB#10273: the entity a constrained grant pinned and the guard checked, null otherwise; the
+/// proposal card names it.</param>
+/// <param name="RuntimeModel">AB#10273: what an import admitted by a <c>runtimeModel</c> constraint writes (types, names,
+/// pipeline count), null otherwise; the proposal card lists it.</param>
 internal sealed record AgentMandateDecision(bool Allowed, string? Code, string? Message, string? AgentName,
-    string? AgentClientId = null)
+    string? AgentClientId = null, AgentPinnedEntity? Pinned = null, AgentRuntimeModelSummary? RuntimeModel = null)
 {
     public static readonly AgentMandateDecision NotAnAgent = new(true, null, null, null);
 
@@ -129,14 +134,25 @@ internal static class AgentMandateGuard
     /// <summary>AB#5550 rule (iv): <c>client_id</c> and <c>act</c> (or two actors of the chain) name different agents.</summary>
     public const string ConflictingAgents = "ConflictingAgents";
 
+    /// <summary>
+    ///     AB#10273: every grant that matches the tool carries <c>ArgumentConstraints</c> and none holds for this call (an
+    ///     argument outside the constraint, a constraint that cannot be read, or the pinned entity is missing or changed).
+    /// </summary>
+    public const string ArgumentConstraintViolated = "ArgumentConstraintViolated";
+
     /// <summary>Checks one tool call of <paramref name="caller" />.</summary>
     /// <param name="caller">The validated request principal, null when unauthenticated.</param>
     /// <param name="toolName">The tool the caller wants to run.</param>
     /// <param name="toolRisk">The risk class of the tool.</param>
     /// <param name="tenantRepository">Returns the repository of a tenant id.</param>
     /// <param name="ckCache">Returns the CK cache, to tell whether the tenant has the agent types at all.</param>
+    /// <param name="arguments">AB#10273: the call's arguments, judged against the grants' ArgumentConstraints; null
+    /// when the call has none (a constrained grant then admits nothing that needs an argument).</param>
+    /// <param name="readRuntimeModel">AB#10273: reads an inline runtime model for a <c>runtimeModel</c> constraint; null
+    /// refuses every call such a constraint admits (fail closed).</param>
     public static async Task<AgentMandateDecision> CheckAsync(McpCallerPrincipal? caller, string toolName,
-        McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache)
+        McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache,
+        IReadOnlyDictionary<string, JsonElement>? arguments = null, RuntimeModelReader? readRuntimeModel = null)
     {
         // AB#5550 rule (iii): an act that cannot be read is refused, whatever else the token carries.
         if (caller?.ActMalformed == true)
@@ -167,7 +183,8 @@ internal static class AgentMandateGuard
 
         if (hasAct)
         {
-            var actDecision = await CheckActorsAsync(caller!, toolName, toolRisk, tenantRepository, ckCache);
+            var actDecision = await CheckActorsAsync(caller!, toolName, toolRisk, tenantRepository, ckCache, arguments,
+                readRuntimeModel);
             if (!ReferenceEquals(actDecision, AgentMandateDecision.NotAnAgent))
             {
                 return Finish(caller, toolName, actDecision);
@@ -185,7 +202,8 @@ internal static class AgentMandateGuard
             return actDecision;
         }
 
-        var decision = await CheckClientAsync(caller, toolName, toolRisk, tenantRepository, ckCache);
+        var decision = await CheckClientAsync(caller, toolName, toolRisk, tenantRepository, ckCache, arguments,
+            readRuntimeModel);
         if (ReferenceEquals(decision, AgentMandateDecision.NotAnAgent) && caller?.HasAgentScope == true)
         {
             return AgentMandateDecision.Refuse(NotAnAgent,
@@ -244,7 +262,8 @@ internal static class AgentMandateGuard
     ///     <see cref="AgentMandateDecision.NotAnAgent" /> when neither <c>client_id</c> nor any actor is an agent.
     /// </summary>
     private static Task<AgentMandateDecision> CheckActorsAsync(McpCallerPrincipal caller, string toolName,
-        McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache)
+        McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache,
+        IReadOnlyDictionary<string, JsonElement>? arguments, RuntimeModelReader? readRuntimeModel)
     {
         var candidates = caller.Actors!.ToList();
         if (!string.IsNullOrEmpty(caller.ClientId))
@@ -253,11 +272,12 @@ internal static class AgentMandateGuard
         }
 
         return JudgeCandidatesAsync(caller, candidates, $"act '{string.Join(" > ", caller.Actors!)}'", toolName,
-            toolRisk, tenantRepository, ckCache);
+            toolRisk, tenantRepository, ckCache, arguments, readRuntimeModel);
     }
 
     private static Task<AgentMandateDecision> CheckClientAsync(McpCallerPrincipal? caller, string toolName,
-        McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache)
+        McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache,
+        IReadOnlyDictionary<string, JsonElement>? arguments, RuntimeModelReader? readRuntimeModel)
     {
         var clientId = caller?.ClientId;
         if (string.IsNullOrEmpty(clientId))
@@ -267,7 +287,7 @@ internal static class AgentMandateGuard
         }
 
         return JudgeCandidatesAsync(caller!, [clientId], $"client '{clientId}'", toolName, toolRisk, tenantRepository,
-            ckCache);
+            ckCache, arguments, readRuntimeModel);
     }
 
     /// <summary>
@@ -277,7 +297,8 @@ internal static class AgentMandateGuard
     /// </summary>
     private static async Task<AgentMandateDecision> JudgeCandidatesAsync(McpCallerPrincipal caller,
         IReadOnlyList<string> clientIds, string subject, string toolName, McpRiskLevel toolRisk,
-        Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache)
+        Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache,
+        IReadOnlyDictionary<string, JsonElement>? arguments, RuntimeModelReader? readRuntimeModel)
     {
         if (string.IsNullOrWhiteSpace(caller.TenantId))
         {
@@ -365,19 +386,75 @@ internal static class AgentMandateGuard
             }
 
             mandate = stored;
+
+            var judged = Judge(agentName, mandate, toolName, toolRisk, arguments, out var deferred);
+            judged = judged with { AgentClientId = AgentModel.ClientIdOf(agent) };
+            if (deferred.Count == 0 || !(judged.Allowed || judged.Code == ProposeRequired))
+            {
+                return judged;
+            }
+
+            // AB#10273: the call is admitted only through constrained grants that pin an entity or check an inline
+            // runtime model. One of them must hold as things are now (call time and, for a confirm token, at confirm),
+            // else the call is refused.
+            string? lastError = null;
+            foreach (var constraint in deferred)
+            {
+                AgentPinnedEntity? pinned = null;
+                if (constraint.Entity is { } pin)
+                {
+                    (pinned, lastError) = await AgentArgumentConstraints.CheckEntityAsync(pin, arguments!, repository,
+                        session);
+                    if (pinned == null)
+                    {
+                        lastError = $"the entity its grant pins does not hold ({lastError})";
+                        continue;
+                    }
+                }
+
+                AgentRuntimeModelSummary? model = null;
+                if (constraint.RuntimeModel is { } spec)
+                {
+                    (model, lastError) = await AgentRuntimeModelCheck.CheckAsync(spec, arguments, readRuntimeModel);
+                    if (model == null)
+                    {
+                        continue;
+                    }
+                }
+
+                return judged with { Pinned = pinned, RuntimeModel = model };
+            }
+
+            return AgentMandateDecision.Refuse(ArgumentConstraintViolated,
+                $"Agent '{agentName}' may not call '{toolName}': {lastError}. The call is refused.", agentName) with
+            {
+                AgentClientId = judged.AgentClientId
+            };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return AgentMandateDecision.Refuse(MandateUnavailable,
                 $"The mandate of {subject} cannot be read ({ex.GetType().Name}); the call is refused (fail closed).");
         }
-
-        return Judge(NameOf(agent), mandate, toolName, toolRisk) with { AgentClientId = AgentModel.ClientIdOf(agent) };
     }
 
     /// <summary>The grant and risk part of the check against one stored mandate.</summary>
-    internal static AgentMandateDecision Judge(string agentName, RtEntity mandate, string toolName, McpRiskLevel toolRisk)
+    internal static AgentMandateDecision Judge(string agentName, RtEntity mandate, string toolName, McpRiskLevel toolRisk,
+        IReadOnlyDictionary<string, JsonElement>? arguments = null) =>
+        Judge(agentName, mandate, toolName, toolRisk, arguments, out _);
+
+    /// <summary>
+    ///     The grant and risk part of the check against one stored mandate. AB#10273: a grant with
+    ///     <c>ArgumentConstraints</c> (<see cref="AgentArgumentConstraints" />) counts only when its <c>arguments</c> part
+    ///     holds; one that cannot be read counts never. When the tool is admitted only by constrained grants that need a
+    ///     further check (an entity part, a runtimeModel part), <paramref name="deferred" /> lists those constraints (the
+    ///     caller checks them); a grant without constraints, or one whose constraint is only on the arguments, admits the
+    ///     call without one.
+    /// </summary>
+    internal static AgentMandateDecision Judge(string agentName, RtEntity mandate, string toolName, McpRiskLevel toolRisk,
+        IReadOnlyDictionary<string, JsonElement>? arguments, out IReadOnlyList<AgentArgumentConstraints.Parsed> deferred)
     {
+        deferred = [];
         var ceiling = AgentModel.ToInt(mandate.GetAttributeValueOrDefault("RiskCeiling"));
         if (ceiling is < 0 or > 2)
         {
@@ -386,7 +463,11 @@ internal static class AgentMandateGuard
                 agentName);
         }
 
+        var risk = (int)toolRisk;
         int? grantedRisk = null;
+        var unpinnedAdmits = false;
+        var pins = new List<AgentArgumentConstraints.Parsed>();
+        string? constraintError = null;
         foreach (var grant in AgentModel.ReadRawGrants(mandate))
         {
             if (!Matches(grant.Pattern, toolName) || grant.MaxRisk is < 0 or > 2)
@@ -394,10 +475,47 @@ internal static class AgentMandateGuard
                 continue;
             }
 
+            if (grant.ArgumentConstraints != null)
+            {
+                var parsed = AgentArgumentConstraints.Parse(grant.ArgumentConstraints);
+                var error = parsed.Error ?? AgentArgumentConstraints.CheckArguments(parsed, arguments);
+                if (error != null)
+                {
+                    constraintError ??= error;
+                    continue;
+                }
+
+                if (parsed.NeedsDeferredCheck)
+                {
+                    grantedRisk = Math.Max(grantedRisk ?? 0, grant.MaxRisk);
+                    if (grant.MaxRisk >= risk)
+                    {
+                        pins.Add(parsed);
+                    }
+
+                    continue;
+                }
+            }
+
             grantedRisk = Math.Max(grantedRisk ?? 0, grant.MaxRisk);
+            if (grant.MaxRisk >= risk)
+            {
+                unpinnedAdmits = true;
+            }
         }
 
-        var risk = (int)toolRisk;
+        if (grantedRisk == null && constraintError != null)
+        {
+            return AgentMandateDecision.Refuse(ArgumentConstraintViolated,
+                $"Agent '{agentName}' may not call '{toolName}' with these arguments: {constraintError}. The call is refused.",
+                agentName);
+        }
+
+        if (!unpinnedAdmits)
+        {
+            deferred = pins;
+        }
+
         if (grantedRisk == null)
         {
             return AgentMandateDecision.Refuse(ToolNotGranted,

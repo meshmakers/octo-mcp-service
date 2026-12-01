@@ -384,7 +384,8 @@ public class KnowledgeRuntimeImportRefusalTests : ToolTestBase
         MockBotClient.Setup(c => c.GetImportJobStatus("job-ok"))
             .ReturnsAsync(new Meshmakers.Octo.Communication.Contracts.DataTransferObjects.JobDto
             {
-                Id = "job-ok", Status = "Succeeded"
+                Id = "job-ok",
+                Status = "Succeeded"
             });
     }
 
@@ -437,6 +438,22 @@ public class KnowledgeRuntimeImportRefusalTests : ToolTestBase
         { "model.json", Json("System.Ai/KnowledgePage", key: "CkTypeId"), "System.Ai/KnowledgePage" },
         { "model.json", Json("System.Ai-4.7.0/KnowledgePageVersion-1"), "System.Ai/KnowledgePageVersion" }
     };
+
+    /// <summary>AB#10273: the inline content of import_runtime_model passes the same knowledge check as an upload.</summary>
+    [Theory]
+    [MemberData(nameof(EncodedKnowledgeReferences))]
+    public async Task ImportRuntimeModel_InlineWithAKnowledgeReference_IsRefusedBeforeTheService(string fileName,
+        string content, string expectedReference)
+    {
+        var format = fileName.EndsWith(".json", StringComparison.Ordinal) ? "json" : "yaml";
+
+        var result = await CkModelFileTools.ImportRuntimeModel(MockServer.Object, content: content, format: format);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(Code);
+        result.ErrorMessage.Should().Contain(expectedReference);
+        VerifyNothingImported();
+    }
 
     [Theory]
     [MemberData(nameof(EncodedKnowledgeReferences))]
@@ -661,7 +678,8 @@ public class KnowledgeRuntimeImportRefusalTests : ToolTestBase
         MockBotClient.Setup(c => c.GetImportJobStatus("job-ok"))
             .ReturnsAsync(new Meshmakers.Octo.Communication.Contracts.DataTransferObjects.JobDto
             {
-                Id = "job-ok", Status = "Succeeded"
+                Id = "job-ok",
+                Status = "Succeeded"
             });
 
         var result = await CkModelFileTools.ImportRuntimeModel(MockServer.Object, transferId);
@@ -915,7 +933,8 @@ public class KnowledgeRuntimeImportRefusalTests : ToolTestBase
                 _ => throw new InvalidOperationException("never imported"),
                 ex => new JobStartedResponse
                 {
-                    ErrorCode = Code, ErrorMessage = KnowledgeWriteRefusal.ImportCheckFailedMessage,
+                    ErrorCode = Code,
+                    ErrorMessage = KnowledgeWriteRefusal.ImportCheckFailedMessage,
                     JobId = ex.GetType().Name
                 },
                 () =>
@@ -959,7 +978,8 @@ public class KnowledgeRuntimeImportRefusalTests : ToolTestBase
             MockBotClient.Setup(c => c.GetImportJobStatus("job-ok"))
                 .ReturnsAsync(new Meshmakers.Octo.Communication.Contracts.DataTransferObjects.JobDto
                 {
-                    Id = "job-ok", Status = "Succeeded"
+                    Id = "job-ok",
+                    Status = "Succeeded"
                 });
             var transferId = StageUpload("entities:\n  - ckTypeId: Basic/Asset\n");
 

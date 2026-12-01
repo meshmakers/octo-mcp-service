@@ -4,6 +4,35 @@
 
 ### Added
 
+- **Argument constraints of a tool grant are enforced (AB#10273).** `AgentMandateGuard` checks a grant's
+  `argumentConstraints` at call time and when a confirm token runs a proposal: an `arguments` part (each named argument
+  must equal its value) and an `entity` part (the entity named by an argument is re-read as the system; pinned
+  attributes, exact outbound associations and, with `forbidImageValues`, no image key in `ValuesYaml` or a `Values`
+  override). A constraint that cannot be read admits nothing; a refusal is `ArgumentConstraintViolated`. A grant without
+  constraints works as before. The proposal card of a call admitted through a pinned entity names that entity with its
+  pinned values (Application, chart and version), and the entity is the proposal's affected entity for the stale check.
+  Used by the System Builder's `deploy_workload` grant (System.Ai.Builder 1.4.0). Remaining risk, closed in AB#10274: a
+  confirmed builder pipeline running without a caller could still write the Application; the pin prevents deploying it
+  while a pinned attribute (chart, version, repository link, image keys, cluster secrets) is changed. Other attributes
+  (Hostname, IngressEnabled, a Values override without an image key) are not pinned; the controller refuses a hostname
+  of another tenant (AB#10305).
+- **The builder creates and deploys its pipelines (AB#10273).** `import_runtime_model` takes the runtime model inline as
+  `content` (YAML, or JSON with `format: json`, at most 1 MiB) next to an upload; the inline file passes the same
+  knowledge-page check. Two more constraint parts: `runtimeModel` (an allow-list of entity types and associations of an
+  inline runtime model, read with the runtime engine's serializer; an upload is refused so the proposal hash binds the
+  file; the card lists the types, names and pipeline count) and `pipelineNodes` (a **heuristic** node check of a
+  pipeline definition: no System.Communication reference, no cross-tenant or data-path target, no DeployPipeline,
+  ExecuteCSharp, McpToolCall, RevealSecret, Grafana provisioning or WriteVerifiedCaller node). Defense in depth, not a
+  closure: a confirmed pipeline still writes what the adapter's service account may write until AB#10274 criterion A.
+- **The starter's fresh shape admits the seeded data app (AB#10273).** `create_tenant starter=true` (`StarterDefaults`)
+  judges a tenant fresh with exactly one Cloud site, exactly one Adapter and otherwise only Applications that are
+  Undeployed and seeded by a platform blueprint (`RtBlueprintSource` starting with `System.`), the same rule as the
+  communication controller's `StarterDeploymentService`. Before, the data app of System.Ai.Starter 1.3.0 kept a new
+  starter tenant's site and Mesh Adapter undeployed.
+- **A proposal binds its uploaded file (AB#10273).** A proposal of a call with a `transferId` records the upload's
+  SHA-256 and expiry; the confirm refuses an upload that is gone or expired (`ProposalExpired`) or changed
+  (`ProposalStale`).
+
 - **Proposals of interactive agent runs and confirm tokens (AB#8480).** A run token's Propose-mode write is stored as a
   `System.Ai/ActionRecord` Proposed (system session, `RecordedIn` the run) with the canonical arguments, a SHA-256 pin
   and the before-values read with the run's rights, after a run check (the run exists, was started by the token's user,
@@ -16,7 +45,8 @@
   description starts with `SENSITIVE:`, so new tools are covered; the pipeline definition and input stay proposable,
   decided 2026-11-30), a write of a Secret attribute path in `entityData`, and a call that cannot be shown unambiguously
   (keys read whatever their casing, so `RtId` does not skip the stale check; keys differing only in casing refused), a
-  call with a non-empty `clearSecretAttributes`, and a call naming another tenant than the run's. A
+  call with a non-empty `clearSecretAttributes`, a call naming another tenant than the run's, and (AB#10273) an
+  `import_runtime_model` call with inline `content` that no `runtimeModel` constraint admitted. A
   refused or expired proposal keeps its hash and metadata, its arguments are emptied (an executed one keeps them as audit); `outcomeSummary` is `Executed` or
   the redacted error text, never the tool's result; a failed outcome write after the call ran is retried once and
   logged, the result stays the call's. The transport refuses a token with both `octo_run` and `octo_proposal`. Docs:

@@ -70,17 +70,71 @@ enabled); `true` switches the client on first and turns it off again when the ag
 below), runs a tool only when the agent is enabled and its mandate grants the tool at the tool's risk
 (`IToolRiskRegistry`). This covers client-credentials and on-behalf-of tokens of the agent's client. Every other caller
 (people, octo-cli, Studio, other clients) is not affected. There is no policy decision point yet (concept §3.4,
-AB#8461): no argument constraints or change budget are enforced here. Write mode `Propose` means "no change without a
+AB#8461): no change budget is enforced here; a grant's `argumentConstraints` are, since AB#10273
+([Argument constraints of a grant](#argument-constraints-of-a-grant-ab10273)). Write mode `Propose` means "no change without a
 proposal" (AB#9730, AB#8480): under a mandate whose `WriteMode` is not `Direct` (Propose, or no value) a tool that is
 no reading tool gets `ProposeRequired`. A run token's call then becomes a stored proposal, and a confirm token runs only
 the pinned call of its proposal ([Proposals of interactive runs and confirm tokens](#proposals-of-interactive-runs-and-confirm-tokens-ab8480));
 every other agent token keeps the `ProposeRequired` refusal, and so does a call that may never be stored (secret
-parameters or attributes, an ambiguous call).
+parameters or attributes, an ambiguous call, an `import_runtime_model` call with inline `content` that no `runtimeModel`
+constraint admitted - the file could carry secret attributes, AB#10273).
 
 Checks, in order: exactly one agent with the client id → `Enabled` is true → exactly one readable `GovernedBy` mandate → a
 grant matches the tool (exact name, or a prefix ending in one `*`; a bare `*`, a `*` elsewhere or an unknown `MaxRisk`
 grants nothing) → tool risk ≤ the highest `MaxRisk` of the matching grants (a grant without `MaxRisk` admits Low) and ≤ the
-mandate's `RiskCeiling` → under write mode `Propose` the tool is a reading tool.
+mandate's `RiskCeiling` → under write mode `Propose` the tool is a reading tool. A grant with `argumentConstraints` counts
+only for a call whose arguments meet them, and when only such grants admit the tool, the entity they pin must hold
+(next section).
+
+### Argument constraints of a grant (AB#10273)
+
+A grant's `argumentConstraints` (`AgentArgumentConstraints`) narrows it to certain calls. The guard enforces them on
+every call and again when a confirm token runs a proposal (the filter passes the call's arguments to the same check), and
+fails closed: a constraint that is not valid JSON, has an unknown part or key, a part of the wrong kind, or is empty
+admits nothing (`ArgumentConstraintViolated`). The JSON object has four optional parts:
+
+| Part | Rule |
+|---|---|
+| `arguments` | `{ "<argument>": <value> }`: each named argument must be present and equal the value (strings ordinal, numbers by value); lists and objects are refused |
+| `pipelineNodes` | `{ "definitionArgument": "<argument>" }`: the pipeline definition in that argument must pass the **heuristic** node check (below) |
+| `runtimeModel` | `contentArgument` (the argument with the inline runtime model), `types` (allowed entity types, `Model/Type`), `associations` (rules `{ "from", "role", "to", "targets" }` with `targets` either `"file"` - an entity of the same file of type `to` - or a list of runtime ids) and `checkPipelineDefinitions` (run the heuristic node check on every Pipeline's `PipelineDefinition`). Read with the runtime engine's own YAML or JSON serializer (argument `format`, default `yaml`); every entity needs an rtId of its own, unique in the file, of an allowed type (version suffix ignored, no derived type); every association must match a rule and carry no attributes; a `transferId` is refused (the runtime model must be inline, so the proposal hash binds it); at most 1 MiB and 200 entities |
+| `entity` | `idArgument` (the argument holding the entity's runtime id), `ckTypeId` (`Model/Type`), optional `attributes` (`{ "<attribute>": <value or null> }`, `null` = absent or empty), `associations` (`{ "<role>": ["<target rtId>", ...] }`, the outbound links must be exactly these) and `forbidImageValues` (true: neither `ValuesYaml`, at any depth, nor a `Values` override path may name `image`, `images`, `imageRegistry`, `privateRegistry`, `registry`, `repository`, `tag` or `digest`; a `ValuesYaml` that does not parse is refused) |
+
+A matching grant without constraints admits the call as before. When the tool is admitted only by constrained grants
+with an `entity` part, the guard reads that entity as the system and refuses the call when it is missing or any pinned
+value differs. The checked entity goes on the proposal: the card's title and description name it with its pinned values
+(`Deploy System.Communication/Application 'Data App' (chart octo-mesh-demo-app 3.5.90)`), and it becomes the proposal's
+affected entity, so a change of the entity between proposal and confirm refuses the confirm (`ProposalStale`), and a
+changed pinned value refuses it in the guard (`MissingRights` with `ArgumentConstraintViolated`).
+
+The System Builder's `deploy_workload` grant (System.Ai.Builder 1.4.0) uses it: only the Application System.Ai.Starter
+seeds, with its pinned chart, version, Helm repository, no image values, `ReceivesClusterSecrets` false and no
+`SecretDefaults`.
+
+A call admitted by a `runtimeModel` part gets a card that lists what it inserts: `Import runtime model: 1 DataFlow,
+2 Pipeline (2 pipeline(s))`, every entity with type, name and rtId as an affected entity, and the note that existing
+entities are never overwritten. The builder's `import_runtime_model` grant pins `importStrategy` to `InsertOnly` in its
+`arguments` part and admits only `System.Communication/DataFlow`, `Pipeline` and `PipelineTrigger` with `System/ParentChild`
+(to a data flow of the file), `System.Communication/Executes` (pipeline to the MeshAdapter `670000000000000000000002`
+only), `SendsDataTo` (to a pipeline of the file) and `Triggers` (trigger to a pipeline of the file) - no `Uses`, so no
+pipeline brings its own service account. Its `deploy_pipeline` grant pins `adapterId` to the MeshAdapter and checks the
+definition with `pipelineNodes`.
+
+**The heuristic node check** (`PipelineNodeHeuristic`) is defense in depth, not a closure. It refuses a definition that
+does not parse, nests deeper than 64 levels, uses one of the nodes `DeployPipeline`, `ExecuteCSharp`, `McpToolCall`,
+`RevealSecret`, `GrafanaProvisionTenant`, `GrafanaDeprovisionTenant` or `WriteVerifiedCaller`, names the
+System.Communication model anywhere (`System.Communication/…` or with a version, any casing, after the YAML/JSON escapes
+are decoded - a read too, it does not tell reads from writes), has a cross-tenant key (`targetTenant`, `targetTenants`,
+`targetTenantId`) or takes a type or role from the data (`ckTypeIdPath`, `originCkTypeIdPath`, `targetCkTypeIdPath`,
+`associationRoleIdPath`). It cannot bind what a pipeline writes: `ApplyChanges@2` applies update infos built at runtime
+from data paths. A confirmed pipeline still writes what the adapter's service account may write; AB#10274 criterion A
+(`writeAccess` on the System.Communication workload types) closes that.
+
+**Uploads in proposals.** The proposal hash covers the call's arguments, and a `transferId` is only a name for a file.
+A proposal of a call with a `transferId` therefore records the upload's SHA-256 and its expiry (`ProposalPayload`
+`UploadSha256`, `UploadExpiresAt`); a call whose upload cannot be read is not proposable. At confirm the upload must
+still exist for the confirming principal, not be expired (`ProposalExpired`) and hold the same bytes (`ProposalStale`),
+else nothing runs.
 
 **Reading tool** (interim rule, AB#9730): the tools of this server carry no read-only or destructive flag, and Low risk also
 holds single-instance writes (`create_entity`, `update_entity`). A tool therefore counts as reading only when it is named
@@ -246,7 +300,7 @@ risk annotation and count as Low.
 | `changeBudgetPerRun` | 0 | 0 or more |
 | `writeMode` | Propose | Propose or Direct |
 | `allowedCkTypes` | absent | `Model/Type` ids; `[]` on update clears the list |
-| `argumentConstraints` of a grant | absent | A JSON object |
+| `argumentConstraints` of a grant | absent | A JSON object; enforced by the guard (AB#10273, see above) |
 
 The tool names come from the risk registry (`IToolRiskRegistry`), i.e. the static tools of this assembly; the dynamic
 CK method tools cannot be granted yet.

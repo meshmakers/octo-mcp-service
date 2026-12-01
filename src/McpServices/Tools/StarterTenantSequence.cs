@@ -294,17 +294,17 @@ internal static class StarterTenantSequence
     /// </summary>
     internal static string ResumeHint(string failedStep, string childTenantId, bool interrupted = false) =>
         failedStep switch
-    {
-        CreateStep when interrupted =>
-            $" If the tenant was created, run provision_current_user_as_admin for '{childTenantId}', then call " +
-            "create_tenant with starter=true again for the same tenant: it resumes from install_blueprint.",
-        CreateStep => "",
-        ProvisionStep => $" Run provision_current_user_as_admin for '{childTenantId}' (re-authenticate first when the " +
-                         "token expired), then call create_tenant with starter=true again for the same tenant: it " +
-                         "resumes from install_blueprint and skips the finished steps.",
-        _ => " Call create_tenant with starter=true again for the same tenant to complete the remaining steps; " +
-             "finished steps are skipped."
-    };
+        {
+            CreateStep when interrupted =>
+                $" If the tenant was created, run provision_current_user_as_admin for '{childTenantId}', then call " +
+                "create_tenant with starter=true again for the same tenant: it resumes from install_blueprint.",
+            CreateStep => "",
+            ProvisionStep => $" Run provision_current_user_as_admin for '{childTenantId}' (re-authenticate first when the " +
+                             "token expired), then call create_tenant with starter=true again for the same tenant: it " +
+                             "resumes from install_blueprint and skips the finished steps.",
+            _ => " Call create_tenant with starter=true again for the same tenant to complete the remaining steps; " +
+                 "finished steps are skipped."
+        };
 
     /// <summary>
     ///     AB#10080: the progress result of a call whose budget ran out before <paramref name="nextStep" />: a success with
@@ -319,7 +319,9 @@ internal static class StarterTenantSequence
         {
             steps.Add(new StarterStepDto
             {
-                Step = step, Outcome = "pending", Detail = "runs on the next call (the call budget is used up)"
+                Step = step,
+                Outcome = "pending",
+                Detail = "runs on the next call (the call budget is used up)"
             });
         }
 
@@ -947,7 +949,8 @@ internal static class StarterTenantSequence
                 throw new BudgetUsedUpException(DeployStep);
             }
 
-            // The controller's rule (StarterDeploymentService): one Cloud site, exactly one workload on it, an adapter.
+            // The controller's rule (StarterDeploymentService, AB#10273): one Cloud site with exactly one adapter and
+            // otherwise only Undeployed applications seeded by a System.* blueprint.
             if (!defaults.IsFreshShape)
             {
                 steps.Add(Skipped(DeployStep,
@@ -1218,7 +1221,7 @@ internal static class StarterTenantSequence
         const int pageSize = 100;
         Version? newest = null;
         string? newestId = null;
-        for (var skip = 0;; skip += pageSize)
+        for (var skip = 0; ; skip += pageSize)
         {
             var page = await assetClient.ListBlueprintsAsync(skip, pageSize);
             foreach (var item in page.Items.Where(i => string.Equals(i.Name, StarterBlueprintName, StringComparison.Ordinal)))

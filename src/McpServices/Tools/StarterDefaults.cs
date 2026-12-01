@@ -37,7 +37,9 @@ internal sealed record StarterDefaultsEntity(string RtId, string Name, int? Depl
 /// <param name="Site">The only site, null unless <paramref name="SiteCount" /> is 1.</param>
 /// <param name="SiteIsCloud">Whether the only site has Environment Cloud.</param>
 /// <param name="WorkloadCount">Number of workloads the only site hosts (role Hosts), 0 without exactly one site.</param>
-/// <param name="Adapter">The only workload when it is an Adapter, else null.</param>
+/// <param name="Adapter">The only Adapter among the workloads when there is exactly one and every other workload is an
+/// Undeployed Application seeded by a platform blueprint (<see cref="StarterDefaults.IsSeededIdleApplication" />, AB#10273);
+/// else null.</param>
 internal sealed record StarterDefaultsState(
     int SiteCount,
     StarterDefaultsEntity? Site,
@@ -49,18 +51,20 @@ internal sealed record StarterDefaultsState(
     internal static StarterDefaultsState None { get; } = new(0, null, false, 0, null);
 
     /// <summary>
-    ///     The controller's rule for a fresh tenant: exactly one Cloud site, exactly one workload on it, and that workload
-    ///     is an adapter.
+    ///     The controller's rule for a fresh tenant (<c>StarterDeploymentService.IsFreshWorkloadSet</c>): exactly one Cloud
+    ///     site, exactly one adapter on it, and since AB#10273 any number of Undeployed Applications seeded by a platform
+    ///     blueprint (the data app of System.Ai.Starter 1.3.0), which stay Undeployed.
     /// </summary>
-    internal bool IsFreshShape => SiteCount == 1 && Site != null && SiteIsCloud && WorkloadCount == 1 && Adapter != null;
+    internal bool IsFreshShape => SiteCount == 1 && Site != null && SiteIsCloud && Adapter != null;
 
     /// <summary>Why the tenant does not have the fresh shape, for the step details.</summary>
     internal string ShapeText => SiteCount != 1
         ? $"{SiteCount} deployment site(s), expected exactly one Cloud site"
         : !SiteIsCloud
             ? $"site '{Site?.Name}' is not a Cloud site"
-            : WorkloadCount != 1 || Adapter == null
-                ? $"site '{Site?.Name}' hosts {WorkloadCount} workload(s), expected exactly one adapter"
+            : Adapter == null
+                ? $"site '{Site?.Name}' hosts {WorkloadCount} workload(s), expected exactly one adapter and otherwise " +
+                  "only undeployed applications seeded by a platform blueprint"
                 : "one Cloud site with one adapter";
 }
 
@@ -71,6 +75,16 @@ internal static class StarterDefaults
     internal const string WorkloadType = "System.Communication/DeployableWorkload";
     internal const string AdapterType = "System.Communication/Adapter";
     internal const string HostsRole = "System.Communication/Hosts";
+    internal const string ApplicationType = "System.Communication/Application";
+
+    /// <summary>The prefix of the platform's own blueprints; the same rule as the communication controller.</summary>
+    internal const string PlatformBlueprintPrefix = "System.";
+
+    /// <summary>The blueprint bookkeeping attribute naming the blueprint that seeded an entity (never set by an import).</summary>
+    internal const string BlueprintSourceAttribute = "RtBlueprintSource";
+
+    /// <summary>Workloads of the site read at most; more cannot be the shape of a fresh tenant.</summary>
+    internal const int MaxWorkloads = 20;
 
     /// <summary><c>System.Communication/Environment</c> Cloud.</summary>
     internal const int EnvironmentCloud = 1;
@@ -121,13 +135,29 @@ internal static class StarterDefaults
         // type is abstract and the repository returns the concrete adapters and applications (as in the controller).
         var workloads = (await repository.GetRtAssociationTargetsAsync(session, site.RtId, siteTypeId,
             new RtCkId<CkAssociationRoleId>(HostsRole), new RtCkId<CkTypeId>(WorkloadType), GraphDirections.Inbound,
-            null, RtEntityQueryOptions.Create(), 0, 3)).Items.ToList();
-        var adapter = workloads.Count == 1 && Equals(workloads[0].CkTypeId, new RtCkId<CkTypeId>(AdapterType))
-            ? ToEntity(workloads[0])
+            null, RtEntityQueryOptions.Create(), 0, MaxWorkloads + 1)).Items.ToList();
+        var adapterType = new RtCkId<CkTypeId>(AdapterType);
+        var adapters = workloads.Where(w => Equals(w.CkTypeId, adapterType)).ToList();
+        // A full page (more than MaxWorkloads) is never fresh: an unread workload could be a second adapter or a
+        // tenant-made application the controller sees (it reads all) - judge only a complete list.
+        var adapter = workloads.Count <= MaxWorkloads && adapters.Count == 1 &&
+                      workloads.Where(w => !Equals(w.CkTypeId, adapterType)).All(IsSeededIdleApplication)
+            ? ToEntity(adapters[0])
             : null;
 
         return new StarterDefaultsState(1, ToEntity(site), siteIsCloud, workloads.Count, adapter);
     }
+
+    /// <summary>
+    ///     AB#10273: an Application that is Undeployed and was seeded by a platform blueprint (its
+    ///     <see cref="BlueprintSourceAttribute" /> starts with <see cref="PlatformBlueprintPrefix" />). Same rule as the
+    ///     communication controller's <c>StarterDeploymentService.IsSeededIdleApplication</c>.
+    /// </summary>
+    internal static bool IsSeededIdleApplication(RtEntity workload) =>
+        Equals(workload.CkTypeId, new RtCkId<CkTypeId>(ApplicationType)) &&
+        EnumValue(workload.GetAttributeValueOrDefault("DeploymentState")) == StarterDefaultsEntity.Undeployed &&
+        workload.GetAttributeValueOrDefault(BlueprintSourceAttribute)?.ToString() is { } source &&
+        source.StartsWith(PlatformBlueprintPrefix, StringComparison.Ordinal);
 
     private static StarterDefaultsEntity ToEntity(RtEntity entity) => new(entity.RtId.ToString(),
         entity.GetAttributeStringValueOrDefault("Name") ?? string.Empty,

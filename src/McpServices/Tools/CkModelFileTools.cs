@@ -154,7 +154,9 @@ public sealed class CkModelFileTools
                 var problem = ServiceProblemMessage.From(ex);
                 var response = new CkModelImportResponse
                 {
-                    IsSuccess = false, ErrorMessage = problem.Message, ErrorCode = problem.Code
+                    IsSuccess = false,
+                    ErrorMessage = problem.Message,
+                    ErrorCode = problem.Code
                 };
                 if (CkModelCompileFindings.TryRead(ex, out var errors, out var warnings))
                 {
@@ -172,29 +174,145 @@ public sealed class CkModelFileTools
         }
     }
 
-    /// <summary>Import a runtime model file (YAML, JSON, or zipped variant). Caller must prepare_file_upload first.</summary>
+    /// <summary>
+    ///     Import a runtime model: an uploaded file (YAML, JSON, or zipped variant; prepare_file_upload first) or, for
+    ///     MCP-only clients such as agents, inline as <paramref name="content" /> (AB#10273).
+    /// </summary>
     [McpServerTool(Name = "import_runtime_model")]
     [McpRisk(McpRiskLevel.Medium)]
     [Description(
-        "Import a runtime model from an uploaded file. Call prepare_file_upload first, PUT the file to " +
-        "the returned URL, then invoke this tool with the transferId. Accepted formats: a single runtime " +
-        "model YAML (with `$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json` and an " +
-        "`entities:` list), the equivalent JSON, or a zip containing one such file. importStrategy " +
+        "Import a runtime model. Pass it in exactly one way: inline as content (the runtime model YAML, or JSON with " +
+        "format 'json'), up to 1 MiB (1048576 bytes of UTF-8) - the way for clients without an HTTP client, such as " +
+        "agents; or call prepare_file_upload, PUT the file to the returned URL and pass the transferId. Accepted " +
+        "content: a single runtime model YAML (with `$schema: https://schemas.meshmakers.cloud/runtime-model.schema.json` " +
+        "and an `entities:` list), the equivalent JSON, or (upload only) a zip containing one such file. importStrategy " +
         "controls whether existing entities are replaced ('Upsert') or rejected ('InsertOnly'). Equivalent " +
         "to octo-cli ImportRuntimeModel. A file that writes System.Ai KnowledgePage, KnowledgePageVersion (or a type derived from them) or the " +
         "knowledge associations (LinksTo, GeneratedFrom, VersionOf) is refused with error code " +
         "GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL and nothing is imported: write knowledge pages with the knowledge tools.")]
     public static async Task<JobStartedResponse> ImportRuntimeModel(
         McpServer server,
-        [Description("Transfer id from prepare_file_upload.")] string transferId,
+        [Description("Transfer id from prepare_file_upload. Omit when the runtime model is passed inline as content.")]
+        string? transferId = null,
         [Description("Import strategy: 'InsertOnly' or 'Upsert'.")] ImportStrategyDto importStrategy = ImportStrategyDto.InsertOnly,
         [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null,
-        [Description("Wait timeout in minutes (default 10).")] int waitTimeoutMinutes = 10)
-        => await RunImport(server, transferId, tenantId, waitTimeoutMinutes,
-            (asset, tid, path) => asset.ImportRtModelAsync(tid, importStrategy, path),
-            opName: $"Runtime model import ({importStrategy})",
-            // AB#8568: knowledge pages, versions and their links are written only through the knowledge tools.
-            precheck: new ImportPrecheck(KnowledgeImportPrecheckAsync, KnowledgeImportCheckFailed));
+        [Description("Wait timeout in minutes (default 10).")] int waitTimeoutMinutes = 10,
+        [Description("Inline runtime model (YAML, or JSON with format 'json'), at most 1 MiB. Omit when a transferId is " +
+                     "passed.")]
+        string? content = null,
+        [Description("Format of the inline content: 'yaml' (default) or 'json'.")] string? format = null)
+    {
+        // AB#8568: knowledge pages, versions and their links are written only through the knowledge tools.
+        var precheck = new ImportPrecheck(KnowledgeImportPrecheckAsync, KnowledgeImportCheckFailed);
+        var opName = $"Runtime model import ({importStrategy})";
+
+        Task<string> SdkCall(Sdk.ServiceClient.AssetRepositoryServices.System.IAssetServicesClient asset, string tid,
+            string path) => asset.ImportRtModelAsync(tid, importStrategy, path);
+
+        var hasUpload = !string.IsNullOrWhiteSpace(transferId);
+        var hasContent = !string.IsNullOrWhiteSpace(content);
+        if (hasUpload == hasContent)
+        {
+            return new JobStartedResponse
+            {
+                IsSuccess = false,
+                ErrorMessage = hasUpload
+                    ? "Pass the runtime model in exactly one way: transferId or content."
+                    : "transferId is required, or pass the runtime model inline as content."
+            };
+        }
+
+        if (hasUpload)
+        {
+            return await RunImport(server, transferId!, tenantId, waitTimeoutMinutes, SdkCall, opName, precheck);
+        }
+
+        // AB#10273: inline content goes through the same check and import as an upload, from a private file of the call.
+        var extension = (format ?? "yaml").Trim().ToLowerInvariant() switch
+        {
+            "yaml" or "yml" => ".yaml",
+            "json" => ".json",
+            _ => null
+        };
+        if (extension == null)
+        {
+            return new JobStartedResponse { IsSuccess = false, ErrorMessage = "format must be 'yaml' or 'json'." };
+        }
+
+        if (System.Text.Encoding.UTF8.GetByteCount(content!) > InlineRuntimeModelMaxBytes)
+        {
+            return new JobStartedResponse
+            {
+                IsSuccess = false,
+                ErrorMessage = $"The inline runtime model is larger than {InlineRuntimeModelMaxBytes} bytes; upload it " +
+                               "with prepare_file_upload instead."
+            };
+        }
+
+        var asset = await AssetClientContext.TryBuildAsync(server, tenantId);
+        if (asset.Error != null)
+        {
+            return new JobStartedResponse { IsSuccess = false, ErrorMessage = asset.Error };
+        }
+
+        DirectoryInfo? directory = null;
+        try
+        {
+            string path;
+            try
+            {
+                directory = PrivateTempDirectory.Create(ImportSnapshotDirectoryPrefix);
+                path = Path.Combine(directory.FullName, "inline" + extension);
+                await File.WriteAllTextAsync(path, content);
+            }
+            catch (Exception ex)
+            {
+                server.Services?.GetService<ILoggerFactory>()?.CreateLogger<CkModelFileTools>()
+                    .LogWarning(ex, "Inline runtime model for tenant {TenantId} could not be staged for the import check",
+                        asset.TenantId);
+                return precheck.Failed();
+            }
+
+            if (await precheck.CheckAsync(server, asset.TenantId!, path) is { } refusal)
+            {
+                return refusal;
+            }
+
+            var bot = await BotClientContext.TryBuildAsync(server, tenantId);
+            if (bot.Error != null)
+            {
+                return new JobStartedResponse { IsSuccess = false, ErrorMessage = bot.Error };
+            }
+
+            try
+            {
+                var jobId = await SdkCall(asset.Client!, asset.TenantId!, path);
+                await JobPollingHelper.WaitForJobAsync(bot.Client!, jobId, TimeSpan.FromMinutes(waitTimeoutMinutes));
+                return new JobStartedResponse
+                {
+                    IsSuccess = true,
+                    TenantId = asset.TenantId,
+                    JobId = jobId,
+                    Message = $"{opName} completed (job '{jobId}')."
+                };
+            }
+            catch (Exception ex)
+            {
+                var problem = ServiceProblemMessage.From(ex);
+                return new JobStartedResponse { IsSuccess = false, ErrorMessage = problem.Message, ErrorCode = problem.Code };
+            }
+        }
+        finally
+        {
+            if (directory != null)
+            {
+                PrivateTempDirectory.TryDelete(directory.FullName);
+            }
+        }
+    }
+
+    /// <summary>Inline runtime model content at most (UTF-8 bytes), as the inline CK model draft (AB#10273).</summary>
+    internal const int InlineRuntimeModelMaxBytes = 1024 * 1024;
 
     /// <summary>
     ///     A check that runs on the uploaded file before it is sent to the service. <see cref="Failed" /> is the refusal
@@ -206,7 +324,8 @@ public sealed class CkModelFileTools
 
     private static JobStartedResponse KnowledgeImportCheckFailed() => new()
     {
-        IsSuccess = false, ErrorCode = KnowledgeWriteRefusal.Code,
+        IsSuccess = false,
+        ErrorCode = KnowledgeWriteRefusal.Code,
         ErrorMessage = KnowledgeWriteRefusal.ImportCheckFailedMessage
     };
 

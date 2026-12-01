@@ -62,6 +62,15 @@ internal sealed record ProposalPayload
     /// <summary>After this instant (UTC) a confirm answers ProposalExpired.</summary>
     public required DateTimeOffset ExpiresAt { get; init; }
 
+    /// <summary>
+    ///     AB#10273: SHA-256 (lowercase hex) of the uploaded file a call with a <c>transferId</c> argument consumes, read
+    ///     when the proposal was recorded; the confirm runs only while the upload still exists with that content.
+    /// </summary>
+    public string? UploadSha256 { get; init; }
+
+    /// <summary>AB#10273: when that upload expires (UTC); after it the confirm answers ProposalExpired.</summary>
+    public DateTimeOffset? UploadExpiresAt { get; init; }
+
     /// <summary>Set while the pinned call executes: the confirming user (single use, AB#8480 P5).</summary>
     public string? ExecutingBy { get; init; }
 
@@ -384,6 +393,53 @@ internal static class AgentProposals
             : changeCount > 0
                 ? $"{Verb(ChangeKindOf(toolName))}s {changeCount} attribute(s) of {target.CkTypeId} '{target.DisplayName}' ({toolName})."
                 : $"{Verb(ChangeKindOf(toolName))}s {target.CkTypeId} '{target.DisplayName}' ({toolName}).";
+
+    /// <summary>
+    ///     AB#10273: the card title of a call admitted by a grant that pins an entity: the action, the entity and, for a
+    ///     workload, its chart and version (e.g. <c>Deploy System.Communication/Application 'Data App' (chart
+    ///     octo-mesh-demo-app 3.5.90)</c>).
+    /// </summary>
+    public static string PinnedTitleOf(string toolName, AgentPinnedEntity pinned)
+    {
+        var verb = toolName.StartsWith("deploy", StringComparison.Ordinal) ? "Deploy" : Verb(ChangeKindOf(toolName));
+        var chart = ChartOf(pinned);
+        return $"{verb} {pinned.CkTypeId} '{pinned.DisplayName}'{(chart == null ? string.Empty : $" ({chart})")}";
+    }
+
+    /// <summary>AB#10273: the card effect of a call admitted by a grant that pins an entity, with every pinned value.</summary>
+    public static string PinnedDescriptionOf(string toolName, AgentPinnedEntity pinned)
+    {
+        var values = pinned.PinnedValues.Count == 0
+            ? string.Empty
+            : " Pinned: " + string.Join(", ", pinned.PinnedValues.Select(p =>
+                $"{p.Key} = {(p.Value.Length == 0 ? "(empty)" : p.Value)}")) + ".";
+        return $"Runs {toolName} on {pinned.CkTypeId} '{pinned.DisplayName}' ({pinned.RtId}); the mandate admits only " +
+               $"this entity with its pinned values.{values}";
+    }
+
+    /// <summary>
+    ///     AB#10273: the card title of an import admitted by a <c>runtimeModel</c> constraint: the entity count per type
+    ///     (e.g. <c>Import runtime model: 1 DataFlow, 2 Pipeline (2 pipelines)</c>).
+    /// </summary>
+    public static string RuntimeModelTitleOf(AgentRuntimeModelSummary model)
+    {
+        var counts = model.Entities.GroupBy(e => e.CkTypeId, StringComparer.Ordinal)
+            .Select(g => $"{g.Count()} {g.Key[(g.Key.IndexOf('/') + 1)..]}");
+        return $"Import runtime model: {string.Join(", ", counts)} ({model.PipelineCount} pipeline(s))";
+    }
+
+    /// <summary>AB#10273: the card effect of such an import: every entity with type and name, and the pipeline count.</summary>
+    public static string RuntimeModelDescriptionOf(AgentRuntimeModelSummary model) =>
+        $"Inserts {model.Entities.Count} new entities, among them {model.PipelineCount} pipeline(s); existing entities " +
+        "are never overwritten (InsertOnly): " +
+        string.Join("; ", model.Entities.Select(e => $"{e.CkTypeId} '{e.Name}' ({e.RtId})")) + ".";
+
+    private static string? ChartOf(AgentPinnedEntity pinned) =>
+        pinned.PinnedValues.TryGetValue("ChartName", out var name) && name.Length > 0
+            ? pinned.PinnedValues.TryGetValue("ChartVersion", out var version) && version.Length > 0
+                ? $"chart {name} {version}"
+                : $"chart {name}"
+            : null;
 
     /// <summary>The risk name of a risk level.</summary>
     public static string RiskName(McpRiskLevel risk) => risk switch
