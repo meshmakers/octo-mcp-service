@@ -76,6 +76,20 @@ caller. **Never throws** — every failure (unresolvable tenant, missing token, 
 failed exchange) comes back as `RuntimeSecurityContextResult.Error` so the "never throw out of a
 tool" rule holds.
 
+### Principal kind of the session
+
+Every context the resolver builds carries the caller's `RtPrincipalKind`
+(`RuntimeSecurityContextPrincipalKind`): `Interactive` for a person's token (subject present), `Client` for a
+client-credentials token (no subject, `client_id`) and for a delegated or impersonated token (`act` claim, `amr`
+`delegation` / `impersonation`), `Unknown` for a token with the agent scope (`octo_agent`) and for a token with
+neither subject nor client. It is the asset repository's mapping (`CallerPrincipalKind`), so a caller is the same
+kind through MCP and GraphQL; the agent rule is the addition: an agent never counts as a person or a client. The
+cross-tenant shadow session keeps the caller's kind. Construction kit types with a `writeAccess` block admit only the
+kinds they list and refuse `Unknown` (message 144): without the kind every generic write of, for example, a
+System.Communication workload (4.22.0: `[Interactive, Client]`) was refused, also for people. Tests:
+`RuntimeSecurityContextPrincipalKindTests`, `RuntimeTenantGateTests.DirectEngineCallSite_*Session`,
+`UpdateEntity_AgentToken_OpensASessionWithoutPrincipalKind`.
+
 ### Cross-tenant path
 
 A user homed in tenant A legitimately reaching tenant B goes through the RFC 8693 exchange. Three

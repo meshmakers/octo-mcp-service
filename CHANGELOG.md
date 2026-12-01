@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **The generic entity tools act with the caller's principal kind (AB#10274).** `RuntimeSecurityContextResolver`
+  puts `Interactive` (a person), `Client` (a client-credentials, delegated or impersonated token) or `Unknown` (an agent
+  token, or a token with neither subject nor client) into every runtime session, by the asset repository's mapping.
+  Construction kit types with a `writeAccess` block refuse a session without a listed kind (message 144); without this,
+  System.Communication 4.22.0 (workloads and Helm repositories `[Interactive, Client]`) refused every `create_entity`,
+  `update_entity`, `delete_entity` and association write of an Adapter, Application, AdapterPool or Helm repository,
+  also for people. An agent token stays `Unknown` and is refused for such types. Merge before
+  octo-communication-controller-services `AB#10274` (System.Communication 4.22.0).
 - **An agent sees only the tools its mandate grants (AB#10275).** A `tools/list` filter (`AgentMandateFilter.ListToolsFilter`)
   returns to an agent's client exactly the tools whose call the mandate check would not refuse on grant, risk or the
   forbidden list (a writing tool under Propose stays listed; its call becomes a proposal). A caller that is no agent sees
