@@ -599,7 +599,8 @@ internal static class StarterTenantSequence
     ///     window of <see cref="IsStarterSetupWindow" />, AB#10256), or the tenant has no
     ///     blueprint installation besides the platform's base blueprints (<see cref="BaseBlueprintNames" />, AB#10080) and
     ///     dependencies, and no deployment site at all - what create_tenant leaves. A tenant parked with
-    ///     disable_communication (sites kept, Communication off) and every other existing tenant are refused. Returns null
+    ///     disable_communication (sites kept, Communication off) outside the setup window and every other existing
+    ///     tenant are refused. Returns null
     ///     when the tenant is resumable, else the reason; any read error refuses (fail closed).
     /// </summary>
     private static async Task<string?> NotResumableAsync(McpServer server, string childTenantId,
@@ -669,7 +670,8 @@ internal static class StarterTenantSequence
             return true;
         }
 
-        if (AsUtc(starter.InstalledAt) is not { } installedAt)
+        // Only the fresh tenant's single default site; more sites inside the window stay a refusal.
+        if (defaults.SiteCount != 1 || AsUtc(starter.InstalledAt) is not { } installedAt)
         {
             return false;
         }

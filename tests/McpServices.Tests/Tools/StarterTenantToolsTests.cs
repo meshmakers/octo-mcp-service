@@ -534,6 +534,29 @@ public class StarterTenantToolsTests : ToolTestBase
     }
 
     /// <summary>
+    ///     AB#10256 review: the setup window covers only the fresh tenant's single default site; two sites with
+    ///     Communication off stay refused as parked, also right after the install.
+    /// </summary>
+    [Fact]
+    public async Task Starter_TwoSitesWithCommunicationOff_InsideTheWindow_StaysRefused()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _installations.Add(new BlueprintInstallationDto
+        {
+            BlueprintId = "System.Ai.Starter-1.2.0", InstalledAt = _clock.GetUtcNow().UtcDateTime.AddSeconds(-2)
+        });
+        _features = Status(false, false);
+        _freshSiteCount = 2;
+        GivenFreshDefaults();
+
+        var result = await CreateStarter();
+
+        result.FailedStep.Should().Be("create_tenant");
+        result.ErrorMessage.Should().Contain("parked");
+        AssertNothingChanged();
+    }
+
+    /// <summary>
     ///     AB#10256: a site the controller already rolls out (Pending or Deployed) while Communication still reads off was
     ///     never parked - disable_communication leaves its sites Undeployed - so the resume goes on even without a usable
     ///     install time.
