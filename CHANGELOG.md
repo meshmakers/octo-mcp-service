@@ -36,7 +36,7 @@
 ### Added
 
 - **A confirmed deploy records the chart version the operator installed (AB#10273, Tyr's condition 2).** After an
-  executed `deploy_workload` the background `AgentDeployOutcomeRecorder` waits (at most 120 s, the confirm does not
+  executed pinned `deploy_workload` of an Application the background `AgentDeployOutcomeRecorder` waits (at most 120 s, the confirm does not
   wait) for the operator's report of this deploy - the workload `Deployed` with `LastSuccessfulStatusAt` after the
   confirm - and writes `installedChartVersion` and `Executed; installed chart <name> <version>` onto the ActionRecord,
   taken from `DeployedChartVersion` (communication controller, System.Communication 4.23). An older report never counts;

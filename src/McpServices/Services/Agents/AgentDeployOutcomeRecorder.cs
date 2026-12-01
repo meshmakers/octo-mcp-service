@@ -44,8 +44,22 @@ internal sealed class AgentDeployOutcomeRecorder(
     IAgentProposalStore store,
     WorkloadDeployReportReader readReport,
     TimeProvider? timeProvider = null,
-    ILogger<AgentDeployOutcomeRecorder>? logger = null) : BackgroundService, IAgentDeployOutcomeRecorder
+    ILogger<AgentDeployOutcomeRecorder>? logger = null,
+    TimeSpan? pollInterval = null) : BackgroundService, IAgentDeployOutcomeRecorder
 {
+    /// <summary>The only workload type whose deploy report carries the installed chart version (the controller writes
+    ///     DeployedChartVersion and LastSuccessfulStatusAt for Applications).</summary>
+    internal const string ApplicationType = "System.Communication/Application";
+
+    /// <summary>At most this many deploys are waited for at the same time; the queue holds the rest.</summary>
+    internal const int MaxConcurrentWaits = 32;
+
+    /// <summary>Longest chart name taken into the outcome summary.</summary>
+    internal const int MaxChartNameLength = 100;
+
+    private readonly TimeSpan _pollInterval = pollInterval ?? PollInterval;
+    private readonly SemaphoreSlim _waits = new(MaxConcurrentWaits);
+
     /// <summary>How long the recorder waits for the operator's report.</summary>
     internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(120);
 
@@ -60,8 +74,9 @@ internal sealed class AgentDeployOutcomeRecorder(
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
+    // FullMode.Wait: TryWrite answers false when the queue is full, so a dropped deploy is logged, never silently lost.
     private readonly Channel<TrackedDeploy> _queue = Channel.CreateBounded<TrackedDeploy>(
-        new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = false });
+        new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.Wait, SingleReader = true });
 
     internal sealed record TrackedDeploy(string TenantId, string ProposalId, string WorkloadRtId, string WorkloadCkTypeId,
         DateTimeOffset ConfirmedAt);
@@ -81,10 +96,21 @@ internal sealed class AgentDeployOutcomeRecorder(
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Several deploys may wait at the same time; each waits on its own.
+        // Several deploys may wait at the same time, at most MaxConcurrentWaits; each waits on its own.
         await foreach (var deploy in _queue.Reader.ReadAllAsync(stoppingToken))
         {
-            _ = Task.Run(() => RecordSafelyAsync(deploy, stoppingToken), stoppingToken);
+            await _waits.WaitAsync(stoppingToken);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RecordSafelyAsync(deploy, stoppingToken);
+                }
+                finally
+                {
+                    _waits.Release();
+                }
+            }, CancellationToken.None);
         }
     }
 
@@ -112,11 +138,27 @@ internal sealed class AgentDeployOutcomeRecorder(
         var deadline = deploy.ConfirmedAt + Timeout;
         string? version = null;
         string summary;
+        var readFailed = false;
         while (true)
         {
-            var report = await readReport(deploy.TenantId, deploy.WorkloadRtId, deploy.WorkloadCkTypeId,
-                cancellationToken);
-            var outcome = Judge(report, deploy.ConfirmedAt);
+            WorkloadDeployReport? report = null;
+            var read = false;
+            try
+            {
+                report = await readReport(deploy.TenantId, deploy.WorkloadRtId, deploy.WorkloadCkTypeId,
+                    cancellationToken);
+                read = true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // One failed read (a database hiccup) does not end the wait; the deadline does.
+                readFailed = true;
+                logger?.LogWarning(ex,
+                    "Reading workload {WorkloadRtId} for the installed chart version of proposal {ProposalId} failed; retrying",
+                    deploy.WorkloadRtId, deploy.ProposalId);
+            }
+
+            var outcome = read ? Judge(report, deploy.ConfirmedAt) : null;
             if (outcome != null)
             {
                 (version, summary) = outcome.Value;
@@ -125,12 +167,15 @@ internal sealed class AgentDeployOutcomeRecorder(
 
             if (_time.GetUtcNow() >= deadline)
             {
-                summary = $"{AgentProposals.ExecutedSummary}; the operator reported no installed chart version within " +
-                          $"{(int)Timeout.TotalSeconds} s";
+                summary = readFailed
+                    ? $"{AgentProposals.ExecutedSummary}; the installed chart version could not be read within " +
+                      $"{(int)Timeout.TotalSeconds} s"
+                    : $"{AgentProposals.ExecutedSummary}; the operator reported no installed chart version within " +
+                      $"{(int)Timeout.TotalSeconds} s";
                 break;
             }
 
-            await Task.Delay(PollInterval, _time, cancellationToken);
+            await Task.Delay(_pollInterval, _time, cancellationToken);
         }
 
         await SaveAsync(deploy, version, summary, cancellationToken);
@@ -164,7 +209,10 @@ internal sealed class AgentDeployOutcomeRecorder(
             return (null, $"{AgentProposals.ExecutedSummary}; Deployed, but the operator reported no installed chart version");
         }
 
-        var chart = string.IsNullOrWhiteSpace(report.ChartName) ? "chart" : $"chart {report.ChartName}";
+        var name = report.ChartName?.Trim();
+        var chart = string.IsNullOrEmpty(name) || name.Length > MaxChartNameLength || name.Any(char.IsControl)
+            ? "chart"
+            : $"chart {name}";
         return (version, $"{AgentProposals.ExecutedSummary}; installed {chart} {version}");
     }
 

@@ -288,8 +288,10 @@ tool with the stored arguments. `AgentProposalFlow.ExecutePinnedAsync` runs for 
    failed write of the outcome never turns the result into an error: it is retried once with the version read again and
    otherwise logged; the record then keeps `executingBy` and stays closed for every further confirm. The outcome is saved
    also when the caller disconnects after the call ran (the write does not follow the request's cancellation).
-9. AB#10273 (Tyr's condition 2): after an executed `deploy_workload` the `AgentDeployOutcomeRecorder` (a background
-   service, the confirm does not wait) reads the workload as the system every 5 s, at most 120 s from the confirm, and
+9. AB#10273 (Tyr's condition 2): after an executed pinned `deploy_workload` of an Application (the call admitted through
+   a constraint that pins it, e.g. the starter Data App) the `AgentDeployOutcomeRecorder` (a background service, the
+   confirm does not wait; at most 32 waits at a time) reads the workload as the system every 5 s, at most 120 s from the
+   start of the call (a failed read is retried until then), and
    writes onto the Executed record `installedChartVersion` and `outcomeSummary`: `Executed; installed chart <name>
    <version>` from the communication controller's `DeployedChartVersion` (the version helm installed, System.Communication
    4.23) once the workload is `Deployed` with a `LastSuccessfulStatusAt` after the confirm. A Deployed report older than

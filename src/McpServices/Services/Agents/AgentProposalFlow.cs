@@ -407,6 +407,8 @@ internal sealed partial class AgentProposalFlow(
         }
 
         CallToolResult result;
+        // AB#10273: the time the deploy started; an operator report of this deploy can only be later.
+        var executedAt = _time.GetUtcNow();
         try
         {
             result = await execute();
@@ -427,10 +429,12 @@ internal sealed partial class AgentProposalFlow(
 
         // AB#10273 (Tyr's condition 2): the deploy runs asynchronously in the operator; the recorder writes the chart
         // version it actually installed onto this record once the operator reported it (or says that it did not).
+        // Only the pinned deploy of an Application: its affected entity names the workload, and only an Application's
+        // report carries the installed version (controller, DeployedChartVersion with LastSuccessfulStatusAt).
         if (succeeded && deployRecorder != null && toolName == DeployWorkloadTool &&
-            payload.Affected is [{ RtId.Length: > 0 } workload])
+            payload.Affected is [{ RtId.Length: > 0, CkTypeId: AgentDeployOutcomeRecorder.ApplicationType } workload])
         {
-            deployRecorder.Track(caller.TenantId!, stored.Id, workload.RtId, workload.CkTypeId, _time.GetUtcNow());
+            deployRecorder.Track(caller.TenantId!, stored.Id, workload.RtId, workload.CkTypeId, executedAt);
         }
 
         return succeeded ? result : Refuse(code!, $"The pinned call did not succeed: {redacted}");

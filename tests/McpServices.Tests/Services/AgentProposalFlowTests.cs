@@ -1280,6 +1280,87 @@ public class AgentProposalFlowTests
         _store.Records[id].Payload!.OutcomeSummary.Should().Contain("no installed chart version within 120 s");
     }
 
+    // Kassandra round 1 (set 2): the record-side abuse cases of the recorder.
+
+    private async Task<(string Id, DateTimeOffset Confirmed)> ExecutedDeployAsync()
+    {
+        var (id, binding) = await ProposeDeployAsync();
+        (await ConfirmAsync(binding, DeployArgs(), tool: "deploy_workload")).IsError.Should().NotBe(true);
+        return (id, _time.GetUtcNow());
+    }
+
+    private AgentDeployOutcomeRecorder RecorderReading(params WorkloadDeployReport?[] reports)
+    {
+        var next = 0;
+        return new AgentDeployOutcomeRecorder(_store, (_, _, _, _) =>
+                Task.FromResult(reports[Math.Min(next++, reports.Length - 1)]),
+            _time, pollInterval: TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task Recorder_PollsUntilThisDeploysReport_SkippingPendingAndThePreviousDeploy()
+    {
+        var (id, confirmed) = await ExecutedDeployAsync();
+        var recorder = RecorderReading(
+            new WorkloadDeployReport(1, confirmed.AddMinutes(-5), "0.1.1", "octo-mesh-demo-app", null),
+            new WorkloadDeployReport(2, confirmed.AddMinutes(-5), "0.1.1", "octo-mesh-demo-app", null),
+            new WorkloadDeployReport(2, confirmed.AddSeconds(9), "0.1.2", "octo-mesh-demo-app", null));
+
+        await recorder.RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+            AgentDeployOutcomeRecorder.ApplicationType, confirmed), CancellationToken.None);
+
+        _store.Records[id].Payload!.InstalledChartVersion.Should().Be("0.1.2", "the previous deploy's 0.1.1 never counts");
+    }
+
+    [Fact]
+    public async Task Recorder_LeavesStatusAndDecidedByAlone_AndRetriesAVersionConflict()
+    {
+        var (id, confirmed) = await ExecutedDeployAsync();
+        var before = _store.Records[id];
+        _store.FailNextUpdate = true;
+
+        await RecorderReading(new WorkloadDeployReport(2, confirmed.AddSeconds(5), "0.1.2", "octo-mesh-demo-app", null))
+            .RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+                AgentDeployOutcomeRecorder.ApplicationType, confirmed), CancellationToken.None);
+
+        var after = _store.Records[id];
+        after.Payload!.InstalledChartVersion.Should().Be("0.1.2", "a version conflict is retried");
+        after.Status.Should().Be(AgentProposals.StatusExecuted);
+        after.DecidedBy.Should().Be(before.DecidedBy);
+        after.Payload.ExecutingBy.Should().Be(before.Payload!.ExecutingBy);
+    }
+
+    [Fact]
+    public async Task Recorder_NeverWritesOntoARecordThatIsNotExecuted()
+    {
+        var (id, confirmed) = await ExecutedDeployAsync();
+        _store.Records[id] = _store.Records[id] with { Status = AgentProposals.StatusRefused };
+        var payload = _store.Records[id].Payload;
+
+        await RecorderReading(new WorkloadDeployReport(2, confirmed.AddSeconds(5), "0.1.2", "octo-mesh-demo-app", null))
+            .RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+                AgentDeployOutcomeRecorder.ApplicationType, confirmed), CancellationToken.None);
+
+        _store.Records[id].Payload.Should().BeSameAs(payload);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+    }
+
+    [Fact]
+    public async Task Recorder_AFailedReadIsRetried_AndAPersistentFailureIsNamed()
+    {
+        var (id, _) = await ExecutedDeployAsync();
+        var confirmed = _time.GetUtcNow() - AgentDeployOutcomeRecorder.Timeout - TimeSpan.FromSeconds(1);
+        var recorder = new AgentDeployOutcomeRecorder(_store,
+            (_, _, _, _) => throw new InvalidOperationException("database unavailable"), _time,
+            pollInterval: TimeSpan.Zero);
+
+        await recorder.RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+            AgentDeployOutcomeRecorder.ApplicationType, confirmed), CancellationToken.None);
+
+        _store.Records[id].Payload!.InstalledChartVersion.Should().BeNull();
+        _store.Records[id].Payload!.OutcomeSummary.Should().Contain("could not be read");
+    }
+
     private sealed class FakeTime(DateTimeOffset now) : TimeProvider
     {
         private DateTimeOffset _now = now;
