@@ -188,7 +188,8 @@ internal static class AgentArgumentConstraints
 
         return new Parsed(arguments, entity, null)
         {
-            PipelineDefinitionArgument = definitionArgument, RuntimeModel = runtimeModel
+            PipelineDefinitionArgument = definitionArgument,
+            RuntimeModel = runtimeModel
         };
     }
 

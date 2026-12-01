@@ -154,7 +154,9 @@ public sealed class CkModelFileTools
                 var problem = ServiceProblemMessage.From(ex);
                 var response = new CkModelImportResponse
                 {
-                    IsSuccess = false, ErrorMessage = problem.Message, ErrorCode = problem.Code
+                    IsSuccess = false,
+                    ErrorMessage = problem.Message,
+                    ErrorCode = problem.Code
                 };
                 if (CkModelCompileFindings.TryRead(ex, out var errors, out var warnings))
                 {
@@ -322,7 +324,8 @@ public sealed class CkModelFileTools
 
     private static JobStartedResponse KnowledgeImportCheckFailed() => new()
     {
-        IsSuccess = false, ErrorCode = KnowledgeWriteRefusal.Code,
+        IsSuccess = false,
+        ErrorCode = KnowledgeWriteRefusal.Code,
         ErrorMessage = KnowledgeWriteRefusal.ImportCheckFailedMessage
     };
 
