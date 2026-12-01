@@ -13,6 +13,17 @@
   pinned values (Application, chart and version), and the entity is the proposal's affected entity for the stale check.
   Used by the System Builder's `deploy_workload` grant (System.Ai.Builder 1.4.0). Remaining risk, closed in AB#10274: a
   confirmed builder pipeline running without a caller could still write the Application; the pin prevents deploying it.
+- **The builder creates and deploys its pipelines (AB#10273).** `import_runtime_model` takes the runtime model inline as
+  `content` (YAML, or JSON with `format: json`, at most 1 MiB) next to an upload; the inline file passes the same
+  knowledge-page check. Two more constraint parts: `runtimeModel` (an allow-list of entity types and associations of an
+  inline runtime model, read with the runtime engine's serializer; an upload is refused so the proposal hash binds the
+  file; the card lists the types, names and pipeline count) and `pipelineNodes` (a **heuristic** node check of a
+  pipeline definition: no System.Communication reference, no cross-tenant or data-path target, no DeployPipeline,
+  ExecuteCSharp, McpToolCall, RevealSecret, Grafana provisioning or WriteVerifiedCaller node). Defense in depth, not a
+  closure: a confirmed pipeline still writes what the adapter's service account may write until AB#10274 criterion A.
+- **A proposal binds its uploaded file (AB#10273).** A proposal of a call with a `transferId` records the upload's
+  SHA-256 and expiry; the confirm refuses an upload that is gone or expired (`ProposalExpired`) or changed
+  (`ProposalStale`).
 
 - **Proposals of interactive agent runs and confirm tokens (AB#8480).** A run token's Propose-mode write is stored as a
   `System.Ai/ActionRecord` Proposed (system session, `RecordedIn` the run) with the canonical arguments, a SHA-256 pin

@@ -972,6 +972,119 @@ public class AgentProposalFlowTests
         _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
     }
 
+    // ---- AB#10273: uploads and runtime model imports ------------------------------------------------------------------
+
+    private ProposalUpload? _upload = new(new string('a', 64), DateTimeOffset.Parse("2026-11-30T08:30:00Z"));
+
+    private ProposalUploadReader UploadReader => _ => Task.FromResult(_upload);
+
+    private static Dictionary<string, JsonElement> UploadArgs() =>
+        JsonSerializer.Deserialize<Dictionary<string, JsonElement>>("""{"transferId":"t-1"}""")!;
+
+    private async Task<(string Id, string Binding)> ProposeUploadAsync()
+    {
+        var result = await Flow.ProposeAsync(RunToken(), "import_ck_model", McpRiskLevel.Medium, UploadArgs(),
+            ProposeRequired, Reader, NoSecretParameters, NoSecretPaths, CancellationToken.None, UploadReader);
+        result.IsError.Should().NotBe(true, Text(result));
+        var id = JsonNode.Parse(Text(result))!["proposalId"]!.GetValue<string>();
+        return (id, AgentProposals.Binding(id, _store.Records[id].Payload!.PayloadHash));
+    }
+
+    private Task<CallToolResult> ConfirmUploadAsync(string binding) =>
+        Flow.ExecutePinnedAsync(ConfirmToken(binding), "import_ck_model", UploadArgs(), MandateAllowsPropose, Reader,
+            ExecuteOk, CancellationToken.None, UploadReader);
+
+    /// <summary>AB#10273: a proposal of a call with a transferId records the upload's content hash and expiry.</summary>
+    [Fact]
+    public async Task Upload_ProposalRecordsHashAndExpiry_AndTheConfirmRunsWhileUnchanged()
+    {
+        var (id, binding) = await ProposeUploadAsync();
+
+        _store.Records[id].Payload!.UploadSha256.Should().Be(new string('a', 64));
+        _store.Records[id].Payload!.UploadExpiresAt.Should().Be(DateTimeOffset.Parse("2026-11-30T08:30:00Z"));
+        Code(await ConfirmUploadAsync(binding)).Should().BeNull();
+        _executions.Should().Be(1);
+    }
+
+    /// <summary>AB#10273: an upload whose content changed after the proposal is not run (the hash binds the file).</summary>
+    [Fact]
+    public async Task Upload_ChangedAtConfirm_IsStale()
+    {
+        var (id, binding) = await ProposeUploadAsync();
+        _upload = _upload! with { Sha256 = new string('b', 64) };
+
+        Code(await ConfirmUploadAsync(binding)).Should().Be(AgentProposals.ProposalStale);
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+    }
+
+    /// <summary>AB#10273: the upload lifetime is checked at confirm: an expired upload refuses before anything runs.</summary>
+    [Fact]
+    public async Task Upload_ExpiredAtConfirm_IsExpired()
+    {
+        var (_, binding) = await ProposeUploadAsync();
+        _time.Advance(TimeSpan.FromMinutes(31));
+
+        Code(await ConfirmUploadAsync(binding)).Should().Be(AgentProposals.ProposalExpired);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>AB#10273: an upload that is gone at confirm (another session, swept) refuses with ProposalExpired.</summary>
+    [Fact]
+    public async Task Upload_GoneAtConfirm_IsExpired()
+    {
+        var (_, binding) = await ProposeUploadAsync();
+        _upload = null;
+
+        Code(await ConfirmUploadAsync(binding)).Should().Be(AgentProposals.ProposalExpired);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>AB#10273: a call whose upload cannot be read is never stored as a proposal.</summary>
+    [Fact]
+    public async Task Upload_MissingAtPropose_IsNotProposable()
+    {
+        _upload = null;
+
+        var result = await Flow.ProposeAsync(RunToken(), "import_ck_model", McpRiskLevel.Medium, UploadArgs(),
+            ProposeRequired, Reader, NoSecretParameters, NoSecretPaths, CancellationToken.None, UploadReader);
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        _store.Records.Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     AB#10273: the card of an import admitted by a runtimeModel constraint lists every entity (type, name, rtId) and
+    ///     the pipeline count; the inline content is part of the hashed arguments, so a changed file is another call.
+    /// </summary>
+    [Fact]
+    public async Task RuntimeModelImport_CardListsTypesNamesAndPipelineCount_AndTheHashBindsTheContent()
+    {
+        var summary = new AgentRuntimeModelSummary([
+            new AgentRuntimeModelEntity("68c000000000000000000001", "System.Communication/DataFlow", "Readings"),
+            new AgentRuntimeModelEntity("68c000000000000000000002", "System.Communication/Pipeline", "Store readings")
+        ]);
+        var args = AgentRuntimeModelGrantTests.ImportArgs(AgentRuntimeModelGrantTests.Model());
+
+        var result = await Flow.ProposeAsync(RunToken(), "import_runtime_model", McpRiskLevel.Medium, args,
+            ProposeRequired with { RuntimeModel = summary }, Reader, NoSecretParameters, NoSecretPaths,
+            CancellationToken.None, UploadReader);
+        var id = JsonNode.Parse(Text(result))!["proposalId"]!.GetValue<string>();
+        var payload = _store.Records[id].Payload!;
+
+        payload.Title.Should().Be("Import runtime model: 1 DataFlow, 1 Pipeline (1 pipeline(s))");
+        payload.Description.Should().Contain("System.Communication/Pipeline 'Store readings' (68c000000000000000000002)");
+        payload.Affected.Select(a => a.DisplayName).Should().Equal("Readings", "Store readings");
+        payload.UploadSha256.Should().BeNull("inline content needs no upload binding");
+
+        var tampered = AgentRuntimeModelGrantTests.ImportArgs(AgentRuntimeModelGrantTests.Model() + "\n# changed\n");
+        var confirm = await Flow.ExecutePinnedAsync(ConfirmToken(AgentProposals.Binding(id, payload.PayloadHash)),
+            "import_runtime_model", tampered, MandateAllowsPropose, Reader, ExecuteOk, CancellationToken.None,
+            UploadReader);
+        Code(confirm).Should().Be(AgentProposals.ProposalMismatch);
+        _executions.Should().Be(0);
+    }
+
     // ---- fakes -----------------------------------------------------------------------------------------------------
 
     private sealed class FakeTime(DateTimeOffset now) : TimeProvider

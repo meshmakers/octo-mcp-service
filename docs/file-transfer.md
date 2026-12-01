@@ -181,7 +181,7 @@ no `enable_*` call; `GET {tenant}/v1/files/capabilities` reports `available:fals
   the compiled model; the bot import job still reads compiled models only. Compile errors fail the call (`400`, code
   `CK_MODEL_COMPILE_FAILED`, the findings `validate_ck_model` reports) before anything is queued. Needs an asset repository with
   source-zip support in `ImportCk`; an older one reads a file of the zip as a compiled model and fails.
-- For runtime models: a single YAML/JSON conforming to `runtime-model.schema.json` (an `entities:` list keyed by `rtId` + `ckTypeId`), or a zip thereof.
+- For runtime models: a single YAML/JSON conforming to `runtime-model.schema.json` (an `entities:` list keyed by `rtId` + `ckTypeId`), or a zip thereof. Since AB#10273 `import_runtime_model` also takes the YAML or JSON inline as `content` (`format` yaml or json, at most 1 MiB), for clients without an HTTP client such as agents; the inline file passes the same knowledge check from a private file of the call.
 
 **Inline CK import for MCP-only clients.** `import_ck_model` takes the draft in exactly one of two ways, the same as
 `validate_ck_model`: `transferId` (the upload above) or `files: [{name, content}]` (names relative to `ConstructionKit/`, the source

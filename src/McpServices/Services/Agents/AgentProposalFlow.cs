@@ -25,6 +25,17 @@ internal delegate Task<ProposalBeforeEntity> ProposalBeforeReader(string rtId, s
 internal delegate Task<IReadOnlyList<string>?> ProposalSecretPaths(string ckTypeId, IReadOnlyList<string> attributes,
     string? tenantArgument);
 
+/// <summary>An upload as a proposal binds it: its content hash and when it expires.</summary>
+/// <param name="Sha256">SHA-256 of the uploaded bytes, lowercase hex.</param>
+/// <param name="ExpiresAt">When the upload slot expires (UTC).</param>
+internal sealed record ProposalUpload(string Sha256, DateTimeOffset ExpiresAt);
+
+/// <summary>
+///     AB#10273: reads the upload a call's <c>transferId</c> names, as the calling principal may see it; null when it is
+///     missing, expired or not the caller's.
+/// </summary>
+internal delegate Task<ProposalUpload?> ProposalUploadReader(string transferId);
+
 /// <summary>
 ///     The proposal flow of AB#8480 behind <see cref="AgentMandateFilter" />.
 ///     <para>
@@ -63,7 +74,7 @@ internal sealed partial class AgentProposalFlow(
     public async Task<CallToolResult> ProposeAsync(McpCallerPrincipal caller, string toolName, McpRiskLevel risk,
         IReadOnlyDictionary<string, JsonElement>? arguments, AgentMandateDecision decision,
         ProposalBeforeReader readBefore, IReadOnlyCollection<string>? secretParameters, ProposalSecretPaths secretPaths,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, ProposalUploadReader? readUpload = null)
     {
         CallToolResult NotProposable(string reason) =>
             AgentMandateFilter.Refusal(toolName, AgentMandateDecision.Refuse(AgentMandateGuard.ProposeRequired,
@@ -132,6 +143,20 @@ internal sealed partial class AgentProposalFlow(
                 $"The call cannot be proposed: {runCheck.Reason}. The call is refused.", decision.AgentName));
         }
 
+        // AB#10273: the hash covers the arguments, and a transferId is only a name for a file. The proposal records the
+        // upload's content hash and expiry, so the confirm runs only on the same, still existing file.
+        ProposalUpload? upload = null;
+        var transferId = TransferIdOf(arguments);
+        if (transferId != null)
+        {
+            upload = readUpload == null ? null : await readUpload(transferId);
+            if (upload == null)
+            {
+                return NotProposable("its uploaded file (transferId) is not found, expired or cannot be read, so the " +
+                                     "proposal cannot bind it");
+            }
+        }
+
         var canonical = AgentProposals.Canonicalize(arguments);
         var hash = AgentProposals.Hash(caller.TenantId, toolName, canonical);
         var target = shape.Target;
@@ -142,6 +167,7 @@ internal sealed partial class AgentProposalFlow(
         // entity on the card with its pinned values (chart and version), and the entity becomes the proposal's affected
         // entity, so the stale check at confirm refuses it when the entity changed in between.
         var pinned = target == null ? decision.Pinned : null;
+        var runtimeModel = target == null && pinned == null ? decision.RuntimeModel : null;
         if (pinned != null)
         {
             target = (pinned.RtId, pinned.CkTypeId);
@@ -160,6 +186,11 @@ internal sealed partial class AgentProposalFlow(
                 ? new ProposalAffected(string.Empty, shape.CkTypeId, "new entity")
                 : null;
 
+        // AB#10273: an import admitted by a runtimeModel constraint lists every entity it inserts on the card.
+        IReadOnlyList<ProposalAffected> affectedList = runtimeModel != null
+            ? runtimeModel.Entities.Select(e => new ProposalAffected(e.RtId, e.CkTypeId, e.Name)).ToList()
+            : affected == null ? [] : [affected];
+
         var now = _time.GetUtcNow();
         var payload = new ProposalPayload
         {
@@ -167,11 +198,14 @@ internal sealed partial class AgentProposalFlow(
             Arguments = canonical,
             TenantId = caller.TenantId,
             PayloadHash = hash,
-            Title = pinned != null ? AgentProposals.PinnedTitleOf(toolName, pinned) : AgentProposals.TitleOf(toolName, affected),
+            Title = pinned != null ? AgentProposals.PinnedTitleOf(toolName, pinned)
+                : runtimeModel != null ? AgentProposals.RuntimeModelTitleOf(runtimeModel)
+                : AgentProposals.TitleOf(toolName, affected),
             Description = pinned != null
                 ? AgentProposals.PinnedDescriptionOf(toolName, pinned)
+                : runtimeModel != null ? AgentProposals.RuntimeModelDescriptionOf(runtimeModel)
                 : AgentProposals.DescriptionOf(toolName, affected, changes.Count),
-            Affected = affected == null ? [] : [affected],
+            Affected = affectedList,
             Changes = changes.Select(c => new ProposalChange(c.Attribute,
                 before != null && before.Values.TryGetValue(c.Attribute, out var b) ? b?.DeepClone() : null,
                 c.After)).ToList(),
@@ -180,7 +214,9 @@ internal sealed partial class AgentProposalFlow(
             UserId = caller.UserSubjectId!,
             AgentClientId = agentClientId,
             ProposedAt = now,
-            ExpiresAt = now + AgentProposals.Lifetime
+            ExpiresAt = now + AgentProposals.Lifetime,
+            UploadSha256 = upload?.Sha256,
+            UploadExpiresAt = upload?.ExpiresAt
         };
 
         var proposalId = await store.CreateAsync(caller.TenantId, payload,
@@ -196,7 +232,8 @@ internal sealed partial class AgentProposalFlow(
     /// <summary>Runs the pinned call of a confirm token, or refuses it.</summary>
     public async Task<CallToolResult> ExecutePinnedAsync(McpCallerPrincipal caller, string toolName,
         IReadOnlyDictionary<string, JsonElement>? arguments, Func<Task<AgentMandateDecision>> checkMandate,
-        ProposalBeforeReader readBefore, Func<Task<CallToolResult>> execute, CancellationToken cancellationToken)
+        ProposalBeforeReader readBefore, Func<Task<CallToolResult>> execute, CancellationToken cancellationToken,
+        ProposalUploadReader? readUpload = null)
     {
         CallToolResult Refuse(string code, string message) =>
             AgentMandateFilter.Refusal(toolName, AgentMandateDecision.Refuse(code, message));
@@ -254,6 +291,31 @@ internal sealed partial class AgentProposalFlow(
                 caller.UserSubjectId, cancellationToken);
             return Refuse(AgentProposals.MissingRights,
                 $"The agent may not run the pinned call any more ({mandate.Code}: {mandate.Message}). Refused.");
+        }
+
+        // AB#10273: a proposal that consumes an upload runs only while that upload exists, has not expired and still
+        // holds the bytes the proposal recorded. A call with a transferId but no recorded hash is refused as well.
+        var transferId = TransferIdOf(arguments);
+        if (transferId != null || payload.UploadSha256 != null)
+        {
+            var upload = transferId == null || readUpload == null ? null : await readUpload(transferId);
+            if (upload == null || payload.UploadSha256 == null || _time.GetUtcNow() > (payload.UploadExpiresAt ?? upload.ExpiresAt))
+            {
+                await store.TryUpdateAsync(caller.TenantId, stored.Id, stored.RtVersion, AgentProposals.StatusRefused,
+                    Purged(payload) with { OutcomeCode = AgentProposals.ProposalExpired }, caller.UserSubjectId,
+                    cancellationToken);
+                return Refuse(AgentProposals.ProposalExpired,
+                    "The uploaded file of the proposal expired or is gone; ask the agent to propose again. Refused.");
+            }
+
+            if (!string.Equals(upload.Sha256, payload.UploadSha256, StringComparison.Ordinal))
+            {
+                await store.TryUpdateAsync(caller.TenantId, stored.Id, stored.RtVersion, AgentProposals.StatusRefused,
+                    Purged(payload) with { OutcomeCode = AgentProposals.ProposalStale }, caller.UserSubjectId,
+                    cancellationToken);
+                return Refuse(AgentProposals.ProposalStale,
+                    "The uploaded file of the proposal changed since the proposal was recorded. Refused.");
+            }
         }
 
         var parsed = ParseArguments(payload.Arguments);
@@ -399,6 +461,13 @@ internal sealed partial class AgentProposalFlow(
         before?.Values.TryGetValue("name", out var name) == true && name is JsonValue v && v.ToString() is { Length: > 0 } s
             ? s
             : rtId;
+
+    /// <summary>The call's <c>transferId</c> argument (an uploaded file), or null.</summary>
+    internal static string? TransferIdOf(IReadOnlyDictionary<string, JsonElement>? arguments) =>
+        arguments != null && arguments.TryGetValue(AgentRuntimeModelCheck.TransferArgument, out var value) &&
+        value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
+            ? value.GetString()
+            : null;
 
     private static Dictionary<string, JsonElement> ParseArguments(string canonical)
     {

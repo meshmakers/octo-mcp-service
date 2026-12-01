@@ -49,6 +49,13 @@ internal sealed record AgentPinnedEntity(string RtId, string CkTypeId, string Di
 ///             depth, and a <c>ValuesYaml</c> that does not parse is refused.
 ///         </item>
 ///     </list>
+///     Two more parts (AB#10273, import and deploy of the builder's pipelines):
+///     <list type="bullet">
+///         <item><c>pipelineNodes</c>: <c>{ "definitionArgument": "pipelineDefinition" }</c> - the definition in that
+///         argument must pass the heuristic node check <see cref="PipelineNodeHeuristic" />.</item>
+///         <item><c>runtimeModel</c>: the inline runtime model of <c>import_runtime_model</c> must hold only the allowed
+///         types and associations (<see cref="AgentRuntimeModelCheck" />).</item>
+///     </list>
 ///     Unknown keys, a non-object part, an <c>entity</c> without <c>idArgument</c> or <c>ckTypeId</c> make the whole
 ///     constraint unreadable. The expected values live in the seed that holds the grant, in one place.
 /// </summary>
@@ -60,7 +67,10 @@ internal static class AgentArgumentConstraints
         "image", "images", "imageRegistry", "privateRegistry", "registry", "repository", "tag", "digest"
     };
 
-    private static readonly HashSet<string> TopLevelKeys = new(StringComparer.Ordinal) { "arguments", "entity" };
+    private static readonly HashSet<string> TopLevelKeys = new(StringComparer.Ordinal)
+    {
+        "arguments", "entity", "pipelineNodes", "runtimeModel"
+    };
 
     private static readonly HashSet<string> EntityKeys = new(StringComparer.Ordinal)
     {
@@ -71,7 +81,17 @@ internal static class AgentArgumentConstraints
     internal sealed record Parsed(
         IReadOnlyDictionary<string, JsonElement> Arguments,
         EntityPin? Entity,
-        string? Error);
+        string? Error)
+    {
+        /// <summary>The <c>pipelineNodes</c> part: the argument holding a pipeline definition for the heuristic.</summary>
+        public string? PipelineDefinitionArgument { get; init; }
+
+        /// <summary>The <c>runtimeModel</c> part (<see cref="AgentRuntimeModelCheck" />).</summary>
+        public RuntimeModelSpec? RuntimeModel { get; init; }
+
+        /// <summary>True when the constraint needs a check beyond the call's arguments (entity read, runtime model).</summary>
+        public bool NeedsDeferredCheck => Entity != null || RuntimeModel != null;
+    }
 
     /// <summary>The <c>entity</c> part of a constraint.</summary>
     internal sealed record EntityPin(
@@ -104,6 +124,8 @@ internal static class AgentArgumentConstraints
 
         var arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         EntityPin? entity = null;
+        string? definitionArgument = null;
+        RuntimeModelSpec? runtimeModel = null;
         foreach (var part in root.EnumerateObject())
         {
             if (!TopLevelKeys.Contains(part.Name))
@@ -128,6 +150,25 @@ internal static class AgentArgumentConstraints
                     arguments[argument.Name] = argument.Value;
                 }
             }
+            else if (part.Name == "pipelineNodes")
+            {
+                if (part.Value.EnumerateObject().Any(p => p.Name != "definitionArgument") ||
+                    !part.Value.TryGetProperty("definitionArgument", out var argument) ||
+                    argument.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(argument.GetString()))
+                {
+                    return Fail("the pipelineNodes constraint needs exactly definitionArgument");
+                }
+
+                definitionArgument = argument.GetString();
+            }
+            else if (part.Name == "runtimeModel")
+            {
+                runtimeModel = AgentRuntimeModelCheck.Parse(part.Value, out var error);
+                if (runtimeModel == null)
+                {
+                    return Fail(error!);
+                }
+            }
             else
             {
                 var parsed = ParseEntity(part.Value, out var error);
@@ -140,12 +181,15 @@ internal static class AgentArgumentConstraints
             }
         }
 
-        if (arguments.Count == 0 && entity == null)
+        if (arguments.Count == 0 && entity == null && definitionArgument == null && runtimeModel == null)
         {
             return Fail("the argument constraints are empty");
         }
 
-        return new Parsed(arguments, entity, null);
+        return new Parsed(arguments, entity, null)
+        {
+            PipelineDefinitionArgument = definitionArgument, RuntimeModel = runtimeModel
+        };
     }
 
     private static EntityPin? ParseEntity(JsonElement element, out string? error)
@@ -240,6 +284,22 @@ internal static class AgentArgumentConstraints
              id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString())))
         {
             return $"the argument '{constraint.Entity.IdArgument}' is missing";
+        }
+
+        // AB#10273: the heuristic node check (defense in depth) on the definition the call deploys.
+        if (constraint.PipelineDefinitionArgument is { } definitionArgument)
+        {
+            if (arguments == null || !arguments.TryGetValue(definitionArgument, out var definition) ||
+                definition.ValueKind != JsonValueKind.String)
+            {
+                return $"the argument '{definitionArgument}' is missing";
+            }
+
+            var refusal = PipelineNodeHeuristic.FindRefusal(definition.GetString());
+            if (refusal != null)
+            {
+                return refusal;
+            }
         }
 
         return null;

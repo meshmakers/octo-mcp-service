@@ -363,6 +363,54 @@ public class CkModelFileToolsTests : ToolTestBase
             ImportStrategyDto.InsertOnly, It.IsAny<string>()), Times.Once);
     }
 
+    // AB#10273: the runtime model inline as content, for MCP-only clients such as the System Builder.
+
+    [Fact]
+    public async Task ImportRuntimeModel_InlineContent_IsImportedFromAFileWithItsFormatsExtension()
+    {
+        string? importedPath = null;
+        string? importedText = null;
+        MockAssetClient.Setup(c => c.ImportRtModelAsync(DefaultTenantId, ImportStrategyDto.InsertOnly, It.IsAny<string>()))
+            .Callback((string _, ImportStrategyDto _, string path) =>
+            {
+                importedPath = path;
+                importedText = File.ReadAllText(path);
+            })
+            .ReturnsAsync("job-inline");
+        GivenJobSucceeds("job-inline");
+
+        var result = await CkModelFileTools.ImportRuntimeModel(MockServer.Object, content: RuntimeModelJson, format: "json");
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        Path.GetExtension(importedPath).Should().Be(".json");
+        importedText.Should().Be(RuntimeModelJson);
+        File.Exists(importedPath).Should().BeFalse("the private file of the call is deleted afterwards");
+    }
+
+    [Fact]
+    public async Task ImportRuntimeModel_BothOrNeitherTransferIdAndContent_IsRefused()
+    {
+        var (transferId, _) = StageUpload(RuntimeModelJson);
+
+        (await CkModelFileTools.ImportRuntimeModel(MockServer.Object, transferId, content: RuntimeModelJson))
+            .IsSuccess.Should().BeFalse();
+        (await CkModelFileTools.ImportRuntimeModel(MockServer.Object)).IsSuccess.Should().BeFalse();
+        MockAssetClient.Verify(c => c.ImportRtModelAsync(It.IsAny<string>(), It.IsAny<ImportStrategyDto>(),
+            It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ImportRuntimeModel_InlineContentTooLargeOrUnknownFormat_IsRefused()
+    {
+        var large = new string('x', CkModelFileTools.InlineRuntimeModelMaxBytes + 1);
+
+        (await CkModelFileTools.ImportRuntimeModel(MockServer.Object, content: large)).IsSuccess.Should().BeFalse();
+        (await CkModelFileTools.ImportRuntimeModel(MockServer.Object, content: RuntimeModelJson, format: "xml"))
+            .IsSuccess.Should().BeFalse();
+        MockAssetClient.Verify(c => c.ImportRtModelAsync(It.IsAny<string>(), It.IsAny<ImportStrategyDto>(),
+            It.IsAny<string>()), Times.Never);
+    }
+
     // ── export_runtime_model_by_query ───────────────────────────────────────
 
     [Fact]

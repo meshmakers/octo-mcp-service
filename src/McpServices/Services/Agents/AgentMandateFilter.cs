@@ -43,7 +43,8 @@ internal static class AgentMandateFilter
             // AB#10273: the arguments go into the check, so a grant's ArgumentConstraints (and the entity it pins) are
             // judged at call time and, for a confirm token, again at confirm on the pinned call's arguments.
             Task<AgentMandateDecision> CheckMandateAsync() => AgentMandateGuard.CheckAsync(caller, toolName, risk,
-                tenantId => FindTenantRepositoryAsync(services, tenantId), () => CkCache(services), arguments);
+                tenantId => FindTenantRepositoryAsync(services, tenantId), () => CkCache(services), arguments,
+                AgentRuntimeModelCheck.ReaderFor(services));
 
             // AB#8480: a confirm token runs only the pinned call of its proposal; the hash of the call is compared before
             // the mandate (AgentProposalFlow.ExecutePinnedAsync).
@@ -64,7 +65,7 @@ internal static class AgentMandateFilter
                         Log(services, caller, toolName, mandate);
                         return mandate;
                     }, ProposalBeforeValues.For(context.Server), () => next(context, cancellationToken).AsTask(),
-                    cancellationToken);
+                    cancellationToken, UploadReaderFor(context.Server));
                 LogPinned(services, caller, toolName, pinned);
                 return pinned;
             }
@@ -86,11 +87,30 @@ internal static class AgentMandateFilter
             {
                 return await flow.ProposeAsync(caller, toolName, risk, arguments, decision,
                     ProposalBeforeValues.For(context.Server), SecretParametersOfTool(context.Server, toolName),
-                    ProposalBeforeValues.SecretPathsFor(context.Server), cancellationToken);
+                    ProposalBeforeValues.SecretPathsFor(context.Server), cancellationToken,
+                    UploadReaderFor(context.Server));
             }
 
             return Refusal(toolName, decision);
         };
+
+    /// <summary>
+    ///     AB#10273: reads an upload as the calling principal may see it (the same owner check as the consuming tools) and
+    ///     hashes its bytes, so a proposal binds the file and the confirm sees whether it is gone, expired or changed.
+    /// </summary>
+    internal static ProposalUploadReader UploadReaderFor(McpServer server) => async transferId =>
+    {
+        var store = server.Services?.GetService<IFileTransferStore>();
+        var upload = store?.GetUpload(transferId, McpSessionContext.GetFileTransferOwner(server));
+        if (upload == null || !File.Exists(upload.FilePath))
+        {
+            return null;
+        }
+
+        await using var stream = File.OpenRead(upload.FilePath);
+        var hash = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream));
+        return new ProposalUpload(hash, new DateTimeOffset(DateTime.SpecifyKind(upload.ExpiresAtUtc, DateTimeKind.Utc)));
+    };
 
     /// <summary>
     ///     The name under which a <c>resources/read</c> is judged. No mandate grants resources: an agent's client and every

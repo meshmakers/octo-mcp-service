@@ -438,6 +438,22 @@ public class KnowledgeRuntimeImportRefusalTests : ToolTestBase
         { "model.json", Json("System.Ai-4.7.0/KnowledgePageVersion-1"), "System.Ai/KnowledgePageVersion" }
     };
 
+    /// <summary>AB#10273: the inline content of import_runtime_model passes the same knowledge check as an upload.</summary>
+    [Theory]
+    [MemberData(nameof(EncodedKnowledgeReferences))]
+    public async Task ImportRuntimeModel_InlineWithAKnowledgeReference_IsRefusedBeforeTheService(string fileName,
+        string content, string expectedReference)
+    {
+        var format = fileName.EndsWith(".json", StringComparison.Ordinal) ? "json" : "yaml";
+
+        var result = await CkModelFileTools.ImportRuntimeModel(MockServer.Object, content: content, format: format);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(Code);
+        result.ErrorMessage.Should().Contain(expectedReference);
+        VerifyNothingImported();
+    }
+
     [Theory]
     [MemberData(nameof(EncodedKnowledgeReferences))]
     public async Task ImportRuntimeModel_WithAnEncodedKnowledgeReference_IsRefusedBeforeTheService(string fileName,

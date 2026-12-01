@@ -62,6 +62,15 @@ internal sealed record ProposalPayload
     /// <summary>After this instant (UTC) a confirm answers ProposalExpired.</summary>
     public required DateTimeOffset ExpiresAt { get; init; }
 
+    /// <summary>
+    ///     AB#10273: SHA-256 (lowercase hex) of the uploaded file a call with a <c>transferId</c> argument consumes, read
+    ///     when the proposal was recorded; the confirm runs only while the upload still exists with that content.
+    /// </summary>
+    public string? UploadSha256 { get; init; }
+
+    /// <summary>AB#10273: when that upload expires (UTC); after it the confirm answers ProposalExpired.</summary>
+    public DateTimeOffset? UploadExpiresAt { get; init; }
+
     /// <summary>Set while the pinned call executes: the confirming user (single use, AB#8480 P5).</summary>
     public string? ExecutingBy { get; init; }
 
@@ -407,6 +416,23 @@ internal static class AgentProposals
         return $"Runs {toolName} on {pinned.CkTypeId} '{pinned.DisplayName}' ({pinned.RtId}); the mandate admits only " +
                $"this entity with its pinned values.{values}";
     }
+
+    /// <summary>
+    ///     AB#10273: the card title of an import admitted by a <c>runtimeModel</c> constraint: the entity count per type
+    ///     (e.g. <c>Import runtime model: 1 DataFlow, 2 Pipeline (2 pipelines)</c>).
+    /// </summary>
+    public static string RuntimeModelTitleOf(AgentRuntimeModelSummary model)
+    {
+        var counts = model.Entities.GroupBy(e => e.CkTypeId, StringComparer.Ordinal)
+            .Select(g => $"{g.Count()} {g.Key[(g.Key.IndexOf('/') + 1)..]}");
+        return $"Import runtime model: {string.Join(", ", counts)} ({model.PipelineCount} pipeline(s))";
+    }
+
+    /// <summary>AB#10273: the card effect of such an import: every entity with type and name, and the pipeline count.</summary>
+    public static string RuntimeModelDescriptionOf(AgentRuntimeModelSummary model) =>
+        $"Inserts {model.Entities.Count} new entities, among them {model.PipelineCount} pipeline(s); existing entities " +
+        "are never overwritten (InsertOnly): " +
+        string.Join("; ", model.Entities.Select(e => $"{e.CkTypeId} '{e.Name}' ({e.RtId})")) + ".";
 
     private static string? ChartOf(AgentPinnedEntity pinned) =>
         pinned.PinnedValues.TryGetValue("ChartName", out var name) && name.Length > 0
