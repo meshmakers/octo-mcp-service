@@ -378,7 +378,8 @@ public class AgentArgumentConstraintsTests
         _tenant.Link(app.RtId, HelmRepositoryRole, OctoObjectId.Parse(StarterRepo));
         var repository = new RtEntity
         {
-            RtId = OctoObjectId.Parse(StarterRepo), CkTypeId = new RtCkId<CkTypeId>(RepositoryType)
+            RtId = OctoObjectId.Parse(StarterRepo),
+            CkTypeId = new RtCkId<CkTypeId>(RepositoryType)
         };
         if (url != null)
         {
@@ -473,7 +474,9 @@ public class AgentArgumentConstraintsTests
             ["ckTypeId"] = ApplicationType,
             ["attributes"] = new Dictionary<string, object?>
             {
-                ["ChartName"] = "octo-mesh-demo-app", ["ReceivesClusterSecrets"] = false, ["SecretDefaults"] = null
+                ["ChartName"] = "octo-mesh-demo-app",
+                ["ReceivesClusterSecrets"] = false,
+                ["SecretDefaults"] = null
             },
             ["associations"] = new Dictionary<string, string[]> { [HelmRepositoryRole] = [AppsRepo] },
             ["chartChannel"] = HelmRepositoryRole,
@@ -494,7 +497,8 @@ public class AgentArgumentConstraintsTests
 
         var repository = new RtEntity
         {
-            RtId = OctoObjectId.Parse(repositoryId), CkTypeId = new RtCkId<CkTypeId>(RepositoryType)
+            RtId = OctoObjectId.Parse(repositoryId),
+            CkTypeId = new RtCkId<CkTypeId>(RepositoryType)
         };
         if (url != null)
         {
