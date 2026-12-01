@@ -70,6 +70,7 @@ public class StarterTenantToolsTests : ToolTestBase
         StarterTenantSequence.DeployReserve = TimeSpan.FromSeconds(5);
         StarterTenantSequence.PlatformEnableGrace = TimeSpan.FromSeconds(45);
         StarterTenantSequence.ControllerDeployGrace = TimeSpan.FromSeconds(60);
+        StarterTenantSequence.StarterSetupWindow = TimeSpan.FromMinutes(5);
         StarterTenantSequence.ProvisionHardLimit = TimeSpan.FromSeconds(40);
         StarterTenantSequence.RetryDelay = TimeSpan.Zero;
         StarterTenantSequence.WaitDelay = TimeSpan.Zero;
@@ -466,6 +467,91 @@ public class StarterTenantToolsTests : ToolTestBase
         }
 
         AssertNothingChanged();
+    }
+
+    /// <summary>
+    ///     AB#10256 (test-2, tenant ab6062ac8): the resume came 2 s after the starter install; the platform's enable had
+    ///     already created the default site (Undeployed) but the tenant's features still showed Communication off. That is
+    ///     the starter's normal setup window, not a parked tenant: the resume goes on, waits for the platform's enable and
+    ///     never enables Communication itself.
+    /// </summary>
+    [Fact]
+    public async Task Starter_ResumeWhileTheDefaultSiteIsAheadOfCommunication_ContinuesAndWaitsForThePlatform()
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _installations.Add(new BlueprintInstallationDto
+        {
+            BlueprintId = "System.Ai.Starter-1.2.0", InstalledAt = _clock.GetUtcNow().UtcDateTime.AddSeconds(-2)
+        });
+        _features = Status(false, false);
+        GivenFreshDefaults();
+        _platformEnablePending = true;
+        _platformEnableAfterReads = 2;
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        Outcomes(result).Should().StartWith(["create_tenant=skipped", "provision_admin=skipped",
+            "install_blueprint=skipped", "enable_communication=done"]);
+        result.StarterSteps.Single(s => s.Step == "enable_communication").Detail.Should().Contain("by the platform");
+        MockCommunicationClient.Verify(c => c.EnableAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    /// <summary>
+    ///     AB#10256: the setup window is bounded. The same shape (starter installed, Undeployed site, Communication off)
+    ///     long after the install is a tenant parked with disable_communication and stays refused; one second inside the
+    ///     window it is resumed.
+    /// </summary>
+    [Theory]
+    [InlineData(299, true)]
+    [InlineData(301, false)]
+    [InlineData(3 * 24 * 3600, false)]
+    public async Task Starter_SiteWithCommunicationOff_IsResumedOnlyInsideTheSetupWindow(int secondsSinceInstall,
+        bool resumed)
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _installations.Add(new BlueprintInstallationDto
+        {
+            BlueprintId = "System.Ai.Starter-1.2.0",
+            InstalledAt = _clock.GetUtcNow().UtcDateTime.AddSeconds(-secondsSinceInstall)
+        });
+        _features = Status(false, false);
+        GivenFreshDefaults();
+
+        var result = await CreateStarter();
+
+        if (resumed)
+        {
+            result.StarterSteps.Single(s => s.Step == "create_tenant").Outcome.Should().Be("skipped");
+            result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        }
+        else
+        {
+            result.FailedStep.Should().Be("create_tenant");
+            result.ErrorMessage.Should().Contain("parked");
+            AssertNothingChanged();
+        }
+    }
+
+    /// <summary>
+    ///     AB#10256: a site the controller already rolls out (Pending or Deployed) while Communication still reads off was
+    ///     never parked - disable_communication leaves its sites Undeployed - so the resume goes on even without a usable
+    ///     install time.
+    /// </summary>
+    [Theory]
+    [InlineData(Pending)]
+    [InlineData(Deployed)]
+    public async Task Starter_SiteRollingOutWhileCommunicationReadsOff_IsResumed(int siteState)
+    {
+        _children.Add(new TenantDto { TenantId = Child, Database = Database });
+        _installations.Add(new BlueprintInstallationDto { BlueprintId = "System.Ai.Starter-1.2.0" });
+        _features = Status(false, false);
+        GivenFreshDefaults();
+        _sites = [Site(siteState)];
+
+        var result = await CreateStarter();
+
+        result.StarterSteps.Single(s => s.Step == "create_tenant").Outcome.Should().Be("skipped");
     }
 
     /// <summary>Finding 1: the caller does not reach an existing tenant - it is never provisioned into it.</summary>
@@ -1059,6 +1145,40 @@ public class StarterTenantToolsTests : ToolTestBase
         MockAssetClient.Verify(c => c.ApplyBlueprintAsync(Child, It.IsAny<string>(), It.IsAny<bool>()), Times.Once);
         MockCommunicationClient.Verify(c => c.EnableAsync(Child), Times.Once);
         DeployCalls.Should().HaveCount(2, "the first call deployed site and adapter; the retry deploys nothing");
+    }
+
+    /// <summary>
+    ///     AB#10245: the platform enabled AI between the step's read and its own enable, so the AI service refused the
+    ///     call ("already enabled", or a 500 while the platform's enable went through). AI is on afterwards: the step is
+    ///     done, not failed, and the run completes in one call.
+    /// </summary>
+    [Fact]
+    public async Task Starter_EnableAiRacesThePlatform_AndFails_ButAiIsOn_StepIsDone()
+    {
+        _platformEnables = false;
+        MockAiClient.Setup(c => c.EnableAsync(Child))
+            .Callback(() => _features = Status(true, true))
+            .ThrowsAsync(new InvalidOperationException("AI Services are already enabled for the tenant"));
+
+        var result = await CreateStarter();
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        var ai = result.StarterSteps.Single(s => s.Step == "enable_ai");
+        ai.Outcome.Should().Be("done");
+        ai.Detail.Should().Contain("by the platform").And.Contain("already enabled");
+    }
+
+    /// <summary>AB#10245: a failed enable with AI still off afterwards stays a failure of the step.</summary>
+    [Fact]
+    public async Task Starter_EnableAiFails_AndAiStaysOff_StepFails()
+    {
+        _platformEnables = false;
+        MockAiClient.Setup(c => c.EnableAsync(Child)).ThrowsAsync(new InvalidOperationException("boom"));
+
+        var result = await CreateStarter();
+
+        result.FailedStep.Should().Be("enable_ai");
+        result.ErrorMessage.Should().Contain("boom");
     }
 
     /// <summary>

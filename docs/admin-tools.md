@@ -64,11 +64,14 @@ than one call's budget - in a few calls (see *Call budget* below):
 
 1. `create_tenant` - create the child. An existing child is resumed (`skipped`) only when an earlier starter call can have left it so:
    the caller already reaches it (the tool never provisions the caller into a tenant it did not just create), and either `System.Ai.Starter`
-   is installed and no site is parked (Communication on, or no deployment site yet), or the tenant has no blueprint installation besides
+   is installed and no site is parked (Communication on, no deployment site yet, or the starter's setup window: the only site is Pending or
+   Deployed, or the starter was installed less than `StarterSetupWindow` = 5 min ago, because the platform's enable creates the default site
+   before the features show Communication on, AB#10256), or the tenant has no blueprint installation besides
    the platform's base blueprints and no deployment site at all. The base blueprints are the five the platform's services apply to every
    new child tenant on their own (AB#10080): `System.UI.TenantCockpit`, `System.UI.EntityForms`, `System.TenantMode`,
    `System.Identity.Bootstrap`, `System.Notification.Bootstrap` (exact names, any version; `StarterTenantSequence.BaseBlueprintNames`).
-   Every other existing tenant, also one parked with `disable_communication` (sites kept, Communication off) or one with any further
+   Every other existing tenant, also one parked with `disable_communication` (sites kept Undeployed, Communication off, outside the setup
+   window; a tenant parked within the window is not told apart and its starter setup continues) or one with any further
    blueprint, fails here with "exists" (naming the blueprints) and nothing is changed; this refusal promises no resume. Any read error
    refuses too. Installations recorded only as a dependency (e.g. System.Ai.Builder of a failed starter install) count as none. When a
    first call created the tenant but failed at `provision_admin`, the caller has no access yet - run `provision_current_user_as_admin` for

@@ -6,6 +6,7 @@ using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Sdk.ServiceClient;
 using Meshmakers.Octo.Sdk.ServiceClient.AiServices;
+using Meshmakers.Octo.Sdk.ServiceClient.AssetRepositoryServices.Blueprints;
 using Meshmakers.Octo.Sdk.ServiceClient.AssetRepositoryServices.System;
 using Meshmakers.Octo.Sdk.ServiceClient.CommunicationControllerServices;
 using Microsoft.Extensions.Options;
@@ -153,6 +154,14 @@ internal static class StarterTenantSequence
     ///     Undeployed. Measured from <c>InstalledAt</c>, so the wait is bounded across calls.
     /// </summary>
     internal static TimeSpan ControllerDeployGrace { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    ///     AB#10256: how long after the starter install a default site with Communication still off counts as the normal
+    ///     setup window (the platform creates the site before the tenant's features show Communication on), so a resume
+    ///     goes on instead of refusing the tenant as parked. Generous against the platform's enable delay; an operator
+    ///     who parks a tenant within it is not told apart (the resume then continues the starter setup).
+    /// </summary>
+    internal static TimeSpan StarterSetupWindow { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>Delay between two reads of a wait; tests set it to zero.</summary>
     internal static TimeSpan WaitDelay { get; set; } = TimeSpan.FromSeconds(3);
@@ -586,7 +595,8 @@ internal static class StarterTenantSequence
     /// <summary>
     ///     Invariant: an existing tenant is only resumed when an earlier <c>create_tenant starter=true</c> can have left it
     ///     so - the caller already reaches it (the caller is never provisioned into a tenant it did not just create), and
-    ///     either the starter is installed and no site is parked (Communication on, or no site yet), or the tenant has no
+    ///     either the starter is installed and no site is parked (Communication on, no site yet, or the starter's setup
+    ///     window of <see cref="IsStarterSetupWindow" />, AB#10256), or the tenant has no
     ///     blueprint installation besides the platform's base blueprints (<see cref="BaseBlueprintNames" />, AB#10080) and
     ///     dependencies, and no deployment site at all - what create_tenant leaves. A tenant parked with
     ///     disable_communication (sites kept, Communication off) and every other existing tenant are refused. Returns null
@@ -613,10 +623,12 @@ internal static class StarterTenantSequence
             var installations = (await asset.Client!.ListBlueprintInstallationsAsync(childTenantId)).ToList();
             var features = await asset.Client!.GetTenantFeaturesStatusAsync();
             var defaults = await DefaultsProbe(server, childTenantId, cancellationToken);
-            var starterInstalled = installations.Any(i => IsStarter(i.BlueprintId));
+            var starter = installations.FirstOrDefault(i => IsStarter(i.BlueprintId));
+            var starterInstalled = starter != null;
             var communicationOn = features.Communication?.TenantEnabled == true;
 
-            if (starterInstalled && (communicationOn || defaults.SiteCount == 0))
+            if (starterInstalled && (communicationOn || defaults.SiteCount == 0 ||
+                                     IsStarterSetupWindow(starter!, defaults)))
             {
                 return null;
             }
@@ -640,6 +652,30 @@ internal static class StarterTenantSequence
         {
             return $"its state could not be read ({ex.Message})";
         }
+    }
+
+    /// <summary>
+    ///     AB#10256: a starter tenant with sites while Communication still reads off is in the normal setup window, not
+    ///     parked, when either (a) its only site is Pending or Deployed - disable_communication leaves the sites
+    ///     Undeployed, so a site on its way out was never parked - or (b) the starter was installed less than
+    ///     <see cref="StarterSetupWindow" /> ago: the platform's enable creates the default site before the tenant's
+    ///     features show Communication on (seen on test-2 with about a minute between the two). An install without a
+    ///     usable time, or one older than the window with only Undeployed sites, stays parked (fail closed).
+    /// </summary>
+    private static bool IsStarterSetupWindow(BlueprintInstallationDto starter, StarterDefaultsState defaults)
+    {
+        if (defaults.Site?.IsPendingOrDeployed == true)
+        {
+            return true;
+        }
+
+        if (AsUtc(starter.InstalledAt) is not { } installedAt)
+        {
+            return false;
+        }
+
+        var age = Clock.GetUtcNow() - installedAt;
+        return age >= -StarterSetupWindow && age <= StarterSetupWindow;
     }
 
     /// <summary>
@@ -883,6 +919,17 @@ internal static class StarterTenantSequence
         var ai = await AiLifecycleTools.EnableAi(server, childTenantId);
         if (!ai.IsSuccess)
         {
+            // AB#10245: the platform's enable (blueprint capability reconciler) can land between the read above and
+            // this call; the AI service then answers "already enabled" (or failed while the platform's enable went
+            // through). AI on is the goal of the step, so a failed call with AI on afterwards is no failure.
+            if (await AiEnabledAfterAsync(childAssetClient))
+            {
+                steps.Add(Done(AiStep,
+                    "enabled by the platform for the starter blueprint while this call enabled it (AB#9578); this " +
+                    $"call's own enable answered: {ai.ErrorMessage}"));
+                return true;
+            }
+
             steps.Add(Failed(AiStep, ai.ErrorMessage));
             return false;
         }
@@ -891,6 +938,19 @@ internal static class StarterTenantSequence
             "AI Services were not enabled yet; enabled by this call (the sequence does not wait for the platform to " +
             "enable AI). " + ai.Message));
         return true;
+    }
+
+    /// <summary>Reads whether AI Services are on now; false when the read fails (the caller then reports its own error).</summary>
+    private static async Task<bool> AiEnabledAfterAsync(IAssetServicesClient childAssetClient)
+    {
+        try
+        {
+            return (await childAssetClient.GetTenantFeaturesStatusAsync()).AiServices?.TenantEnabled == true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
