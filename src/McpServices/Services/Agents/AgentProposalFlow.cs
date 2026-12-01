@@ -131,6 +131,42 @@ internal sealed partial class AgentProposalFlow(
                 "could carry secret values, which are never stored in a proposal");
         }
 
+        // AB#10305 follow-up: a call admitted through a pinned entity or a runtime-model allow-list names exactly that
+        // entity or that file on the card and in the stale binding. Extra arguments that name another target (a decoy
+        // rtId/ckTypeId or entityData the tool ignores) would replace them, so such a call is refused.
+        if (decision.Pinned is { } pin && shape.Target is { } named &&
+            !string.Equals(named.RtId, pin.RtId, StringComparison.Ordinal))
+        {
+            return NotProposable("it names another entity than the one its grant pins");
+        }
+
+        if (decision.RuntimeModel != null && (shape.Target != null || shape.Changes.Count > 0))
+        {
+            return NotProposable("it names an entity or changes next to the runtime model its grant admitted");
+        }
+
+        // AB#10305 follow-up: the inline runtime model is stored as sent, so every attribute it sets is checked for a
+        // secret value type, per entity; an unresolved type refuses (fail closed).
+        if (decision.RuntimeModel is { } model)
+        {
+            foreach (var entity in model.Entities.Where(e => e.AttributeNames is { Count: > 0 }))
+            {
+                var secret = await secretPaths(entity.CkTypeId, entity.AttributeNames!, shape.TenantId);
+                if (secret == null)
+                {
+                    return NotProposable(
+                        $"the type '{entity.CkTypeId}' cannot be resolved, so its secret attributes are unknown");
+                }
+
+                if (secret.Count > 0)
+                {
+                    return NotProposable(
+                        $"the file sets the secret attribute(s) {string.Join(", ", secret)} on '{entity.Name}', and " +
+                        "secret values are never stored in a proposal");
+                }
+            }
+        }
+
         if (shape.Changes.Count > 0 && shape.CkTypeId != null)
         {
             var secretAttributes = await secretPaths(shape.CkTypeId, shape.Changes.Select(c => c.Attribute).ToList(),
