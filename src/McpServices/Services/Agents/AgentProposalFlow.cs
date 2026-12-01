@@ -60,8 +60,12 @@ internal delegate Task<ProposalUpload?> ProposalUploadReader(string transferId);
 internal sealed partial class AgentProposalFlow(
     IAgentProposalStore store,
     TimeProvider? timeProvider = null,
-    ILogger<AgentProposalFlow>? logger = null)
+    ILogger<AgentProposalFlow>? logger = null,
+    IAgentDeployOutcomeRecorder? deployRecorder = null)
 {
+    /// <summary>The tool whose confirmed execution gets the installed chart version recorded (AB#10273).</summary>
+    internal const string DeployWorkloadTool = "deploy_workload";
+
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     /// <summary>
@@ -420,6 +424,14 @@ internal sealed partial class AgentProposalFlow(
             : Purged(executing) with { OutcomeCode = code, OutcomeSummary = redacted };
         await SaveOutcomeAsync(caller, stored.Id, succeeded ? AgentProposals.StatusExecuted : AgentProposals.StatusRefused,
             outcome);
+
+        // AB#10273 (Tyr's condition 2): the deploy runs asynchronously in the operator; the recorder writes the chart
+        // version it actually installed onto this record once the operator reported it (or says that it did not).
+        if (succeeded && deployRecorder != null && toolName == DeployWorkloadTool &&
+            payload.Affected is [{ RtId.Length: > 0 } workload])
+        {
+            deployRecorder.Track(caller.TenantId!, stored.Id, workload.RtId, workload.CkTypeId, _time.GetUtcNow());
+        }
 
         return succeeded ? result : Refuse(code!, $"The pinned call did not succeed: {redacted}");
     }

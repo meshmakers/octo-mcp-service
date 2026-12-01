@@ -82,6 +82,13 @@ internal sealed record ProposalPayload
     ///     (<see cref="ErrorTextRedactor" />), at most 500 characters; never the tool's result.
     /// </summary>
     public string? OutcomeSummary { get; init; }
+
+    /// <summary>
+    ///     AB#10273 (Tyr's condition 2): for an executed <c>deploy_workload</c>, the chart version the Communication
+    ///     Operator actually installed with this deploy (<see cref="AgentDeployOutcomeRecorder" />); null until the
+    ///     operator reported it, and when it reported Error or nothing in time.
+    /// </summary>
+    public string? InstalledChartVersion { get; init; }
 }
 
 /// <summary>One entity a proposal touches.</summary>

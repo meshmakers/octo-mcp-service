@@ -35,6 +35,12 @@
 
 ### Added
 
+- **A confirmed deploy records the chart version the operator installed (AB#10273, Tyr's condition 2).** After an
+  executed `deploy_workload` the background `AgentDeployOutcomeRecorder` waits (at most 120 s, the confirm does not
+  wait) for the operator's report of this deploy - the workload `Deployed` with `LastSuccessfulStatusAt` after the
+  confirm - and writes `installedChartVersion` and `Executed; installed chart <name> <version>` onto the ActionRecord,
+  taken from `DeployedChartVersion` (communication controller, System.Communication 4.23). An older report never counts;
+  Error, a missing version or no report in time are recorded as such.
 - **A pinned workload follows its chart channel (AB#10273 dev channel).** The `entity` part of a grant's argument
   constraints takes `chartChannel`: the pinned association role (exactly one target) whose Helm repository must name
   the dev channel `https://meshmakers.github.io/helm-chart-build/` or the release channel

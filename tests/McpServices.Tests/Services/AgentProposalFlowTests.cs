@@ -1200,6 +1200,86 @@ public class AgentProposalFlowTests
 
     // ---- fakes -----------------------------------------------------------------------------------------------------
 
+    // ---- AB#10273 (Tyr's condition 2): the installed chart version goes into the ActionRecord -------------------------
+
+    private sealed class RecordingRecorder : IAgentDeployOutcomeRecorder
+    {
+        public List<(string TenantId, string ProposalId, string RtId, string CkTypeId)> Tracked { get; } = [];
+
+        public void Track(string tenantId, string proposalId, string workloadRtId, string workloadCkTypeId,
+            DateTimeOffset confirmedAt) => Tracked.Add((tenantId, proposalId, workloadRtId, workloadCkTypeId));
+    }
+
+    [Fact]
+    public async Task ConfirmedDeploy_IsTracked_ForTheInstalledChartVersion()
+    {
+        var recorder = new RecordingRecorder();
+        var (id, binding) = await ProposeDeployAsync();
+
+        var result = await new AgentProposalFlow(_store, _time, null, recorder).ExecutePinnedAsync(
+            ConfirmToken(binding), "deploy_workload", DeployArgs(), MandateAllowsPropose, Reader, ExecuteOk,
+            CancellationToken.None);
+
+        result.IsError.Should().NotBe(true, Text(result));
+        recorder.Tracked.Should().ContainSingle().Which.Should()
+            .Be((Tenant, id, AppId, "System.Communication/Application"));
+    }
+
+    [Fact]
+    public async Task RefusedOrFailedDeploy_IsNotTracked()
+    {
+        var recorder = new RecordingRecorder();
+        var (_, binding) = await ProposeDeployAsync();
+
+        await new AgentProposalFlow(_store, _time, null, recorder).ExecutePinnedAsync(ConfirmToken(binding),
+            "deploy_workload", DeployArgs(), MandateAllowsPropose, Reader,
+            () => Task.FromResult(new CallToolResult
+            {
+                IsError = true, Content = [new TextContentBlock { Text = "deploy failed" }]
+            }), CancellationToken.None);
+
+        recorder.Tracked.Should().BeEmpty("only an executed deploy installs anything");
+    }
+
+    [Fact]
+    public async Task Recorder_WritesTheInstalledVersion_OntoTheExecutedRecord()
+    {
+        var (id, binding) = await ProposeDeployAsync();
+        (await ConfirmAsync(binding, DeployArgs(), tool: "deploy_workload")).IsError.Should().NotBe(true);
+        var confirmed = _time.GetUtcNow();
+        var recorder = new AgentDeployOutcomeRecorder(_store, (_, _, _, _) =>
+                Task.FromResult<WorkloadDeployReport?>(new WorkloadDeployReport(2, confirmed.AddSeconds(11),
+                    "0.1.261201005", "octo-mesh-demo-app", null)),
+            _time);
+
+        await recorder.RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+            "System.Communication/Application", confirmed), CancellationToken.None);
+
+        var record = _store.Records[id];
+        record.Status.Should().Be(AgentProposals.StatusExecuted);
+        record.Payload!.InstalledChartVersion.Should().Be("0.1.261201005");
+        record.Payload.OutcomeSummary.Should().Be("Executed; installed chart octo-mesh-demo-app 0.1.261201005");
+    }
+
+    [Fact]
+    public async Task Recorder_WithoutAReportInTime_SaysSo_AndRecordsNoVersion()
+    {
+        var (id, binding) = await ProposeDeployAsync();
+        (await ConfirmAsync(binding, DeployArgs(), tool: "deploy_workload")).IsError.Should().NotBe(true);
+        // The confirm lies further back than the timeout, so the first Pending read ends the wait.
+        var confirmed = _time.GetUtcNow() - AgentDeployOutcomeRecorder.Timeout - TimeSpan.FromSeconds(1);
+        var recorder = new AgentDeployOutcomeRecorder(_store, (_, _, _, _) =>
+                Task.FromResult<WorkloadDeployReport?>(new WorkloadDeployReport(1, null, null, "octo-mesh-demo-app",
+                    null)),
+            _time);
+
+        await recorder.RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+            "System.Communication/Application", confirmed), CancellationToken.None);
+
+        _store.Records[id].Payload!.InstalledChartVersion.Should().BeNull();
+        _store.Records[id].Payload!.OutcomeSummary.Should().Contain("no installed chart version within 120 s");
+    }
+
     private sealed class FakeTime(DateTimeOffset now) : TimeProvider
     {
         private DateTimeOffset _now = now;

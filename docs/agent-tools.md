@@ -231,7 +231,7 @@ is written on a system session (System.Ai 4.15.0 admits no other writer), linked
 | Attribute | Content |
 |---|---|
 | `Tool`, `ChangeKind`, `TargetRef` | the tool, its kind of change (`create_` Create, `delete_` Delete, pipeline deploy, CK import, blueprint, else Update), `<ckTypeId>/<rtId>` of an entity call |
-| `After` | the payload JSON (`ProposalPayload`): tool, canonical arguments, tenant, `payloadHash`, title, description, affected entities, per-attribute changes (before/after), risk, run, user, agent client, `proposedAt`, `expiresAt` (24 h), and while or after it runs `executingBy`, `outcomeCode`, `outcomeSummary` |
+| `After` | the payload JSON (`ProposalPayload`): tool, canonical arguments, tenant, `payloadHash`, title, description, affected entities, per-attribute changes (before/after), risk, run, user, agent client, `proposedAt`, `expiresAt` (24 h), and while or after it runs `executingBy`, `outcomeCode`, `outcomeSummary`, and for an executed `deploy_workload` `installedChartVersion` (step 9) |
 | `Before` | per affected entity its `RtVersion` and the values of the changed attributes and `name`, read with the run's own rights; Secret attributes only as `{ "isSet": … }` |
 | `Status` | Proposed → Executed or Refused; `DecidedBy` the confirming user |
 
@@ -288,6 +288,13 @@ tool with the stored arguments. `AgentProposalFlow.ExecutePinnedAsync` runs for 
    failed write of the outcome never turns the result into an error: it is retried once with the version read again and
    otherwise logged; the record then keeps `executingBy` and stays closed for every further confirm. The outcome is saved
    also when the caller disconnects after the call ran (the write does not follow the request's cancellation).
+9. AB#10273 (Tyr's condition 2): after an executed `deploy_workload` the `AgentDeployOutcomeRecorder` (a background
+   service, the confirm does not wait) reads the workload as the system every 5 s, at most 120 s from the confirm, and
+   writes onto the Executed record `installedChartVersion` and `outcomeSummary`: `Executed; installed chart <name>
+   <version>` from the communication controller's `DeployedChartVersion` (the version helm installed, System.Communication
+   4.23) once the workload is `Deployed` with a `LastSuccessfulStatusAt` after the confirm. A Deployed report older than
+   the confirm is the previous deploy and never counts; `Error`, a missing version or no report in time are recorded as
+   such, with no version. For the data app with an empty `ChartVersion` this is the only record of what was installed.
 
 Known limitation (v1, Security Office L7): steps 6 and 8 are two reads, not one transaction. A write of another caller
 between the stale check and the tool's own write is not detected, because the generic write tools take no expected
