@@ -22,13 +22,15 @@ internal static partial class AgentChartChannel
     ///     Normalises a Helm repository URL for the exact comparison with the two channel URLs, or returns null when the
     ///     text is no plain https URL. Normalised: the scheme and host to lower case, a missing trailing slash of the path
     ///     added. Refused (null): another scheme, userinfo, an explicit port, a query or fragment (also empty ones), any
-    ///     percent-encoding, backslash, whitespace or control character, and empty, <c>.</c> or <c>..</c> path segments.
+    ///     percent-encoding, backslash, whitespace, control or non-ASCII character (so no Unicode case folding such as the
+    ///     Kelvin sign can turn another spelling into the host), and empty, <c>.</c> or <c>..</c> path segments.
     ///     The path keeps its case. The result is compared ordinally, so any other host or path differs.
     /// </summary>
     internal static string? NormalizeRepositoryUrl(string? text)
     {
         if (string.IsNullOrEmpty(text) ||
-            text.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '\\' or '%' or '?' or '#' or '@'))
+            text.Any(c => c > '\u007e' || char.IsWhiteSpace(c) || char.IsControl(c) ||
+                              c is '\\' or '%' or '?' or '#' or '@'))
         {
             return null;
         }

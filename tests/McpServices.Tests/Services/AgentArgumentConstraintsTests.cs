@@ -642,7 +642,7 @@ public class AgentArgumentConstraintsTests
     }
 
     [Fact]
-    public async Task RepositoryUrlChangedAfterTheProposal_IsRefusedAtConfirm()
+    public async Task RepositoryUrlChangedAfterTheProposal_IsRefusedAtTheNextCheck()
     {
         GivenBuilder(ChannelConstraint());
         var repository = GivenChannel(DevUrl, string.Empty);
@@ -654,7 +654,7 @@ public class AgentArgumentConstraintsTests
     }
 
     [Fact]
-    public async Task DevToReleaseSwitchAfterTheProposal_WithEmptyVersion_IsRefusedAtConfirm()
+    public async Task DevToReleaseSwitchAfterTheProposal_WithEmptyVersion_IsRefusedAtTheNextCheck()
     {
         GivenBuilder(ChannelConstraint());
         var repository = GivenChannel(DevUrl, string.Empty);
@@ -718,6 +718,8 @@ public class AgentArgumentConstraintsTests
     [InlineData("https:/meshmakers.github.io/apps/")]
     [InlineData("https://[::1]/apps/")]
     [InlineData("https://127.0.0.1/apps/")]
+    [InlineData("https://meshma\u212Aers.github.io/apps/")]
+    [InlineData("https://meshmakers.github.io/\u00E4pps/")]
     public void NormalizeRepositoryUrl_RefusesWhitespaceControlAndNonDnsHosts(string url) =>
         AgentChartChannel.NormalizeRepositoryUrl(System.Text.RegularExpressions.Regex.Unescape(url)).Should().BeNull();
 
