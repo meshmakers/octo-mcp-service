@@ -193,6 +193,15 @@ public class KnowledgePageResponse : KnowledgeResponse
 
     /// <summary>Claims flagged by a verification pass.</summary>
     public List<KnowledgeHallucinationFlagDto> HallucinationFlags { get; set; } = [];
+
+    /// <summary>
+    ///     True when <see cref="Markdown" /> was cut at the length limit of <c>knowledge_get</c>; the sections then carry
+    ///     their headings only, and one section is read in full with the <c>section</c> parameter.
+    /// </summary>
+    public bool Truncated { get; set; }
+
+    /// <summary>Length in characters of the whole rendered page (or of the section asked for), also when it was cut.</summary>
+    public int TotalLength { get; set; }
 }
 
 /// <summary>Result of the knowledge write tools.</summary>

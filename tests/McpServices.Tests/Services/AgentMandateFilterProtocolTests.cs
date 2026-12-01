@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using FluentAssertions;
 using Meshmakers.Octo.Backend.McpServices.Configuration;
+using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Backend.McpServices.Services.Agents;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
@@ -35,6 +36,7 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
     private readonly Mock<ITenantResolutionService> _tenantResolution = new();
     private readonly DefaultHttpContext _httpContext = new();
     private readonly RecordingProposalStore _proposals = new();
+    private readonly FakePipelineValidator _pipelineValidator = new();
     private ServiceProvider? _services;
     private Task? _serverRun;
 
@@ -62,6 +64,7 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
         services.AddSingleton<IToolRiskRegistry, ToolRiskRegistry>();
         services.AddSingleton<IAgentProposalStore>(_proposals);
         services.AddSingleton<AgentProposalFlow>();
+        services.AddSingleton<IAgentPipelineValidator>(_pipelineValidator);
         services.AddMcpServer(McpServerSetup.ConfigureOptions)
             .WithStreamServerTransport(_clientToServer.Reader.AsStream(), _serverToClient.Writer.AsStream())
             .WithOctoCapabilities();
@@ -520,6 +523,221 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
         ToolRan(false);
     }
 
+    private static async Task<List<string>> ToolNamesAsync(McpClient client) =>
+        (await client.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken)).Select(t => t.Name)
+        .ToList();
+
+    /// <summary>tools/list: a user who is no agent sees every tool of the server, as before.</summary>
+    [Fact]
+    public async Task ToolsList_UserCaller_SeesEveryTool()
+    {
+        GivenTheSeededBuilder();
+        await using var client = await ConnectAsync(Principal("user-1", null));
+
+        var names = await ToolNamesAsync(client);
+
+        names.Should().Contain(["Echo", "create_user", "delete_tenant", "deploy_pipeline", "get_tool_details"]);
+        names.Count.Should().BeGreaterThan(100);
+    }
+
+    /// <summary>tools/list: the seeded builder, by its run token, sees exactly its grants.</summary>
+    [Fact]
+    public async Task ToolsList_SeededBuilder_SeesExactlyItsGrants()
+    {
+        GivenTheSeededBuilder();
+        await using var client = await ConnectAsync(DelegatedToken("octo_run", RunId));
+
+        var names = await ToolNamesAsync(client);
+
+        names.Should().BeEquivalentTo(BuilderGrants.Select(g => g.Pattern));
+    }
+
+    /// <summary>A1: a tool the list hides is still judged on call: refused with ToolNotGranted, it does not run.</summary>
+    [Fact]
+    public async Task ToolsList_A1_HiddenTool_IsStillRefusedOnCall()
+    {
+        GivenTheSeededBuilder();
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        (await ToolNamesAsync(client)).Should().NotContain("Echo");
+        var refusal = RefusalOf(await EchoAsync(client));
+
+        refusal.GetProperty("errorCode").GetString().Should().Be(AgentMandateGuard.ToolNotGranted);
+        ToolRan(false);
+    }
+
+    /// <summary>A2: an agent without a mandate, or with two, sees no tool (fail closed, never the full list).</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task ToolsList_A2_MissingOrAmbiguousMandate_SeesNoTool(int mandates)
+    {
+        var agent = _tenant.AddAgentOnly("Builder", AgentClient);
+        for (var i = 0; i < mandates; i++)
+        {
+            _tenant.Govern(agent, _tenant.AddMandate(2, ("Echo", 0)));
+        }
+
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        (await ToolNamesAsync(client)).Should().BeEmpty();
+    }
+
+    /// <summary>A2: a mandate that cannot be read gives no tool.</summary>
+    [Fact]
+    public async Task ToolsList_A2_UnreadableMandate_SeesNoTool()
+    {
+        _tenant.AddAgent("Builder", AgentClient, 2, ("Echo", 0));
+        _tenant.ReadFails = true;
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        (await ToolNamesAsync(client)).Should().BeEmpty();
+    }
+
+    /// <summary>A3: a token with the agent scope whose client is no agent sees no tool.</summary>
+    [Fact]
+    public async Task ToolsList_A3_AgentScopeOnANonAgentClient_SeesNoTool()
+    {
+        _tenant.AddAgent("Builder", "another-agent", 2, ("Echo", 0));
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        (await ToolNamesAsync(client)).Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     A4: a prefix grant with '*' lists the tools it matches, but never a tool of the forbidden list (identity,
+    ///     agents, secrets), whatever the grant admits.
+    /// </summary>
+    [Fact]
+    public async Task ToolsList_A4_PrefixGrant_ListsMatches_ButNoForbiddenTool()
+    {
+        _tenant.AddAgent("Builder", AgentClient, 2, ("create_*", 2), ("get_*", 2));
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        var names = await ToolNamesAsync(client);
+
+        names.Should().Contain(["create_entity", "get_type_schema"]);
+        names.Should().OnlyContain(n => n.StartsWith("create_", StringComparison.Ordinal) ||
+                                        n.StartsWith("get_", StringComparison.Ordinal));
+        names.Should().NotContain(["create_user", "create_agent", "get_users", "get_clients"]);
+        names.Should().NotContain(n => AgentForbiddenTools.Contains(n));
+    }
+
+    /// <summary>A5: a disabled agent sees no tool.</summary>
+    [Fact]
+    public async Task ToolsList_A5_DisabledAgent_SeesNoTool()
+    {
+        var (agent, _) = _tenant.AddAgent("Builder", AgentClient, 2, ("Echo", 0));
+        _tenant.SetEnabled(agent, false);
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        (await ToolNamesAsync(client)).Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     A6: a grant whose MaxRisk is below the tool's risk, or a tool above the mandate's risk ceiling, is not listed.
+    /// </summary>
+    [Fact]
+    public async Task ToolsList_A6_RiskAboveGrantOrCeiling_IsNotListed()
+    {
+        // deploy_pipeline is High (above the Medium ceiling), import_ck_model Medium (above its Low grant).
+        _tenant.AddAgent("Builder", AgentClient, 1, ("deploy_pipeline", 2), ("import_ck_model", 0),
+            ("delete_entity", 1), ("query_entities", 0));
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        var names = await ToolNamesAsync(client);
+
+        names.Should().BeEquivalentTo("delete_entity", "query_entities");
+    }
+
+    private const string MeshAdapter = "670000000000000000000002";
+
+    private static ValidatePipelineDefinitionResponse SchemaErrors(params (string Path, string Message)[] errors) => new()
+    {
+        IsSuccess = true, IsValid = false, TotalErrorCount = errors.Length,
+        Errors = errors.Select(e => new ValidatePipelineDefinitionError { Path = e.Path, Message = e.Message }).ToList()
+    };
+
+    private async Task<CallToolResult> ProposeDeployAsync(McpClient client, string definition) =>
+        await client.CallToolAsync("deploy_pipeline", new Dictionary<string, object?>
+        {
+            ["adapterId"] = MeshAdapter, ["pipelineId"] = "6751a0c2a9e3b1d4c5f60111", ["pipelineDefinition"] = definition
+        }, cancellationToken: TestContext.Current.CancellationToken);
+
+    /// <summary>Schema check: a valid definition is checked against the adapter's schema and becomes a proposal.</summary>
+    [Fact]
+    public async Task Schema_ValidDeployDefinition_IsCheckedAndProposed()
+    {
+        GivenTheSeededBuilder();
+        await using var client = await ConnectAsync(DelegatedToken("octo_run", RunId));
+
+        var result = await ProposeDeployAsync(client, "triggers:\n  - type: FromHttpRequest@1\n");
+
+        result.IsError.Should().NotBe(true);
+        _pipelineValidator.Calls.Should().ContainSingle().Which.Should()
+            .Be((MeshAdapter, "triggers:\n  - type: FromHttpRequest@1\n"));
+        _proposals.Created.Should().ContainSingle().Which.ToolName.Should().Be("deploy_pipeline");
+        ToolRan(false);
+    }
+
+    /// <summary>
+    ///     P2: an invalid property (the insertMode of the test-2 run) is refused before the card: no proposal, the errors
+    ///     are named, the code is PipelineDefinitionInvalid.
+    /// </summary>
+    [Fact]
+    public async Task Schema_P2_InvalidProperty_IsRefusedBeforeTheCard()
+    {
+        GivenTheSeededBuilder();
+        _pipelineValidator.Answer = _ =>
+            SchemaErrors(("/transformations/0/insertMode", "Property 'insertMode' is not allowed"));
+        await using var client = await ConnectAsync(DelegatedToken("octo_run", RunId));
+
+        var refusal = RefusalOf(await ProposeDeployAsync(client, "transformations:\n  - type: ApplyChanges@1\n    insertMode: x\n"));
+
+        refusal.GetProperty("errorCode").GetString().Should().Be(AgentPipelineSchemaCheck.PipelineDefinitionInvalid);
+        refusal.GetProperty("errorMessage").GetString().Should().Contain("/transformations/0/insertMode")
+            .And.Contain("not allowed").And.Contain("validate_pipeline_definition");
+        _proposals.Created.Should().BeEmpty();
+        ToolRan(false);
+    }
+
+    /// <summary>Fail closed: a definition that cannot be checked (schema not available) records no proposal.</summary>
+    [Fact]
+    public async Task Schema_ValidatorUnavailable_RefusesTheProposal()
+    {
+        GivenTheSeededBuilder();
+        _pipelineValidator.Answer = _ => new ValidatePipelineDefinitionResponse
+        {
+            IsSuccess = false, ErrorMessage = "Failed to fetch pipeline schema"
+        };
+        await using var client = await ConnectAsync(DelegatedToken("octo_run", RunId));
+
+        var refusal = RefusalOf(await ProposeDeployAsync(client, "triggers: []\n"));
+
+        refusal.GetProperty("errorCode").GetString().Should().Be(AgentPipelineSchemaCheck.PipelineDefinitionInvalid);
+        refusal.GetProperty("errorMessage").GetString().Should().Contain("fail closed");
+        _proposals.Created.Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     P1: a schema-valid definition with a forbidden node is still refused by the heuristic node check of the
+    ///     mandate (the seeded grant's pipelineNodes constraint) - the schema check adds a refusal, never an admission.
+    /// </summary>
+    [Fact]
+    public async Task Schema_P1_SchemaValidButForbiddenNode_IsStillRefusedByTheHeuristic()
+    {
+        _tenant.WriteMode = 0;
+        _tenant.AddConstrainedAgent("Builder", AgentClient, 2, ("deploy_pipeline", 2,
+            $$$"""{"arguments":{"adapterId":"{{{MeshAdapter}}}"},"pipelineNodes":{"definitionArgument":"pipelineDefinition"}}"""));
+        await using var client = await ConnectAsync(DelegatedToken("octo_run", RunId));
+
+        var refusal = RefusalOf(await ProposeDeployAsync(client,
+            "triggers:\n  - type: FromHttpRequest@1\ntransformations:\n  - type: ExecuteCSharp@1\n"));
+
+        refusal.GetProperty("errorCode").GetString().Should().Be(AgentMandateGuard.ArgumentConstraintViolated);
+        _proposals.Created.Should().BeEmpty();
+    }
+
     /// <summary>
     ///     The secret parameters of every tool of the real server: the identity, secret and password parameters are found,
     ///     the pipeline definition and input are not (they stay proposable).
@@ -584,6 +802,22 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
         }
 
         _stop.Dispose();
+    }
+
+    /// <summary>Pipeline validator of the protocol tests: valid unless a test sets an answer; records the calls.</summary>
+    private sealed class FakePipelineValidator : IAgentPipelineValidator
+    {
+        public List<(string AdapterId, string Definition)> Calls { get; } = [];
+
+        public Func<string, ValidatePipelineDefinitionResponse> Answer { get; set; } =
+            _ => new ValidatePipelineDefinitionResponse { IsSuccess = true, IsValid = true };
+
+        public Task<ValidatePipelineDefinitionResponse> ValidateAsync(McpServer server, string adapterId,
+            string definition)
+        {
+            Calls.Add((adapterId, definition));
+            return Task.FromResult(Answer(definition));
+        }
     }
 
     /// <summary>

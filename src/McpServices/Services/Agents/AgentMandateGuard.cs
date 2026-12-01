@@ -152,7 +152,13 @@ internal static class AgentMandateGuard
     /// refuses every call such a constraint admits (fail closed).</param>
     public static async Task<AgentMandateDecision> CheckAsync(McpCallerPrincipal? caller, string toolName,
         McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache,
-        IReadOnlyDictionary<string, JsonElement>? arguments = null, RuntimeModelReader? readRuntimeModel = null)
+        IReadOnlyDictionary<string, JsonElement>? arguments = null, RuntimeModelReader? readRuntimeModel = null) =>
+        await CheckAsync(caller, toolName, toolRisk, tenantRepository, ckCache, arguments, readRuntimeModel, null);
+
+    private static async Task<AgentMandateDecision> CheckAsync(McpCallerPrincipal? caller, string toolName,
+        McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache,
+        IReadOnlyDictionary<string, JsonElement>? arguments, RuntimeModelReader? readRuntimeModel,
+        MandateCapture? capture)
     {
         // AB#5550 rule (iii): an act that cannot be read is refused, whatever else the token carries.
         if (caller?.ActMalformed == true)
@@ -184,7 +190,7 @@ internal static class AgentMandateGuard
         if (hasAct)
         {
             var actDecision = await CheckActorsAsync(caller!, toolName, toolRisk, tenantRepository, ckCache, arguments,
-                readRuntimeModel);
+                readRuntimeModel, capture);
             if (!ReferenceEquals(actDecision, AgentMandateDecision.NotAnAgent))
             {
                 return Finish(caller, toolName, actDecision);
@@ -203,7 +209,7 @@ internal static class AgentMandateGuard
         }
 
         var decision = await CheckClientAsync(caller, toolName, toolRisk, tenantRepository, ckCache, arguments,
-            readRuntimeModel);
+            readRuntimeModel, capture);
         if (ReferenceEquals(decision, AgentMandateDecision.NotAnAgent) && caller?.HasAgentScope == true)
         {
             return AgentMandateDecision.Refuse(NotAnAgent,
@@ -263,7 +269,8 @@ internal static class AgentMandateGuard
     /// </summary>
     private static Task<AgentMandateDecision> CheckActorsAsync(McpCallerPrincipal caller, string toolName,
         McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache,
-        IReadOnlyDictionary<string, JsonElement>? arguments, RuntimeModelReader? readRuntimeModel)
+        IReadOnlyDictionary<string, JsonElement>? arguments, RuntimeModelReader? readRuntimeModel,
+        MandateCapture? capture)
     {
         var candidates = caller.Actors!.ToList();
         if (!string.IsNullOrEmpty(caller.ClientId))
@@ -272,12 +279,13 @@ internal static class AgentMandateGuard
         }
 
         return JudgeCandidatesAsync(caller, candidates, $"act '{string.Join(" > ", caller.Actors!)}'", toolName,
-            toolRisk, tenantRepository, ckCache, arguments, readRuntimeModel);
+            toolRisk, tenantRepository, ckCache, arguments, readRuntimeModel, capture);
     }
 
     private static Task<AgentMandateDecision> CheckClientAsync(McpCallerPrincipal? caller, string toolName,
         McpRiskLevel toolRisk, Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache,
-        IReadOnlyDictionary<string, JsonElement>? arguments, RuntimeModelReader? readRuntimeModel)
+        IReadOnlyDictionary<string, JsonElement>? arguments, RuntimeModelReader? readRuntimeModel,
+        MandateCapture? capture)
     {
         var clientId = caller?.ClientId;
         if (string.IsNullOrEmpty(clientId))
@@ -287,7 +295,7 @@ internal static class AgentMandateGuard
         }
 
         return JudgeCandidatesAsync(caller!, [clientId], $"client '{clientId}'", toolName, toolRisk, tenantRepository,
-            ckCache, arguments, readRuntimeModel);
+            ckCache, arguments, readRuntimeModel, capture);
     }
 
     /// <summary>
@@ -298,7 +306,8 @@ internal static class AgentMandateGuard
     private static async Task<AgentMandateDecision> JudgeCandidatesAsync(McpCallerPrincipal caller,
         IReadOnlyList<string> clientIds, string subject, string toolName, McpRiskLevel toolRisk,
         Func<string, Task<ITenantRepository>> tenantRepository, Func<ICkCacheService> ckCache,
-        IReadOnlyDictionary<string, JsonElement>? arguments, RuntimeModelReader? readRuntimeModel)
+        IReadOnlyDictionary<string, JsonElement>? arguments, RuntimeModelReader? readRuntimeModel,
+        MandateCapture? capture)
     {
         if (string.IsNullOrWhiteSpace(caller.TenantId))
         {
@@ -386,6 +395,14 @@ internal static class AgentMandateGuard
             }
 
             mandate = stored;
+
+            if (capture != null)
+            {
+                // tools/list: the caller is this agent, enabled, with exactly one readable mandate; the visibility of
+                // every tool is judged against that mandate by VisibleToolsAsync, after Finish's checks of the token.
+                capture.Mandate = mandate;
+                return new AgentMandateDecision(true, null, null, agentName, AgentModel.ClientIdOf(agent));
+            }
 
             var judged = Judge(agentName, mandate, toolName, toolRisk, arguments, out var deferred);
             judged = judged with { AgentClientId = AgentModel.ClientIdOf(agent) };
@@ -548,6 +565,78 @@ internal static class AgentMandateGuard
         }
 
         return new AgentMandateDecision(true, null, null, agentName);
+    }
+
+    /// <summary>The name under which a <c>tools/list</c> is judged (the probe of <see cref="VisibleToolsAsync" />).</summary>
+    internal const string ListToolsName = "tools/list";
+
+    /// <summary>Holds the mandate the check found for a <c>tools/list</c> probe.</summary>
+    private sealed class MandateCapture
+    {
+        public RtEntity? Mandate { get; set; }
+    }
+
+    /// <summary>
+    ///     the tools of <paramref name="tools" /> a caller may see in <c>tools/list</c>. Null when the caller
+    ///     is no agent (it sees every tool, as before). For an agent: exactly the tools whose call the check would not
+    ///     refuse on grant, risk or the forbidden list (<see cref="IsVisible" />); the arguments of a call are not known
+    ///     here, so a grant with argument constraints makes its tool visible and the call is judged in full later. Every
+    ///     refusal of the agent itself (disabled, no or several mandates, unreadable mandate, agent scope on a non-agent,
+    ///     a malformed act, a token without the agent scope) gives the empty set, never the full list (fail closed). The
+    ///     list is visibility only: <c>tools/call</c> runs the full check for every call, listed or not.
+    /// </summary>
+    internal static async Task<IReadOnlySet<string>?> VisibleToolsAsync(McpCallerPrincipal? caller,
+        IEnumerable<(string Name, McpRiskLevel Risk)> tools, Func<string, Task<ITenantRepository>> tenantRepository,
+        Func<ICkCacheService> ckCache)
+    {
+        var capture = new MandateCapture();
+        var decision = await CheckAsync(caller, ListToolsName, McpRiskLevel.Low, tenantRepository, ckCache, null, null,
+            capture);
+        if (decision is { Allowed: true, AgentName: null })
+        {
+            return null;
+        }
+
+        var visible = new HashSet<string>(StringComparer.Ordinal);
+        if (!decision.Allowed || capture.Mandate == null)
+        {
+            return visible;
+        }
+
+        foreach (var (name, risk) in tools)
+        {
+            if (IsVisible(capture.Mandate, name, risk))
+            {
+                visible.Add(name);
+            }
+        }
+
+        return visible;
+    }
+
+    /// <summary>
+    ///     True when <paramref name="mandate" /> lets an agent see <paramref name="toolName" />: the tool is not on the
+    ///     forbidden list, a grant matches it with a <c>MaxRisk</c> at or above the tool's risk and readable argument
+    ///     constraints (if any), and the tool's risk is at or below the mandate's risk ceiling. The write mode does not
+    ///     hide a tool: under Propose a writing tool is shown and its call becomes a proposal.
+    /// </summary>
+    internal static bool IsVisible(RtEntity mandate, string toolName, McpRiskLevel toolRisk)
+    {
+        if (AgentForbiddenTools.Contains(toolName))
+        {
+            return false;
+        }
+
+        var ceiling = AgentModel.ToInt(mandate.GetAttributeValueOrDefault("RiskCeiling"));
+        var risk = (int)toolRisk;
+        if (ceiling is < 0 or > 2 || risk > ceiling)
+        {
+            return false;
+        }
+
+        return AgentModel.ReadRawGrants(mandate).Any(grant =>
+            Matches(grant.Pattern, toolName) && grant.MaxRisk is >= 0 and <= 2 && grant.MaxRisk >= risk &&
+            (grant.ArgumentConstraints == null || AgentArgumentConstraints.Parse(grant.ArgumentConstraints).Error == null));
     }
 
     /// <summary>True when the tool only reads or validates: listed in <see cref="ReadingTools" /> and Low risk (AB#9730).</summary>

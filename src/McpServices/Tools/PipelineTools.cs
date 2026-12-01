@@ -61,7 +61,8 @@ public sealed class PipelineTools
     [McpRisk(McpRiskLevel.High)]
     [Description(
         "Deploy a pipeline definition (YAML or JSON) to the given adapter. The definition is passed inline as " +
-        "a string — unlike the CLI which reads from a file. Equivalent to octo-cli DeployPipeline.")]
+        "a string — unlike the CLI which reads from a file. Equivalent to octo-cli DeployPipeline. " +
+        ToolFormatExamples.PipelineRules + ToolFormatExamples.PipelineDefinition)]
     public static async Task<PipelineDeploymentResponse> DeployPipeline(
         McpServer server,
         [Description("Adapter runtime ID the pipeline runs on.")] string adapterId,

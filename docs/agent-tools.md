@@ -61,6 +61,30 @@ before `set_agent_enabled true`. `set_agent_enabled false` switches the agent of
 client second, so the kill switch holds even when the identity call fails (the response says the client is still
 enabled); `true` switches the client on first and turns it off again when the agent write fails.
 
+## Tool list of an agent (AB#10275)
+
+`AgentMandateFilter.ListToolsFilter` is a `tools/list` request filter (registered next to the call filter in
+`McpServerSetup.WithOctoCapabilities`). For a caller the mandate check knows as an agent, the list holds exactly the
+tools whose call the check would not refuse on grant, risk or the forbidden list (`AgentMandateGuard.VisibleToolsAsync`,
+`IsVisible`): a grant matches the tool with a `MaxRisk` at or above the tool's risk and readable argument constraints,
+the tool's risk is at or below the mandate's risk ceiling, and the tool is not in `AgentForbiddenTools`. The write mode
+hides nothing (a writing tool under Propose is listed; its call becomes a proposal), and a grant with argument
+constraints lists its tool (the arguments are judged on the call). A caller that is no agent sees the full list. Every
+refusal of the agent itself (disabled, no or several mandates, an unreadable mandate, the agent scope on a client that
+is no agent, a malformed `act`, a token without the agent scope) gives an empty list, never the full one. The list is
+visibility only: the call filter below judges every `tools/call`, also of a tool that is not listed.
+
+## Pipeline schema check of a proposal (AB#10330)
+
+Before a run token's `ProposeRequired` call becomes a stored proposal, `AgentPipelineSchemaCheck` validates every
+pipeline definition the call carries against the adapter's pipeline schema, with the same code as
+`validate_pipeline_definition` (`IAgentPipelineValidator`, the caller's token): `deploy_pipeline`'s
+`pipelineDefinition` against its `adapterId`, and each Pipeline of an inline `import_runtime_model` file against the
+adapter of its `System.Communication/Executes` link (exactly one). A definition that fails is refused with
+`PipelineDefinitionInvalid` and the first five errors (path and message); one that cannot be checked (the schema cannot
+be fetched, the validator fails) is refused as well (fail closed). The check runs after the mandate check, so the grant,
+the argument constraints and the heuristic node check still decide first; it only adds a refusal.
+
 ## Static mandate check of every tool call (AB#9729)
 
 `AgentMandateFilter` is a `tools/call` request filter in front of every tool of this server (registered in

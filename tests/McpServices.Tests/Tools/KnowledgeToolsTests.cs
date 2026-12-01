@@ -964,6 +964,87 @@ public class KnowledgeToolsTests : TestBase
         page.HallucinationFlags.Should().BeEmpty();
     }
 
+    private async Task CreateLongPageAsync()
+    {
+        var result = await KnowledgeTools.KnowledgeUpsertPage(MockServer.Object, "long-page", "Long page",
+        [
+            new KnowledgeSectionDto { Heading = "Intro", SectionContent = "Short intro.", SortOrder = 0 },
+            new KnowledgeSectionDto { Heading = "Format", SectionContent = string.Concat(Enumerable.Repeat("word ", 15000)), SortOrder = 1 },
+            new KnowledgeSectionDto { Heading = "Example", SectionContent = "entities: []", SortOrder = 2 }
+        ], cancellationToken: Ct);
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+    }
+
+    /// <summary>A short page comes back whole, with its sections, as before the length limit.</summary>
+    [Fact]
+    public async Task Get_ShortPage_IsNotCut()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a");
+
+        page.Truncated.Should().BeFalse();
+        page.TotalLength.Should().Be(page.Markdown!.Length);
+        page.Sections.Single().SectionContent.Should().Be("first text");
+    }
+
+    /// <summary>A page above the default limit is cut at 12000 characters; the sections keep their headings only.</summary>
+    [Fact]
+    public async Task Get_LongPage_IsCutAtTheDefaultLimit_AndSectionsCarryHeadingsOnly()
+    {
+        await CreateLongPageAsync();
+
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "long-page");
+
+        page.IsSuccess.Should().BeTrue(page.ErrorMessage);
+        page.Truncated.Should().BeTrue();
+        page.TotalLength.Should().BeGreaterThan(KnowledgeTools.DefaultMaxPageLength);
+        page.Markdown!.Length.Should().BeLessThan(KnowledgeTools.DefaultMaxPageLength + 200);
+        page.Markdown.Should().Contain("cut at 12000").And.Contain("section");
+        page.Sections.Select(s => s.Heading).Should().Equal("Intro", "Format", "Example");
+        page.Sections.Should().OnlyContain(s => s.SectionContent.Length == 0);
+    }
+
+    /// <summary>One section is read in full by its heading (case-insensitive), within maxLength.</summary>
+    [Fact]
+    public async Task Get_Section_ReturnsThatSectionOnly()
+    {
+        await CreateLongPageAsync();
+
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "long-page", section: "example");
+
+        page.Truncated.Should().BeFalse();
+        page.Markdown.Should().Be("## Example\n\nentities: []\n");
+        page.Sections.Single().Heading.Should().Be("Example");
+    }
+
+    /// <summary>A section that does not exist is NotFound and names the page's sections.</summary>
+    [Fact]
+    public async Task Get_UnknownSection_IsNotFound_AndNamesTheSections()
+    {
+        await CreateLongPageAsync();
+
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "long-page", section: "Missing");
+
+        page.IsSuccess.Should().BeFalse();
+        page.ErrorCode.Should().Be("NotFound");
+        page.ErrorMessage.Should().Contain("'Intro'").And.Contain("'Format'").And.Contain("'Example'");
+    }
+
+    /// <summary>maxLength is held within 1000..50000.</summary>
+    [Theory]
+    [InlineData(10, 1000)]
+    [InlineData(200000, 50000)]
+    public async Task Get_MaxLength_IsClamped(int asked, int applied)
+    {
+        await CreateLongPageAsync();
+
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "long-page", maxLength: asked);
+
+        page.Truncated.Should().Be(page.TotalLength > applied);
+        page.Markdown.Should().Contain($"cut at {applied}");
+    }
+
     [Fact]
     public async Task Create_WithoutOptionalContent_HasDefaults()
     {

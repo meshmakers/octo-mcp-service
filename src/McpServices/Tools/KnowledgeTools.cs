@@ -264,11 +264,23 @@ public static class KnowledgeTools
         }
     }
 
+    /// <summary>Default most characters of markdown <c>knowledge_get</c> returns (about 3,000 tokens).</summary>
+    internal const int DefaultMaxPageLength = 12000;
+
+    /// <summary>Lower bound of the <c>maxLength</c> of <c>knowledge_get</c>.</summary>
+    internal const int MinPageLength = 1000;
+
+    /// <summary>Upper bound of the <c>maxLength</c> of <c>knowledge_get</c>.</summary>
+    internal const int MaxPageLength = 50000;
+
     /// <summary>Reads a knowledge page (or one of its versions) with its markdown, links and sources.</summary>
     [McpServerTool(Name = "knowledge_get")]
     [Description(
         "Read a knowledge page by slug: the page rendered as markdown plus its sections, citations, flagged claims, the " +
-        "slugs it links to and the source artifacts it was generated from. Pass version to read an older version.")]
+        "slugs it links to and the source artifacts it was generated from. Pass version to read an older version. The " +
+        "markdown is at most maxLength characters (default 12000, at most 50000); a longer page is cut, Truncated is true, " +
+        "TotalLength has its full length and the sections carry their headings only - read one of them in full with " +
+        "section (its heading).")]
     public static async Task<KnowledgePageResponse> KnowledgeGet(
         McpServer server,
         [Description("Slug of the page, e.g. 'knowledge-schema'.")] string slug,
@@ -276,7 +288,11 @@ public static class KnowledgeTools
         [Description("Tenant to read from. Falls back to URL route.")] string? tenantId = null,
         [Description("When a version number is used by a tenant version and a later Blueprint version, read the tenant " +
                      "version instead of the Blueprint one (default false).")]
-        bool tenantVersion = false)
+        bool tenantVersion = false,
+        [Description("Heading of one section to read instead of the whole page (case-insensitive).")]
+        string? section = null,
+        [Description("Most characters of markdown to return (default 12000, 1000 to 50000).")]
+        int? maxLength = null)
     {
         if (!KnowledgePages.IsValidSlug(slug))
         {
@@ -334,14 +350,52 @@ public static class KnowledgeTools
             var sources = await KnowledgePages.OutboundTargetsAsync(ctx.Repo, session, page.RtId,
                 KnowledgePages.GeneratedFromRole);
 
+            var sections = content.Sections.ToList();
+            string markdown;
+            if (section != null)
+            {
+                var chosen = sections.FirstOrDefault(x =>
+                    string.Equals(x.Heading.Trim(), section.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (chosen == null)
+                {
+                    return new KnowledgePageResponse
+                    {
+                        TenantId = ctx.TenantId, ErrorCode = "NotFound",
+                        ErrorMessage = $"Page '{slug}' has no section '{section}'. Its sections: " +
+                                       string.Join(", ", sections.OrderBy(x => x.SortOrder).Select(x => $"'{x.Heading}'"))
+                    };
+                }
+
+                sections = [chosen];
+                markdown = $"## {chosen.Heading}\n\n{chosen.SectionContent}\n";
+            }
+            else
+            {
+                markdown = KnowledgePages.Render(content, slug, shownVersion);
+            }
+
+            var limit = Math.Clamp(maxLength ?? DefaultMaxPageLength, MinPageLength, MaxPageLength);
+            var truncated = markdown.Length > limit;
+            if (truncated)
+            {
+                // The sections would repeat the cut text: headings only, a section is read in full by its heading.
+                sections = sections.Select(x => new KnowledgeSectionDto { Heading = x.Heading, SortOrder = x.SortOrder })
+                    .ToList();
+            }
+
             return new KnowledgePageResponse
             {
                 IsSuccess = true,
                 TenantId = ctx.TenantId,
                 Page = KnowledgePages.Summarize(ctx.TenantId!, page),
                 Version = shownVersion,
-                Markdown = KnowledgePages.Render(content, slug, shownVersion),
-                Sections = content.Sections.ToList(),
+                Markdown = truncated
+                    ? markdown[..limit] + $"\n\n… (cut at {limit} of {markdown.Length} characters; read a section in " +
+                      "full with the parameter section)"
+                    : markdown,
+                Truncated = truncated,
+                TotalLength = markdown.Length,
+                Sections = sections,
                 Citations = content.Citations.ToList(),
                 HallucinationFlags = content.HallucinationFlags.ToList(),
                 LinksTo = linkedSlugs.Order().ToList(),
