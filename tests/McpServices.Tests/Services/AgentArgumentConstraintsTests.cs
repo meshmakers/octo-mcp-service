@@ -1,0 +1,346 @@
+using System.Text.Json;
+using FluentAssertions;
+using Meshmakers.Octo.Backend.McpServices.Models;
+using Meshmakers.Octo.Backend.McpServices.Services;
+using Meshmakers.Octo.Backend.McpServices.Services.Agents;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Xunit;
+
+namespace McpServices.Tests.Services;
+
+/// <summary>
+///     AB#10273: the mandate guard enforces a grant's <c>ArgumentConstraints</c>. Invariant: the System Builder can cause
+///     exactly one workload effect, Deploy-1 of the seeded Application, and only while that Application carries its pinned
+///     values; a constraint that cannot be read admits nothing. One test per abuse case of the story (another workloadId,
+///     a malformed constraint, a missing argument, each tampered attribute of the Application, a missing entity), plus
+///     the cases that keep unconstrained grants unchanged.
+/// </summary>
+public class AgentArgumentConstraintsTests
+{
+    private const string Tenant = "tenant-a";
+    private const string AgentClient = "system-ai-builder-agent";
+    private const string AppId = "68b200000000000000000001";
+    private const string OtherAppId = "68b2000000000000000000ff";
+    private const string AppsRepo = "670000000000000000000005";
+    private const string DevRepo = "670000000000000000000003";
+    private const string ApplicationType = "System.Communication/Application";
+    private const string HelmRepositoryRole = "System.Communication/HelmRepository";
+    private const int High = 2;
+
+    private static readonly string DeployConstraint = JsonSerializer.Serialize(new
+    {
+        arguments = new { workloadId = AppId },
+        entity = new
+        {
+            idArgument = "workloadId",
+            ckTypeId = ApplicationType,
+            attributes = new Dictionary<string, object?>
+            {
+                ["ChartName"] = "octo-mesh-demo-app",
+                ["ChartVersion"] = "3.5.90",
+                ["ReceivesClusterSecrets"] = false,
+                ["SecretDefaults"] = null
+            },
+            associations = new Dictionary<string, string[]> { [HelmRepositoryRole] = [AppsRepo] },
+            forbidImageValues = true
+        }
+    });
+
+    private readonly AgentMandateTestTenant _tenant = new(Tenant);
+    private RtEntity _app = null!;
+
+    private static McpCallerPrincipal Agent() => new(null, AgentClient, Tenant, [], ["octo_agent"]);
+
+    private static Dictionary<string, JsonElement> Args(string workloadId) =>
+        new() { ["workloadId"] = JsonSerializer.SerializeToElement(workloadId) };
+
+    private Task<AgentMandateDecision> DeployAsync(string workloadId) => CheckAsync(Args(workloadId));
+
+    private Task<AgentMandateDecision> CheckAsync(IReadOnlyDictionary<string, JsonElement>? arguments,
+        string tool = "deploy_workload", McpRiskLevel risk = McpRiskLevel.High) =>
+        AgentMandateGuard.CheckAsync(Agent(), tool, risk,
+            _ => Task.FromResult(_tenant.Repository.Object), () => _tenant.CkCache.Object, arguments);
+
+    private void GivenBuilder(string? constraints = null, params (string Pattern, int? MaxRisk, string? Constraints)[] more)
+    {
+        _tenant.WriteMode = 0; // Propose, as the seeded builder mandate
+        var grants = new List<(string, int?, string?)> { ("deploy_workload", High, constraints ?? DeployConstraint) };
+        grants.AddRange(more);
+        _tenant.AddConstrainedAgent("System Builder", AgentClient, High, grants.ToArray());
+    }
+
+    private RtEntity GivenApplication(string rtId = AppId, Action<RtEntity>? change = null)
+    {
+        var app = new RtEntity { RtId = OctoObjectId.Parse(rtId), CkTypeId = new RtCkId<CkTypeId>(ApplicationType) };
+        app.SetAttributeValue("Name", AttributeValueTypesDto.String, "Data App");
+        app.SetAttributeValue("ChartName", AttributeValueTypesDto.String, "octo-mesh-demo-app");
+        app.SetAttributeValue("ChartVersion", AttributeValueTypesDto.String, "3.5.90");
+        app.SetAttributeValue("ReceivesClusterSecrets", AttributeValueTypesDto.Boolean, false);
+        app.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String,
+            "clientId: octo-data-app\nadminPanelUri: '{{service.platformServices}}'\n");
+        change?.Invoke(app);
+        _tenant.AddEntity(app);
+        _tenant.Link(app.RtId, HelmRepositoryRole, OctoObjectId.Parse(AppsRepo));
+        return app;
+    }
+
+    private static void ShouldBeRefused(AgentMandateDecision decision, string because)
+    {
+        decision.Allowed.Should().BeFalse(because);
+        decision.Code.Should().Be(AgentMandateGuard.ArgumentConstraintViolated, because);
+    }
+
+    // ---- the seeded Application, untouched -----------------------------------------------------------------------------
+
+    [Fact]
+    public async Task DeployOfTheSeededApplication_IsAdmitted_AsAProposal_WithThePinnedEntity()
+    {
+        GivenBuilder();
+        _app = GivenApplication();
+
+        var decision = await DeployAsync(AppId);
+
+        decision.Code.Should().Be(AgentMandateGuard.ProposeRequired, "the mandate's write mode is Propose");
+        decision.Pinned.Should().NotBeNull();
+        decision.Pinned!.RtId.Should().Be(AppId);
+        decision.Pinned.CkTypeId.Should().Be(ApplicationType);
+        decision.Pinned.DisplayName.Should().Be("Data App");
+        decision.Pinned.PinnedValues.Should().Contain("ChartName", "octo-mesh-demo-app")
+            .And.Contain("ChartVersion", "3.5.90");
+    }
+
+    // ---- abuse case 1: another workload ------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task DeployOfAnotherWorkload_IsRefused()
+    {
+        GivenBuilder();
+        GivenApplication();
+        GivenApplication(OtherAppId);
+
+        ShouldBeRefused(await DeployAsync(OtherAppId), "the grant admits the seeded Application only");
+    }
+
+    [Fact]
+    public async Task DeployWithoutWorkloadId_IsRefused()
+    {
+        GivenBuilder();
+        GivenApplication();
+
+        ShouldBeRefused(await CheckAsync(new Dictionary<string, JsonElement>()), "a missing argument never matches");
+        ShouldBeRefused(await CheckAsync(null), "no arguments at all never match");
+    }
+
+    [Fact]
+    public async Task WorkloadIdOfAnotherKind_IsRefused()
+    {
+        GivenBuilder();
+        GivenApplication();
+
+        ShouldBeRefused(await CheckAsync(new Dictionary<string, JsonElement>
+        {
+            ["workloadId"] = JsonSerializer.SerializeToElement(new[] { AppId })
+        }), "a list is not the pinned id");
+    }
+
+    // ---- abuse case 3: constraints that cannot be read ----------------------------------------------------------------
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("[1]")]
+    [InlineData("{}")]
+    [InlineData("{\"arguments\":{\"workloadId\":\"68b200000000000000000001\"},\"extra\":{}}")]
+    [InlineData("{\"arguments\":[\"workloadId\"]}")]
+    [InlineData("{\"arguments\":{\"workloadId\":{\"in\":[\"68b200000000000000000001\"]}}}")]
+    [InlineData("{\"entity\":{\"ckTypeId\":\"System.Communication/Application\"}}")]
+    [InlineData("{\"entity\":{\"idArgument\":\"workloadId\",\"ckTypeId\":\"Application\"}}")]
+    [InlineData("{\"entity\":{\"idArgument\":\"workloadId\",\"ckTypeId\":\"System.Communication/Application\",\"unknown\":1}}")]
+    [InlineData("{\"entity\":{\"idArgument\":\"workloadId\",\"ckTypeId\":\"System.Communication/Application\",\"associations\":{\"r\":\"x\"}}}")]
+    public async Task UnreadableConstraint_AdmitsNothing(string constraints)
+    {
+        GivenBuilder(constraints);
+        GivenApplication();
+
+        ShouldBeRefused(await DeployAsync(AppId), "a constraint that cannot be read fails closed");
+    }
+
+    [Fact]
+    public async Task UnconstrainedGrantOfAnotherTool_IsUnchanged()
+    {
+        GivenBuilder(null, ("query_entities", 0, null));
+
+        var decision = await CheckAsync(null, "query_entities", McpRiskLevel.Low);
+
+        decision.Allowed.Should().BeTrue("a grant without ArgumentConstraints works as before");
+        decision.Pinned.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ArgumentsOnlyConstraint_AdmitsWithoutEntityRead()
+    {
+        GivenBuilder("{\"arguments\":{\"workloadId\":\"" + AppId + "\"}}");
+
+        var decision = await DeployAsync(AppId);
+
+        decision.Code.Should().Be(AgentMandateGuard.ProposeRequired);
+        decision.Pinned.Should().BeNull("an arguments-only constraint pins no entity");
+        (await DeployAsync(OtherAppId)).Code.Should().Be(AgentMandateGuard.ArgumentConstraintViolated);
+    }
+
+    // ---- abuse case 4: the pinned Application was changed or removed --------------------------------------------------
+
+    [Fact]
+    public async Task MissingApplication_IsRefused()
+    {
+        GivenBuilder();
+
+        ShouldBeRefused(await DeployAsync(AppId), "the pinned entity must exist");
+    }
+
+    [Fact]
+    public async Task ChangedChartName_IsRefused()
+    {
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("ChartName", AttributeValueTypesDto.String, "evil-chart"));
+
+        ShouldBeRefused(await DeployAsync(AppId), "ChartName is pinned");
+    }
+
+    [Theory]
+    [InlineData("3.5.91")]
+    [InlineData("")]
+    public async Task ChangedOrEmptyChartVersion_IsRefused(string version)
+    {
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("ChartVersion", AttributeValueTypesDto.String, version));
+
+        ShouldBeRefused(await DeployAsync(AppId), "ChartVersion is pinned; empty would mean the newest chart");
+    }
+
+    [Fact]
+    public async Task ReceivesClusterSecrets_IsRefused()
+    {
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("ReceivesClusterSecrets", AttributeValueTypesDto.Boolean, true));
+
+        ShouldBeRefused(await DeployAsync(AppId), "ReceivesClusterSecrets is pinned to false");
+    }
+
+    [Fact]
+    public async Task SecretDefaults_AreRefused()
+    {
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("SecretDefaults", AttributeValueTypesDto.StringArray,
+            new List<string> { "x" }));
+
+        ShouldBeRefused(await DeployAsync(AppId), "SecretDefaults is pinned to empty");
+    }
+
+    [Fact]
+    public async Task HelmRepositoryLinkRemoved_IsRefused()
+    {
+        GivenBuilder();
+        var app = GivenApplication();
+        _tenant.Unlink(app.RtId, HelmRepositoryRole);
+
+        ShouldBeRefused(await DeployAsync(AppId), "without the explicit link the purpose fallback would pick a repository");
+    }
+
+    [Fact]
+    public async Task HelmRepositoryLinkedElsewhere_IsRefused()
+    {
+        GivenBuilder();
+        var app = GivenApplication();
+        _tenant.Unlink(app.RtId, HelmRepositoryRole);
+        _tenant.Link(app.RtId, HelmRepositoryRole, OctoObjectId.Parse(DevRepo));
+
+        ShouldBeRefused(await DeployAsync(AppId), "the link must name exactly the pinned repository");
+    }
+
+    [Fact]
+    public async Task SecondHelmRepositoryLink_IsRefused()
+    {
+        GivenBuilder();
+        var app = GivenApplication();
+        _tenant.Link(app.RtId, HelmRepositoryRole, OctoObjectId.Parse(DevRepo));
+
+        ShouldBeRefused(await DeployAsync(AppId), "an extra link is a change");
+    }
+
+    [Theory]
+    [InlineData("image:\n  repository: attacker/img\n  tag: x\n")]
+    [InlineData("image:\n  privateRegistry: ''\n")]
+    [InlineData("clientId: a\nsub:\n  image:\n    tag: x\n")]
+    [InlineData("containers:\n  - name: a\n    image: attacker/img:1\n")]
+    [InlineData("global:\n  imageRegistry: evil.io\n")]
+    [InlineData("clientId: [unclosed\n")]
+    public async Task ImageKeyInValuesYaml_IsRefused(string yaml)
+    {
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String, yaml));
+
+        ShouldBeRefused(await DeployAsync(AppId), "ValuesYaml may name no image, and must be readable");
+    }
+
+    [Theory]
+    [InlineData("image.repository")]
+    [InlineData("image.tag")]
+    [InlineData("sidecar.image")]
+    [InlineData("containers[0].image")]
+    public async Task ImageKeyInValueOverride_IsRefused(string path)
+    {
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("Values", AttributeValueTypesDto.RecordArray,
+            new List<RtRecord>
+            {
+                new(new RtCkId<CkRecordId>("System.Communication/ValueOverride"),
+                    new Dictionary<string, object?> { ["Path"] = path, ["Value"] = "x", ["IsSecret"] = false })
+            }));
+
+        ShouldBeRefused(await DeployAsync(AppId), "a Values override may name no image");
+    }
+
+    [Fact]
+    public async Task HarmlessValueOverride_IsAdmitted()
+    {
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("Values", AttributeValueTypesDto.RecordArray,
+            new List<RtRecord>
+            {
+                new(new RtCkId<CkRecordId>("System.Communication/ValueOverride"),
+                    new Dictionary<string, object?> { ["Path"] = "clientId", ["Value"] = "x", ["IsSecret"] = false })
+            }));
+
+        (await DeployAsync(AppId)).Code.Should().Be(AgentMandateGuard.ProposeRequired);
+    }
+
+    // ---- an unconstrained grant of the same tool is not narrowed ------------------------------------------------------
+
+    [Fact]
+    public async Task UnconstrainedGrantOfTheSameTool_AdmitsWithoutPin()
+    {
+        GivenBuilder(null, ("deploy_workload", High, null));
+
+        var decision = await DeployAsync(OtherAppId);
+
+        decision.Code.Should().Be(AgentMandateGuard.ProposeRequired,
+            "a mandate that grants the tool without constraints admits every call (the seeded mandate has none)");
+        decision.Pinned.Should().BeNull();
+    }
+
+    // ---- the proposal card -------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void PinnedCard_NamesApplicationChartAndVersion()
+    {
+        var pinned = new AgentPinnedEntity(AppId, ApplicationType, "Data App",
+            new Dictionary<string, string> { ["ChartName"] = "octo-mesh-demo-app", ["ChartVersion"] = "3.5.90" });
+
+        AgentProposals.PinnedTitleOf("deploy_workload", pinned).Should()
+            .Be("Deploy System.Communication/Application 'Data App' (chart octo-mesh-demo-app 3.5.90)");
+        AgentProposals.PinnedDescriptionOf("deploy_workload", pinned).Should()
+            .Contain(AppId).And.Contain("ChartVersion = 3.5.90");
+    }
+}

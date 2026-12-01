@@ -138,14 +138,24 @@ internal sealed partial class AgentProposalFlow(
         var changes = shape.Changes;
         var tenantArgument = shape.TenantId;
 
+        // AB#10273: a call admitted by a grant that pins an entity (deploy_workload of the seeded Application) names that
+        // entity on the card with its pinned values (chart and version), and the entity becomes the proposal's affected
+        // entity, so the stale check at confirm refuses it when the entity changed in between.
+        var pinned = target == null ? decision.Pinned : null;
+        if (pinned != null)
+        {
+            target = (pinned.RtId, pinned.CkTypeId);
+        }
+
         ProposalBeforeEntity? before = null;
         if (target is { } t)
         {
-            before = await readBefore(t.RtId, t.CkTypeId, changes.Select(c => c.Attribute).ToList(), tenantArgument);
+            var read = pinned != null ? pinned.PinnedValues.Keys.ToList() : changes.Select(c => c.Attribute).ToList();
+            before = await readBefore(t.RtId, t.CkTypeId, read, tenantArgument);
         }
 
         ProposalAffected? affected = target is { } a
-            ? new ProposalAffected(a.RtId, a.CkTypeId, DisplayNameOf(before, a.RtId))
+            ? new ProposalAffected(a.RtId, a.CkTypeId, pinned?.DisplayName ?? DisplayNameOf(before, a.RtId))
             : shape.CkTypeId != null
                 ? new ProposalAffected(string.Empty, shape.CkTypeId, "new entity")
                 : null;
@@ -157,8 +167,10 @@ internal sealed partial class AgentProposalFlow(
             Arguments = canonical,
             TenantId = caller.TenantId,
             PayloadHash = hash,
-            Title = AgentProposals.TitleOf(toolName, affected),
-            Description = AgentProposals.DescriptionOf(toolName, affected, changes.Count),
+            Title = pinned != null ? AgentProposals.PinnedTitleOf(toolName, pinned) : AgentProposals.TitleOf(toolName, affected),
+            Description = pinned != null
+                ? AgentProposals.PinnedDescriptionOf(toolName, pinned)
+                : AgentProposals.DescriptionOf(toolName, affected, changes.Count),
             Affected = affected == null ? [] : [affected],
             Changes = changes.Select(c => new ProposalChange(c.Attribute,
                 before != null && before.Values.TryGetValue(c.Attribute, out var b) ? b?.DeepClone() : null,

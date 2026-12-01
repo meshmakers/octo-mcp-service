@@ -40,8 +40,10 @@ internal static class AgentMandateFilter
                 ? new Dictionary<string, JsonElement>(args)
                 : null;
 
+            // AB#10273: the arguments go into the check, so a grant's ArgumentConstraints (and the entity it pins) are
+            // judged at call time and, for a confirm token, again at confirm on the pinned call's arguments.
             Task<AgentMandateDecision> CheckMandateAsync() => AgentMandateGuard.CheckAsync(caller, toolName, risk,
-                tenantId => FindTenantRepositoryAsync(services, tenantId), () => CkCache(services));
+                tenantId => FindTenantRepositoryAsync(services, tenantId), () => CkCache(services), arguments);
 
             // AB#8480: a confirm token runs only the pinned call of its proposal; the hash of the call is compared before
             // the mandate (AgentProposalFlow.ExecutePinnedAsync).

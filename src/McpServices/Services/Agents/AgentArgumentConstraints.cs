@@ -1,0 +1,438 @@
+using System.Globalization;
+using System.Text.Json;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using YamlDotNet.Core;
+using YamlDotNet.RepresentationModel;
+
+namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
+
+/// <summary>
+///     The pinned state of the entity a constrained grant names (<see cref="AgentArgumentConstraints" />), as the guard
+///     read it: shown on the proposal card (Application, chart and version, AB#10273) and re-checked at confirm.
+/// </summary>
+/// <param name="RtId">Runtime id of the entity.</param>
+/// <param name="CkTypeId">CK type of the entity.</param>
+/// <param name="DisplayName">The entity's <c>Name</c>, or its runtime id.</param>
+/// <param name="PinnedValues">The pinned attributes as the guard read them (attribute name → text).</param>
+internal sealed record AgentPinnedEntity(string RtId, string CkTypeId, string DisplayName,
+    IReadOnlyDictionary<string, string> PinnedValues);
+
+/// <summary>
+///     AB#10273: the <c>ArgumentConstraints</c> of a mandate's tool grant (System.Ai/AgentToolGrant), enforced by
+///     <see cref="AgentMandateGuard" /> at call time and again when a confirm token runs a proposal. A grant with
+///     constraints admits a call only when every constraint holds; a constraint that cannot be read admits nothing
+///     (fail closed). The JSON object has two optional parts and nothing else:
+///     <code>
+///     {
+///       "arguments": { "workloadId": "68b200000000000000000001" },
+///       "entity": {
+///         "idArgument": "workloadId",
+///         "ckTypeId": "System.Communication/Application",
+///         "attributes": { "ChartName": "octo-mesh-demo-app", "ChartVersion": "3.5.90", "ReceivesClusterSecrets": false,
+///                         "SecretDefaults": null },
+///         "associations": { "System.Communication/HelmRepository": [ "670000000000000000000005" ] },
+///         "forbidImageValues": true
+///       }
+///     }
+///     </code>
+///     <list type="bullet">
+///         <item><c>arguments</c>: every named argument must be present and equal the JSON value (strings ordinal).</item>
+///         <item>
+///             <c>entity</c>: the entity whose runtime id is the argument <c>idArgument</c> is read as the system and must
+///             exist with type <c>ckTypeId</c>; each attribute must equal its value (<c>null</c>: absent or empty); each
+///             association role must link exactly the listed targets (outbound); with <c>forbidImageValues</c> neither
+///             <c>ValuesYaml</c> nor a <c>Values</c> override may name an image key (<see cref="ImageKeys" />) at any
+///             depth, and a <c>ValuesYaml</c> that does not parse is refused.
+///         </item>
+///     </list>
+///     Unknown keys, a non-object part, an <c>entity</c> without <c>idArgument</c> or <c>ckTypeId</c> make the whole
+///     constraint unreadable. The expected values live in the seed that holds the grant, in one place.
+/// </summary>
+internal static class AgentArgumentConstraints
+{
+    /// <summary>Helm value keys that select an image; none of them may appear in a pinned workload's own values.</summary>
+    internal static readonly HashSet<string> ImageKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image", "images", "imageRegistry", "privateRegistry", "registry", "repository", "tag", "digest"
+    };
+
+    private static readonly HashSet<string> TopLevelKeys = new(StringComparer.Ordinal) { "arguments", "entity" };
+
+    private static readonly HashSet<string> EntityKeys = new(StringComparer.Ordinal)
+    {
+        "idArgument", "ckTypeId", "attributes", "associations", "forbidImageValues"
+    };
+
+    /// <summary>A parsed constraint; <see cref="Error" /> is set when it cannot be read.</summary>
+    internal sealed record Parsed(
+        IReadOnlyDictionary<string, JsonElement> Arguments,
+        EntityPin? Entity,
+        string? Error);
+
+    /// <summary>The <c>entity</c> part of a constraint.</summary>
+    internal sealed record EntityPin(
+        string IdArgument,
+        string CkTypeId,
+        IReadOnlyDictionary<string, JsonElement> Attributes,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> Associations,
+        bool ForbidImageValues);
+
+    /// <summary>Parses the stored constraint text. Never throws; a text that cannot be read carries an error.</summary>
+    public static Parsed Parse(string text)
+    {
+        static Parsed Fail(string error) => new(new Dictionary<string, JsonElement>(), null, error);
+
+        JsonElement root;
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            root = document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return Fail("the argument constraints are not valid JSON");
+        }
+
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return Fail("the argument constraints are not a JSON object");
+        }
+
+        var arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        EntityPin? entity = null;
+        foreach (var part in root.EnumerateObject())
+        {
+            if (!TopLevelKeys.Contains(part.Name))
+            {
+                return Fail($"the argument constraints name the unknown part '{part.Name}'");
+            }
+
+            if (part.Value.ValueKind != JsonValueKind.Object)
+            {
+                return Fail($"the argument constraint part '{part.Name}' is not a JSON object");
+            }
+
+            if (part.Name == "arguments")
+            {
+                foreach (var argument in part.Value.EnumerateObject())
+                {
+                    if (argument.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                    {
+                        return Fail($"the argument constraint of '{argument.Name}' must be a single value");
+                    }
+
+                    arguments[argument.Name] = argument.Value;
+                }
+            }
+            else
+            {
+                var parsed = ParseEntity(part.Value, out var error);
+                if (parsed == null)
+                {
+                    return Fail(error!);
+                }
+
+                entity = parsed;
+            }
+        }
+
+        if (arguments.Count == 0 && entity == null)
+        {
+            return Fail("the argument constraints are empty");
+        }
+
+        return new Parsed(arguments, entity, null);
+    }
+
+    private static EntityPin? ParseEntity(JsonElement element, out string? error)
+    {
+        error = null;
+        string? idArgument = null;
+        string? ckTypeId = null;
+        var attributes = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var associations = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        var forbidImages = false;
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!EntityKeys.Contains(property.Name))
+            {
+                error = $"the entity constraint names the unknown key '{property.Name}'";
+                return null;
+            }
+
+            switch (property.Name)
+            {
+                case "idArgument" when property.Value.ValueKind == JsonValueKind.String:
+                    idArgument = property.Value.GetString();
+                    break;
+                case "ckTypeId" when property.Value.ValueKind == JsonValueKind.String:
+                    ckTypeId = property.Value.GetString();
+                    break;
+                case "attributes" when property.Value.ValueKind == JsonValueKind.Object:
+                    foreach (var attribute in property.Value.EnumerateObject())
+                    {
+                        if (attribute.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                        {
+                            error = $"the pinned attribute '{attribute.Name}' must be a single value or null";
+                            return null;
+                        }
+
+                        attributes[attribute.Name] = attribute.Value.Clone();
+                    }
+
+                    break;
+                case "associations" when property.Value.ValueKind == JsonValueKind.Object:
+                    foreach (var role in property.Value.EnumerateObject())
+                    {
+                        if (role.Value.ValueKind != JsonValueKind.Array ||
+                            role.Value.EnumerateArray().Any(t => t.ValueKind != JsonValueKind.String))
+                        {
+                            error = $"the pinned association '{role.Name}' must be a list of runtime ids";
+                            return null;
+                        }
+
+                        associations[role.Name] = role.Value.EnumerateArray().Select(t => t.GetString()!).ToList();
+                    }
+
+                    break;
+                case "forbidImageValues" when property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                    forbidImages = property.Value.GetBoolean();
+                    break;
+                default:
+                    error = $"the entity constraint key '{property.Name}' has the wrong kind of value";
+                    return null;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(idArgument) || string.IsNullOrWhiteSpace(ckTypeId) || !ckTypeId.Contains('/'))
+        {
+            error = "the entity constraint needs idArgument and a ckTypeId of the form Model/Type";
+            return null;
+        }
+
+        return new EntityPin(idArgument, ckTypeId, attributes, associations, forbidImages);
+    }
+
+    /// <summary>
+    ///     Checks the <c>arguments</c> part against the call's arguments. Returns null when it holds, else the reason.
+    /// </summary>
+    public static string? CheckArguments(Parsed constraint, IReadOnlyDictionary<string, JsonElement>? arguments)
+    {
+        foreach (var (name, expected) in constraint.Arguments)
+        {
+            if (arguments == null || !arguments.TryGetValue(name, out var actual))
+            {
+                return $"the argument '{name}' is missing";
+            }
+
+            if (!JsonEquals(expected, actual))
+            {
+                return $"the argument '{name}' is not the one the grant allows";
+            }
+        }
+
+        if (constraint.Entity is { } entity &&
+            (arguments == null || !arguments.TryGetValue(entity.IdArgument, out var id) ||
+             id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString())))
+        {
+            return $"the argument '{constraint.Entity.IdArgument}' is missing";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     Reads the entity of the <c>entity</c> part as the system and checks its pins. Returns the pinned entity, or the
+    ///     reason it does not hold. Never throws for a check that fails; a read that throws is the caller's fail-closed.
+    /// </summary>
+    public static async Task<(AgentPinnedEntity? Entity, string? Error)> CheckEntityAsync(EntityPin pin,
+        IReadOnlyDictionary<string, JsonElement> arguments, ITenantRepository repository, IOctoSession session)
+    {
+        var idText = arguments[pin.IdArgument].GetString()!;
+        if (!OctoObjectId.TryParse(idText, out var rtId))
+        {
+            return (null, $"'{idText}' is no runtime id");
+        }
+
+        var typeId = new RtCkId<CkTypeId>(pin.CkTypeId);
+        var entity = await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(typeId, rtId));
+        if (entity == null)
+        {
+            return (null, $"the {pin.CkTypeId} '{idText}' does not exist");
+        }
+
+        var pinned = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (attribute, expected) in pin.Attributes)
+        {
+            var actual = entity.GetAttributeValueOrDefault(attribute);
+            if (!AttributeEquals(expected, actual))
+            {
+                return (null, $"its attribute '{attribute}' is not the pinned value");
+            }
+
+            pinned[attribute] = TextOf(actual);
+        }
+
+        foreach (var (role, expectedTargets) in pin.Associations)
+        {
+            var links = await repository.GetRtAssociationsAsync(session, new RtEntityId(typeId, rtId),
+                RtAssociationExtendedQueryOptions.Create(GraphDirections.Outbound, new RtCkId<CkAssociationRoleId>(role)));
+            var actualTargets = links.Items.Select(a => a.TargetRtId.ToString()).OrderBy(t => t, StringComparer.Ordinal)
+                .ToList();
+            if (!actualTargets.SequenceEqual(expectedTargets.OrderBy(t => t, StringComparer.Ordinal),
+                    StringComparer.Ordinal))
+            {
+                return (null, $"its association '{role}' does not link exactly the pinned target(s)");
+            }
+        }
+
+        if (pin.ForbidImageValues)
+        {
+            var imageError = ImageKeyIn(entity);
+            if (imageError != null)
+            {
+                return (null, imageError);
+            }
+        }
+
+        var name = entity.GetAttributeValueOrDefault("Name")?.ToString();
+        return (new AgentPinnedEntity(idText, pin.CkTypeId, string.IsNullOrWhiteSpace(name) ? idText : name, pinned),
+            null);
+    }
+
+    /// <summary>The reason a workload's own values name an image key, or null when they do not.</summary>
+    internal static string? ImageKeyIn(RtEntity entity)
+    {
+        var yaml = entity.GetAttributeValueOrDefault("ValuesYaml")?.ToString();
+        if (!string.IsNullOrWhiteSpace(yaml))
+        {
+            var key = ImageKeyInYaml(yaml, out var unreadable);
+            if (unreadable)
+            {
+                return "its ValuesYaml cannot be read, so it cannot be shown that it names no image";
+            }
+
+            if (key != null)
+            {
+                return $"its ValuesYaml names the image key '{key}'";
+            }
+        }
+
+        var overrides = entity.GetAttributeValueOrDefault("Values") is IEnumerable<RtRecord> list
+            ? list
+            : (IEnumerable<RtRecord>?)entity.GetRtRecordAttributeValuesOrDefault<RtRecord>("Values") ?? [];
+        foreach (var record in overrides)
+        {
+            var path = record.Attributes.TryGetValue("Path", out var value) ? value?.ToString() : null;
+            var segment = path?.Split('.', '[', ']').FirstOrDefault(s => ImageKeys.Contains(s));
+            if (segment != null)
+            {
+                return $"its value override '{path}' names the image key '{segment}'";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The first image key at any depth of a YAML document, or null; <paramref name="unreadable" /> on a parse error.</summary>
+    internal static string? ImageKeyInYaml(string yaml, out bool unreadable)
+    {
+        unreadable = false;
+        var stream = new YamlStream();
+        try
+        {
+            using var reader = new StringReader(yaml);
+            stream.Load(reader);
+        }
+        catch (YamlException)
+        {
+            unreadable = true;
+            return null;
+        }
+
+        foreach (var document in stream.Documents)
+        {
+            var key = Find(document.RootNode);
+            if (key != null)
+            {
+                return key;
+            }
+        }
+
+        return null;
+
+        static string? Find(YamlNode node)
+        {
+            switch (node)
+            {
+                case YamlMappingNode mapping:
+                    foreach (var (key, value) in mapping.Children)
+                    {
+                        if (key is YamlScalarNode { Value: { } name } && ImageKeys.Contains(name))
+                        {
+                            return name;
+                        }
+
+                        var nested = Find(value);
+                        if (nested != null)
+                        {
+                            return nested;
+                        }
+                    }
+
+                    return null;
+                case YamlSequenceNode sequence:
+                    return sequence.Children.Select(Find).FirstOrDefault(k => k != null);
+                default:
+                    return null;
+            }
+        }
+    }
+
+    private static bool AttributeEquals(JsonElement expected, object? actual)
+    {
+        if (expected.ValueKind == JsonValueKind.Null)
+        {
+            return actual switch
+            {
+                null => true,
+                string s => s.Length == 0,
+                System.Collections.IEnumerable e => !e.Cast<object?>().Any(),
+                _ => false
+            };
+        }
+
+        return expected.ValueKind switch
+        {
+            JsonValueKind.String => actual is string s && string.Equals(s, expected.GetString(), StringComparison.Ordinal),
+            JsonValueKind.True or JsonValueKind.False => actual is bool b && b == expected.GetBoolean(),
+            JsonValueKind.Number => actual != null && !(actual is bool) &&
+                                    decimal.TryParse(Convert.ToString(actual, CultureInfo.InvariantCulture),
+                                        NumberStyles.Number, CultureInfo.InvariantCulture, out var n) &&
+                                    expected.TryGetDecimal(out var e) && n == e,
+            _ => false
+        };
+    }
+
+    private static bool JsonEquals(JsonElement expected, JsonElement actual) =>
+        expected.ValueKind == actual.ValueKind && expected.ValueKind switch
+        {
+            JsonValueKind.String => string.Equals(expected.GetString(), actual.GetString(), StringComparison.Ordinal),
+            JsonValueKind.Number => expected.TryGetDecimal(out var a) && actual.TryGetDecimal(out var b) && a == b,
+            JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null => true,
+            _ => false
+        };
+
+    private static string TextOf(object? value) => value switch
+    {
+        null => string.Empty,
+        bool b => b ? "true" : "false",
+        string s => s,
+        System.Collections.IEnumerable e when value is not string => e.Cast<object?>().Any() ? "(set)" : string.Empty,
+        _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty
+    };
+}

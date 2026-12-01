@@ -877,6 +877,101 @@ public class AgentProposalFlowTests
     public void ParseBinding_RefusesMalformedValues(string? binding) =>
         AgentProposals.ParseBinding(binding).Should().BeNull();
 
+    // ---- AB#10273: a call admitted by a grant that pins an entity ---------------------------------------------------
+
+    private const string AppId = "68b200000000000000000001";
+
+    private static Dictionary<string, JsonElement> DeployArgs(string workloadId = AppId) =>
+        new() { ["workloadId"] = JsonSerializer.SerializeToElement(workloadId) };
+
+    private static AgentMandateDecision PinnedDecision(string chartVersion = "3.5.90") =>
+        AgentMandateDecision.Refuse(AgentMandateGuard.ProposeRequired, "propose", "System Builder") with
+        {
+            Pinned = new AgentPinnedEntity(AppId, "System.Communication/Application", "Data App",
+                new Dictionary<string, string> { ["ChartName"] = "octo-mesh-demo-app", ["ChartVersion"] = chartVersion })
+        };
+
+    private async Task<(string Id, string Binding)> ProposeDeployAsync()
+    {
+        var result = await Flow.ProposeAsync(RunToken(), "deploy_workload", McpRiskLevel.High, DeployArgs(),
+            PinnedDecision(), Reader, NoSecretParameters, NoSecretPaths, CancellationToken.None);
+        result.IsError.Should().NotBe(true, Text(result));
+        var id = JsonNode.Parse(Text(result))!["proposalId"]!.GetValue<string>();
+        return (id, AgentProposals.Binding(id, _store.Records[id].Payload!.PayloadHash));
+    }
+
+    /// <summary>
+    ///     AB#10273 (Tyr condition 4): the card of a deploy of the pinned Application names the Application, the chart and
+    ///     the version, and the Application is the proposal's affected entity (its version is recorded for the stale check).
+    /// </summary>
+    [Fact]
+    public async Task PinnedDeploy_CardNamesApplicationChartAndVersion_AndRecordsTheEntity()
+    {
+        var (id, _) = await ProposeDeployAsync();
+
+        var payload = _store.Records[id].Payload!;
+        payload.Title.Should().Be("Deploy System.Communication/Application 'Data App' (chart octo-mesh-demo-app 3.5.90)");
+        payload.Description.Should().Contain("ChartVersion = 3.5.90").And.Contain(AppId);
+        payload.Affected.Should().ContainSingle()
+            .Which.Should().Be(new ProposalAffected(AppId, "System.Communication/Application", "Data App"));
+        payload.Risk.Should().Be("High");
+        _store.Records[id].Before!.Entities.Should().ContainSingle().Which.RtId.Should().Be(AppId);
+        _executions.Should().Be(0);
+    }
+
+    /// <summary>AB#10273: the Application changed after the proposal (new version): ProposalStale, nothing runs.</summary>
+    [Fact]
+    public async Task PinnedDeploy_ApplicationChangedSinceTheProposal_IsStale()
+    {
+        var (id, binding) = await ProposeDeployAsync();
+        _entityVersion = 8;
+
+        var result = await ConfirmAsync(binding, DeployArgs(), tool: "deploy_workload",
+            mandate: () => Task.FromResult(PinnedDecision()));
+
+        Code(result).Should().Be(AgentProposals.ProposalStale);
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+    }
+
+    /// <summary>
+    ///     AB#10273 abuse case 2 and 4 at confirm: the real mandate guard runs again on the confirm token and re-reads the
+    ///     Application; a ChartVersion changed after the proposal (also without a new entity version on the card) refuses
+    ///     the confirm with MissingRights (ArgumentConstraintViolated), nothing runs.
+    /// </summary>
+    [Fact]
+    public async Task PinnedDeploy_TamperedAtConfirm_IsRefusedByTheGuard()
+    {
+        var tenant = new AgentMandateTestTenant(Tenant) { WriteMode = 0 };
+        var constraint = "{\"arguments\":{\"workloadId\":\"" + AppId + "\"},\"entity\":{\"idArgument\":\"workloadId\"," +
+                         "\"ckTypeId\":\"System.Communication/Application\",\"attributes\":{\"ChartVersion\":\"3.5.90\"}}}";
+        tenant.AddConstrainedAgent("System Builder", AgentClient, 2, ("deploy_workload", 2, constraint));
+        var app = new Meshmakers.Octo.Runtime.Contracts.RepositoryEntities.RtEntity
+        {
+            RtId = Meshmakers.Octo.ConstructionKit.Contracts.OctoObjectId.Parse(AppId),
+            CkTypeId = new Meshmakers.Octo.ConstructionKit.Contracts.RtCkId<Meshmakers.Octo.ConstructionKit.Contracts.CkTypeId>(
+                "System.Communication/Application")
+        };
+        app.SetAttributeValue("ChartVersion", Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects.AttributeValueTypesDto.String, "3.5.90");
+        tenant.AddEntity(app);
+
+        Task<AgentMandateDecision> Guard(McpCallerPrincipal caller) => AgentMandateGuard.CheckAsync(caller,
+            "deploy_workload", McpRiskLevel.High, _ => Task.FromResult(tenant.Repository.Object),
+            () => tenant.CkCache.Object, DeployArgs());
+
+        (await Guard(RunToken())).Code.Should().Be(AgentMandateGuard.ProposeRequired, "untouched it is proposable");
+        var (id, binding) = await ProposeDeployAsync();
+        app.SetAttributeValue("ChartVersion", Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects.AttributeValueTypesDto.String, "");
+
+        var result = await ConfirmAsync(binding, DeployArgs(), tool: "deploy_workload",
+            mandate: () => Guard(ConfirmToken(binding)));
+
+        Code(result).Should().Be(AgentProposals.MissingRights);
+        Text(result).Should().Contain(AgentMandateGuard.ArgumentConstraintViolated);
+        _executions.Should().Be(0);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+    }
+
     // ---- fakes -----------------------------------------------------------------------------------------------------
 
     private sealed class FakeTime(DateTimeOffset now) : TimeProvider

@@ -385,6 +385,36 @@ internal static class AgentProposals
                 ? $"{Verb(ChangeKindOf(toolName))}s {changeCount} attribute(s) of {target.CkTypeId} '{target.DisplayName}' ({toolName})."
                 : $"{Verb(ChangeKindOf(toolName))}s {target.CkTypeId} '{target.DisplayName}' ({toolName}).";
 
+    /// <summary>
+    ///     AB#10273: the card title of a call admitted by a grant that pins an entity: the action, the entity and, for a
+    ///     workload, its chart and version (e.g. <c>Deploy System.Communication/Application 'Data App' (chart
+    ///     octo-mesh-demo-app 3.5.90)</c>).
+    /// </summary>
+    public static string PinnedTitleOf(string toolName, AgentPinnedEntity pinned)
+    {
+        var verb = toolName.StartsWith("deploy", StringComparison.Ordinal) ? "Deploy" : Verb(ChangeKindOf(toolName));
+        var chart = ChartOf(pinned);
+        return $"{verb} {pinned.CkTypeId} '{pinned.DisplayName}'{(chart == null ? string.Empty : $" ({chart})")}";
+    }
+
+    /// <summary>AB#10273: the card effect of a call admitted by a grant that pins an entity, with every pinned value.</summary>
+    public static string PinnedDescriptionOf(string toolName, AgentPinnedEntity pinned)
+    {
+        var values = pinned.PinnedValues.Count == 0
+            ? string.Empty
+            : " Pinned: " + string.Join(", ", pinned.PinnedValues.Select(p =>
+                $"{p.Key} = {(p.Value.Length == 0 ? "(empty)" : p.Value)}")) + ".";
+        return $"Runs {toolName} on {pinned.CkTypeId} '{pinned.DisplayName}' ({pinned.RtId}); the mandate admits only " +
+               $"this entity with its pinned values.{values}";
+    }
+
+    private static string? ChartOf(AgentPinnedEntity pinned) =>
+        pinned.PinnedValues.TryGetValue("ChartName", out var name) && name.Length > 0
+            ? pinned.PinnedValues.TryGetValue("ChartVersion", out var version) && version.Length > 0
+                ? $"chart {name} {version}"
+                : $"chart {name}"
+            : null;
+
     /// <summary>The risk name of a risk level.</summary>
     public static string RiskName(McpRiskLevel risk) => risk switch
     {

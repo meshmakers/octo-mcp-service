@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Argument constraints of a tool grant are enforced (AB#10273).** `AgentMandateGuard` checks a grant's
+  `argumentConstraints` at call time and when a confirm token runs a proposal: an `arguments` part (each named argument
+  must equal its value) and an `entity` part (the entity named by an argument is re-read as the system; pinned
+  attributes, exact outbound associations and, with `forbidImageValues`, no image key in `ValuesYaml` or a `Values`
+  override). A constraint that cannot be read admits nothing; a refusal is `ArgumentConstraintViolated`. A grant without
+  constraints works as before. The proposal card of a call admitted through a pinned entity names that entity with its
+  pinned values (Application, chart and version), and the entity is the proposal's affected entity for the stale check.
+  Used by the System Builder's `deploy_workload` grant (System.Ai.Builder 1.4.0). Remaining risk, closed in AB#10274: a
+  confirmed builder pipeline running without a caller could still write the Application; the pin prevents deploying it.
+
 - **Proposals of interactive agent runs and confirm tokens (AB#8480).** A run token's Propose-mode write is stored as a
   `System.Ai/ActionRecord` Proposed (system session, `RecordedIn` the run) with the canonical arguments, a SHA-256 pin
   and the before-values read with the run's rights, after a run check (the run exists, was started by the token's user,

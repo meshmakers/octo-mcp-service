@@ -322,12 +322,13 @@ internal static class AgentModel
     ///     The stored grants of a mandate as pattern and risk index, without normalising (the mandate check judges them).
     ///     An absent <c>MaxRisk</c> reads as 0 (Low): the engine stores no record defaults.
     /// </summary>
-    public static IReadOnlyList<(string? Pattern, int MaxRisk)> ReadRawGrants(RtEntity mandate)
+    public static IReadOnlyList<(string? Pattern, int MaxRisk, string? ArgumentConstraints)> ReadRawGrants(RtEntity mandate)
     {
         var records = mandate.GetAttributeValueOrDefault("ToolGrants") is IEnumerable<RtRecord> list
             ? list
             : (IEnumerable<RtRecord>?)mandate.GetRtRecordAttributeValuesOrDefault<RtRecord>("ToolGrants") ?? [];
-        return records.Select(r => (Val(r, "ToolPattern")?.ToString(), ToInt(Val(r, "MaxRisk")))).ToList();
+        return records.Select(r => (Val(r, "ToolPattern")?.ToString(), ToInt(Val(r, "MaxRisk")),
+            NullIfEmpty(Val(r, "ArgumentConstraints")?.ToString()?.Trim()))).ToList();
     }
 
     /// <summary>Number of agents a mandate governs.</summary>
