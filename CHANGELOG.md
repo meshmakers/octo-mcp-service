@@ -35,6 +35,15 @@
 
 ### Added
 
+- **A pinned workload follows its chart channel (AB#10273 dev channel).** The `entity` part of a grant's argument
+  constraints takes `chartChannel`: the pinned association role (exactly one target) whose Helm repository must name
+  the dev channel `https://meshmakers.github.io/helm-chart-build/` or the release channel
+  `https://meshmakers.github.io/apps/`, compared exactly after normalisation (https only, host exactly
+  `meshmakers.github.io`, no userinfo, port, query, fragment, percent-encoding, non-ASCII character or dot segments; trailing slash
+  normalised). An empty `ChartVersion` (the newest chart) is admitted only on the dev channel; a pinned version must be
+  one exact SemVer version, and on the release channel it is required (Tyr's condition 3, fail closed). Checked at call
+  time and at confirm; the card names `newest version` for an empty one. System.Ai.Builder 1.4.4 uses it so that test-2
+  deploys the newest main data app.
 - **A pinned entity's linked repository is pinned too (AB#10273).** The `entity` part of a grant's argument
   constraints takes `linkedAttributes`: per association role pinned in `associations`, the CK type of its targets and
   the attributes each target must hold. The guard reads them at call time and at confirm like the entity's own pins, so

@@ -54,6 +54,13 @@ internal sealed record AgentPinnedEntity(string RtId, string CkTypeId, string Di
 ///             <c>associations</c> too) must exist with that type and hold those attribute values, e.g. the URL of the
 ///             Helm repository the pinned Application links (a tenant entity an admin or a pipeline could rewrite).
 ///         </item>
+///         <item>
+///             <c>entity.chartChannel</c> (optional, AB#10273 dev channel): <c>"System.Communication/HelmRepository"</c> -
+///             the role (pinned in <c>associations</c> to exactly one target, and <c>ChartVersion</c> not pinned as an
+///             attribute) whose repository must name the dev or the release channel (<see cref="AgentChartChannel" />,
+///             normalised URL, exact comparison); an empty <c>ChartVersion</c> is admitted only on the dev channel, a
+///             pinned one must be one exact version.
+///         </item>
 ///     </list>
 ///     Two more parts (AB#10273, import and deploy of the builder's pipelines):
 ///     <list type="bullet">
@@ -80,7 +87,7 @@ internal static class AgentArgumentConstraints
 
     private static readonly HashSet<string> EntityKeys = new(StringComparer.Ordinal)
     {
-        "idArgument", "ckTypeId", "attributes", "associations", "forbidImageValues", "linkedAttributes"
+        "idArgument", "ckTypeId", "attributes", "associations", "forbidImageValues", "linkedAttributes", "chartChannel"
     };
 
     /// <summary>A parsed constraint; <see cref="Error" /> is set when it cannot be read.</summary>
@@ -114,6 +121,12 @@ internal static class AgentArgumentConstraints
         /// </summary>
         public IReadOnlyDictionary<string, LinkedPin> LinkedAttributes { get; init; } =
             new Dictionary<string, LinkedPin>(StringComparer.Ordinal);
+
+        /// <summary>
+        ///     AB#10273 (dev channel): the <c>chartChannel</c> part - the association role whose single target is the Helm
+        ///     repository of the pinned workload, checked by <see cref="AgentChartChannel" />. Null when not pinned.
+        /// </summary>
+        public string? ChartChannelRole { get; init; }
     }
 
     /// <summary>The attributes every target of one pinned association must hold, and the targets' CK type.</summary>
@@ -220,6 +233,7 @@ internal static class AgentArgumentConstraints
         var associations = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         var forbidImages = false;
         var linked = new Dictionary<string, LinkedPin>(StringComparer.Ordinal);
+        string? chartChannelRole = null;
         foreach (var property in element.EnumerateObject())
         {
             if (!EntityKeys.Contains(property.Name))
@@ -279,6 +293,10 @@ internal static class AgentArgumentConstraints
                     }
 
                     break;
+                case "chartChannel" when property.Value.ValueKind == JsonValueKind.String &&
+                                         (property.Value.GetString() ?? string.Empty).Contains('/'):
+                    chartChannelRole = property.Value.GetString();
+                    break;
                 default:
                     error = $"the entity constraint key '{property.Name}' has the wrong kind of value";
                     return null;
@@ -300,9 +318,26 @@ internal static class AgentArgumentConstraints
             return null;
         }
 
+        // The channel check reads the one repository the association pin names, so the role must be pinned to exactly one
+        // target: the channel of the deploy is then the channel of that repository and nothing else.
+        if (chartChannelRole != null &&
+            (!associations.TryGetValue(chartChannelRole, out var channelTargets) || channelTargets.Count != 1))
+        {
+            error = $"the chart channel of '{chartChannelRole}' needs the association pinned to exactly one target";
+            return null;
+        }
+
+        // The channel decides the version: a pinned ChartVersion attribute next to it would contradict it.
+        if (chartChannelRole != null && attributes.ContainsKey(ChartVersionAttribute))
+        {
+            error = "the chart channel decides the ChartVersion; it cannot be pinned as an attribute as well";
+            return null;
+        }
+
         return new EntityPin(idArgument, ckTypeId, attributes, associations, forbidImages)
         {
-            LinkedAttributes = linked
+            LinkedAttributes = linked,
+            ChartChannelRole = chartChannelRole
         };
     }
 
@@ -435,6 +470,20 @@ internal static class AgentArgumentConstraints
             }
         }
 
+        // AB#10273 (dev channel): the linked repository's URL names a channel, and the version fits it. Read at call time
+        // and at confirm, like every other pin. ChartVersion goes onto the card (and into the stale check of the proposal).
+        if (pin.ChartChannelRole is { } channelRole)
+        {
+            var (version, channelError) = await CheckChartChannelAsync(entity, typeId, rtId, channelRole, repository,
+                session);
+            if (channelError != null)
+            {
+                return (null, channelError);
+            }
+
+            pinned[ChartVersionAttribute] = version;
+        }
+
         if (pin.ForbidImageValues)
         {
             var imageError = ImageKeyIn(entity);
@@ -479,6 +528,52 @@ internal static class AgentArgumentConstraints
         }
 
         return null;
+    }
+
+    private const string ChartVersionAttribute = "ChartVersion";
+    private const string RepositoryUrlAttribute = "RepositoryUrl";
+    private const string HelmRepositoryType = "System.Communication/HelmRepositoryConfiguration";
+
+    /// <summary>
+    ///     The <c>chartChannel</c> check: exactly one linked repository of type HelmRepositoryConfiguration, its
+    ///     <c>RepositoryUrl</c> one of the two channel URLs after normalisation (<see cref="AgentChartChannel" />), and the
+    ///     workload's <c>ChartVersion</c> fitting that channel. Returns the version text for the card, or the reason.
+    /// </summary>
+    private static async Task<(string Version, string? Error)> CheckChartChannelAsync(RtEntity entity,
+        RtCkId<CkTypeId> typeId, OctoObjectId rtId, string role, ITenantRepository repository, IOctoSession session)
+    {
+        var links = await repository.GetRtAssociationsAsync(session, new RtEntityId(typeId, rtId),
+            RtAssociationExtendedQueryOptions.Create(GraphDirections.Outbound, new RtCkId<CkAssociationRoleId>(role)));
+        var targets = links.Items.Select(a => a.TargetRtId).ToList();
+        if (targets.Count != 1)
+        {
+            return (string.Empty, $"its association '{role}' does not link exactly one Helm repository");
+        }
+
+        var linked = await repository.GetRtEntityByRtIdAsync(session,
+            new RtEntityId(new RtCkId<CkTypeId>(HelmRepositoryType), targets[0]));
+        if (linked == null)
+        {
+            return (string.Empty, $"the {HelmRepositoryType} its association '{role}' links does not exist");
+        }
+
+        var channel = AgentChartChannel.ChannelOf(linked.GetAttributeValueOrDefault(RepositoryUrlAttribute) as string);
+        if (channel == null)
+        {
+            return (string.Empty,
+                $"the RepositoryUrl of the Helm repository its association '{role}' links is neither the dev channel " +
+                $"{AgentChartChannel.DevRepositoryUrl} nor the release channel {AgentChartChannel.ReleaseRepositoryUrl}");
+        }
+
+        var versionValue = entity.GetAttributeValueOrDefault(ChartVersionAttribute);
+        if (versionValue != null && versionValue is not string)
+        {
+            return (string.Empty, "its ChartVersion is not a text");
+        }
+
+        var version = versionValue as string;
+        var versionError = AgentChartChannel.CheckVersion(channel, version);
+        return versionError != null ? (string.Empty, versionError) : (version?.Trim() ?? string.Empty, null);
     }
 
     /// <summary>The reason a workload's own values name an image key, or null when they do not.</summary>

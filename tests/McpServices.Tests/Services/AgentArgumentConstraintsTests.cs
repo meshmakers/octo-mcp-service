@@ -71,12 +71,17 @@ public class AgentArgumentConstraintsTests
         _tenant.AddConstrainedAgent("System Builder", AgentClient, High, grants.ToArray());
     }
 
-    private RtEntity GivenApplication(string rtId = AppId, Action<RtEntity>? change = null)
+    private RtEntity GivenApplication(string rtId = AppId, Action<RtEntity>? change = null,
+        string? chartVersion = "3.5.90")
     {
         var app = new RtEntity { RtId = OctoObjectId.Parse(rtId), CkTypeId = new RtCkId<CkTypeId>(ApplicationType) };
         app.SetAttributeValue("Name", AttributeValueTypesDto.String, "Data App");
         app.SetAttributeValue("ChartName", AttributeValueTypesDto.String, "octo-mesh-demo-app");
-        app.SetAttributeValue("ChartVersion", AttributeValueTypesDto.String, "3.5.90");
+        if (chartVersion != null)
+        {
+            app.SetAttributeValue("ChartVersion", AttributeValueTypesDto.String, chartVersion);
+        }
+
         app.SetAttributeValue("ReceivesClusterSecrets", AttributeValueTypesDto.Boolean, false);
         app.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String,
             "clientId: octo-data-app\nadminPanelUri: '{{service.platformServices}}'\n");
@@ -373,7 +378,8 @@ public class AgentArgumentConstraintsTests
         _tenant.Link(app.RtId, HelmRepositoryRole, OctoObjectId.Parse(StarterRepo));
         var repository = new RtEntity
         {
-            RtId = OctoObjectId.Parse(StarterRepo), CkTypeId = new RtCkId<CkTypeId>(RepositoryType)
+            RtId = OctoObjectId.Parse(StarterRepo),
+            CkTypeId = new RtCkId<CkTypeId>(RepositoryType)
         };
         if (url != null)
         {
@@ -451,6 +457,275 @@ public class AgentArgumentConstraintsTests
 
         ShouldBeRefused(await DeployAsync(AppId), "a linked pin that cannot be read fails closed");
     }
+
+    // ---- the chart channel: dev channel follows main, release channel needs a pinned version (AB#10273 dev channel) ----
+    // Invariant: the builder deploys only a chart of the dev channel https://meshmakers.github.io/helm-chart-build/ or the
+    // release channel https://meshmakers.github.io/apps/ of the one pinned repository 670...005; an empty ChartVersion
+    // ("the newest chart") only on the dev channel. One test per abuse case of Tyr's conditions.
+
+    private const string DevUrl = "https://meshmakers.github.io/helm-chart-build/";
+    private const string ReleaseUrl = "https://meshmakers.github.io/apps/";
+
+    private static string ChannelConstraint(Action<Dictionary<string, object?>>? change = null)
+    {
+        var entity = new Dictionary<string, object?>
+        {
+            ["idArgument"] = "workloadId",
+            ["ckTypeId"] = ApplicationType,
+            ["attributes"] = new Dictionary<string, object?>
+            {
+                ["ChartName"] = "octo-mesh-demo-app",
+                ["ReceivesClusterSecrets"] = false,
+                ["SecretDefaults"] = null
+            },
+            ["associations"] = new Dictionary<string, string[]> { [HelmRepositoryRole] = [AppsRepo] },
+            ["chartChannel"] = HelmRepositoryRole,
+            ["forbidImageValues"] = true
+        };
+        change?.Invoke(entity);
+        return JsonSerializer.Serialize(new { arguments = new { workloadId = AppId }, entity });
+    }
+
+    private RtEntity GivenChannel(string? url, string? version, string repositoryId = AppsRepo)
+    {
+        var app = GivenApplication(chartVersion: version);
+        if (repositoryId != AppsRepo)
+        {
+            _tenant.Unlink(app.RtId, HelmRepositoryRole);
+            _tenant.Link(app.RtId, HelmRepositoryRole, OctoObjectId.Parse(repositoryId));
+        }
+
+        var repository = new RtEntity
+        {
+            RtId = OctoObjectId.Parse(repositoryId),
+            CkTypeId = new RtCkId<CkTypeId>(RepositoryType)
+        };
+        if (url != null)
+        {
+            repository.SetAttributeValue("RepositoryUrl", AttributeValueTypesDto.String, url);
+        }
+
+        _tenant.AddEntity(repository);
+        return repository;
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task DevChannel_WithEmptyVersion_IsAdmitted_AsTheNewestChart(string? version)
+    {
+        GivenBuilder(ChannelConstraint());
+        GivenChannel(DevUrl, version);
+
+        var decision = await DeployAsync(AppId);
+
+        decision.Code.Should().Be(AgentMandateGuard.ProposeRequired, "test-2 follows the newest main chart");
+        decision.Pinned!.PinnedValues["ChartVersion"].Should().BeEmpty();
+        AgentProposals.PinnedTitleOf("deploy_workload", decision.Pinned).Should()
+            .Contain("chart octo-mesh-demo-app, newest version");
+    }
+
+    [Theory]
+    [InlineData(DevUrl, "0.1.261201002")]
+    [InlineData(ReleaseUrl, "3.5.91")]
+    [InlineData("https://meshmakers.github.io/apps", "3.5.91")]
+    [InlineData("https://MeshMakers.GitHub.io/apps/", "3.5.91")]
+    [InlineData("HTTPS://meshmakers.github.io/helm-chart-build", "1.2.3-rc.1+build.5")]
+    public async Task PinnedVersion_OnEitherChannel_IsAdmitted(string url, string version)
+    {
+        GivenBuilder(ChannelConstraint());
+        GivenChannel(url, version);
+
+        var decision = await DeployAsync(AppId);
+
+        decision.Code.Should().Be(AgentMandateGuard.ProposeRequired, "scheme and host case and the trailing slash normalise");
+        decision.Pinned!.PinnedValues["ChartVersion"].Should().Be(version);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task ReleaseChannel_WithEmptyVersion_IsRefused(string? version)
+    {
+        GivenBuilder(ChannelConstraint());
+        GivenChannel(ReleaseUrl, version);
+
+        ShouldBeRefused(await DeployAsync(AppId),
+            "Tyr's condition 3: a release tenant needs a fixed version, never the newest chart (fail closed)");
+    }
+
+    [Theory]
+    [InlineData(">=3.5.0")]
+    [InlineData("~3.5")]
+    [InlineData("3.5")]
+    [InlineData("v3.5.91")]
+    [InlineData("3.5.91 || 9.9.9")]
+    [InlineData("3.5.x")]
+    [InlineData("*")]
+    [InlineData("03.5.91")]
+    public async Task VersionRangeOrConstraint_IsRefused(string version)
+    {
+        GivenBuilder(ChannelConstraint());
+        GivenChannel(ReleaseUrl, version);
+
+        ShouldBeRefused(await DeployAsync(AppId), "helm resolves a range to a chart nobody pinned");
+    }
+
+    [Theory]
+    // http
+    [InlineData("http://meshmakers.github.io/helm-chart-build/")]
+    [InlineData("http://meshmakers.github.io/apps/")]
+    // another host
+    [InlineData("https://attacker.example/helm-chart-build/")]
+    [InlineData("https://meshmakers.github.io.attacker.example/apps/")]
+    [InlineData("https://attacker.github.io/apps/")]
+    [InlineData("https://meshmakers.github.io./apps/")]
+    [InlineData("https://raw.githubusercontent.com/meshmakers/apps/")]
+    // userinfo
+    [InlineData("https://user@meshmakers.github.io/apps/")]
+    [InlineData("https://user:secret@meshmakers.github.io/helm-chart-build/")]
+    [InlineData("https://meshmakers.github.io@attacker.example/apps/")]
+    // query or fragment, also empty ones
+    [InlineData("https://meshmakers.github.io/apps/?ref=x")]
+    [InlineData("https://meshmakers.github.io/apps/?")]
+    [InlineData("https://meshmakers.github.io/helm-chart-build/#frag")]
+    // port
+    [InlineData("https://meshmakers.github.io:443/apps/")]
+    [InlineData("https://meshmakers.github.io:8443/apps/")]
+    // path variants
+    [InlineData("https://meshmakers.github.io/")]
+    [InlineData("https://meshmakers.github.io")]
+    [InlineData("https://meshmakers.github.io/apps/charts/")]
+    [InlineData("https://meshmakers.github.io/APPS/")]
+    [InlineData("https://meshmakers.github.io//apps/")]
+    [InlineData("https://meshmakers.github.io/apps//")]
+    [InlineData("https://meshmakers.github.io/x/../apps/")]
+    [InlineData("https://meshmakers.github.io/apps/./")]
+    [InlineData("https://meshmakers.github.io/%61pps/")]
+    [InlineData("https://meshmakers.github.io/apps%2F")]
+    [InlineData("https://meshmakers.github.io\\apps\\")]
+    [InlineData("https://meshmakers.github.io/helm-chart-build-evil/")]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task RepositoryUrlOutsideTheTwoChannels_IsRefused(string? url)
+    {
+        GivenBuilder(ChannelConstraint());
+        GivenChannel(url, "3.5.91");
+
+        ShouldBeRefused(await DeployAsync(AppId),
+            "only https://meshmakers.github.io with the path /helm-chart-build/ or /apps/ is a channel");
+    }
+
+    [Fact]
+    public async Task LinkToAnotherRepositoryEntity_IsRefused_EvenWithAChannelUrl()
+    {
+        GivenBuilder(ChannelConstraint());
+        GivenChannel(DevUrl, string.Empty, repositoryId: DevRepo);
+
+        ShouldBeRefused(await DeployAsync(AppId), "the explicit link must point to 670...005");
+    }
+
+    [Fact]
+    public async Task SecondRepositoryLink_IsRefused()
+    {
+        GivenBuilder(ChannelConstraint());
+        GivenChannel(DevUrl, string.Empty);
+        _tenant.Link(OctoObjectId.Parse(AppId), HelmRepositoryRole, OctoObjectId.Parse(DevRepo));
+
+        ShouldBeRefused(await DeployAsync(AppId), "a second repository would make the channel ambiguous");
+    }
+
+    [Fact]
+    public async Task LinkedRepositoryMissing_IsRefused_ByTheChannelCheck()
+    {
+        GivenBuilder(ChannelConstraint());
+        GivenApplication(change: a => a.SetAttributeValue("ChartVersion", AttributeValueTypesDto.String, ""));
+
+        ShouldBeRefused(await DeployAsync(AppId), "a link to a repository that does not exist names no channel");
+    }
+
+    [Fact]
+    public async Task RepositoryUrlChangedAfterTheProposal_IsRefusedAtTheNextCheck()
+    {
+        GivenBuilder(ChannelConstraint());
+        var repository = GivenChannel(DevUrl, string.Empty);
+        (await DeployAsync(AppId)).Code.Should().Be(AgentMandateGuard.ProposeRequired);
+
+        repository.SetAttributeValue("RepositoryUrl", AttributeValueTypesDto.String, "https://attacker.example/helm-chart-build/");
+
+        ShouldBeRefused(await DeployAsync(AppId), "the confirm runs the same check on the current repository");
+    }
+
+    [Fact]
+    public async Task DevToReleaseSwitchAfterTheProposal_WithEmptyVersion_IsRefusedAtTheNextCheck()
+    {
+        GivenBuilder(ChannelConstraint());
+        var repository = GivenChannel(DevUrl, string.Empty);
+        (await DeployAsync(AppId)).Code.Should().Be(AgentMandateGuard.ProposeRequired);
+
+        repository.SetAttributeValue("RepositoryUrl", AttributeValueTypesDto.String, ReleaseUrl);
+
+        ShouldBeRefused(await DeployAsync(AppId), "the empty version is admitted only while the repository is the dev channel");
+    }
+
+    [Theory]
+    [InlineData("missing-association")]
+    [InlineData("two-targets")]
+    [InlineData("version-pinned-too")]
+    [InlineData("not-a-role")]
+    [InlineData("not-a-string")]
+    public async Task UnreadableChartChannel_AdmitsNothing(string variant)
+    {
+        GivenBuilder(ChannelConstraint(entity =>
+        {
+            switch (variant)
+            {
+                case "missing-association":
+                    entity["associations"] = new Dictionary<string, string[]>();
+                    break;
+                case "two-targets":
+                    entity["associations"] = new Dictionary<string, string[]> { [HelmRepositoryRole] = [AppsRepo, DevRepo] };
+                    break;
+                case "version-pinned-too":
+                    ((Dictionary<string, object?>)entity["attributes"]!)["ChartVersion"] = "";
+                    break;
+                case "not-a-role":
+                    entity["chartChannel"] = "HelmRepository";
+                    break;
+                default:
+                    entity["chartChannel"] = true;
+                    break;
+            }
+        }));
+        GivenChannel(DevUrl, string.Empty);
+
+        ShouldBeRefused(await DeployAsync(AppId), "a chart channel constraint that cannot be read fails closed");
+    }
+
+    [Theory]
+    [InlineData("https://meshmakers.github.io/helm-chart-build/", DevUrl)]
+    [InlineData("https://meshmakers.github.io/helm-chart-build", DevUrl)]
+    [InlineData("HTTPS://MESHMAKERS.GITHUB.IO/apps", ReleaseUrl)]
+    [InlineData("https://meshmakers.github.io/Apps/", "https://meshmakers.github.io/Apps/")]
+    public void NormalizeRepositoryUrl_NormalisesOnlySchemeHostCaseAndTrailingSlash(string url, string expected) =>
+        AgentChartChannel.NormalizeRepositoryUrl(url).Should().Be(expected);
+
+    // RtEntity trims a stored string, so surrounding whitespace never reaches the guard through an entity; the normaliser
+    // refuses it anyway, and every inner whitespace or control character.
+    [Theory]
+    [InlineData(" https://meshmakers.github.io/apps/")]
+    [InlineData("https://meshmakers.github.io/apps/ ")]
+    [InlineData("https://meshmakers.github.io/ap ps/")]
+    [InlineData("https://meshmakers.github.io/apps/\t")]
+    [InlineData("https://meshmakers.github.io/apps/\n")]
+    [InlineData("https:/meshmakers.github.io/apps/")]
+    [InlineData("https://[::1]/apps/")]
+    [InlineData("https://127.0.0.1/apps/")]
+    [InlineData("https://meshma\u212Aers.github.io/apps/")]
+    [InlineData("https://meshmakers.github.io/\u00E4pps/")]
+    public void NormalizeRepositoryUrl_RefusesWhitespaceControlAndNonDnsHosts(string url) =>
+        AgentChartChannel.NormalizeRepositoryUrl(System.Text.RegularExpressions.Regex.Unescape(url)).Should().BeNull();
 
     // ---- pinned text: only line endings are normalised (AB#10273, lane check of the 1.4.1 ValuesYaml pin) ------------
 
