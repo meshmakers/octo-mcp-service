@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+- **Agent proposals bind exactly what the grant admitted (AB#10305 follow-up).** A call admitted through a pinned
+  entity (`deploy_workload` of the seeded data app) or a `runtimeModel` allow-list is refused when extra arguments name
+  another target (a decoy `rtId`, the pinned `rtId` with another `ckTypeId`, or changes or a type the tool ignores), so
+  the card and the stale check always show the pinned Application or the imported entities. An admitted inline runtime
+  model that sets a Secret attribute on any entity is refused; its attributes are resolved by CK attribute id (an id can
+  differ from the name), and an unknown id or a type that cannot be resolved refuses too (the file is stored as sent). The pipeline-node
+  tests now hold real JSON and YAML escapes.
+
 ### Added
 
 - **Argument constraints of a tool grant are enforced (AB#10273).** `AgentMandateGuard` checks a grant's

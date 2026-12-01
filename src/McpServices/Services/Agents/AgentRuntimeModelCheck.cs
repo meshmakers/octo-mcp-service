@@ -32,7 +32,14 @@ internal sealed record RuntimeModelSpec(string ContentArgument, IReadOnlySet<str
     IReadOnlyList<RuntimeModelAssociationRule> Associations, bool CheckPipelineDefinitions);
 
 /// <summary>One entity of an admitted runtime model, as the proposal card names it.</summary>
-internal sealed record AgentRuntimeModelEntity(string RtId, string CkTypeId, string Name);
+/// <param name="RtId">The entity's runtime id.</param>
+/// <param name="CkTypeId">Its type (runtime id).</param>
+/// <param name="Name">Its display name.</param>
+/// <param name="AttributeNames">The CK attribute ids (runtime ids, <c>Model/AttributeId</c>) the file sets on the entity
+///     (AB#10305 follow-up: the proposal resolves them on the type and refuses a secret or an unknown one, because the
+///     file is stored as sent).</param>
+internal sealed record AgentRuntimeModelEntity(string RtId, string CkTypeId, string Name,
+    IReadOnlyList<string>? AttributeNames = null);
 
 /// <summary>What an admitted runtime model import writes: shown on the proposal card (types, names, pipeline count).</summary>
 internal sealed record AgentRuntimeModelSummary(IReadOnlyList<AgentRuntimeModelEntity> Entities)
@@ -313,7 +320,12 @@ internal static class AgentRuntimeModelCheck
                 }
             }
 
-            summary.Add(new AgentRuntimeModelEntity(entity.RtId.ToString(), type, NameOf(entity)));
+            var attributeNames = (entity.Attributes ?? [])
+                .Select(a => RuntimeIdOf(a.Id?.ToString()) ?? a.Id?.ToString() ?? string.Empty)
+                .Where(id => id.Length > 0)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            summary.Add(new AgentRuntimeModelEntity(entity.RtId.ToString(), type, NameOf(entity), attributeNames));
         }
 
         return (new AgentRuntimeModelSummary(summary), null);

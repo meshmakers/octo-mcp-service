@@ -140,6 +140,18 @@ public class AgentRuntimeModelGrantTests
     // ---- admitted ----------------------------------------------------------------------------------------------------
 
     [Fact]
+    public async Task Import_SummaryCarriesTheAttributeIdsTheFileSets()
+    {
+        // AB#10305 follow-up: the proposal checks the file's attributes for secrets by CK attribute id (an id can differ
+        // from the name), so the summary carries the ids exactly as the file names them (runtime ids).
+        var decision = await ImportAsync(Model());
+
+        var pipeline = decision.RuntimeModel!.Entities.Single(e => e.RtId == PipelineId);
+        pipeline.AttributeNames.Should().BeEquivalentTo("System/Name", "System.Communication/PipelineDefinition");
+        decision.RuntimeModel.Entities.Single(e => e.RtId == FlowId).AttributeNames.Should().Equal("System/Name");
+    }
+
+    [Fact]
     public async Task Import_OfTheBuildersPipelines_IsAdmittedAsProposal_WithTheCardSummary()
     {
         var trigger = $$"""
@@ -411,10 +423,25 @@ public class AgentRuntimeModelGrantTests
     [Fact]
     public async Task DeployPipeline_WithAnEscapedCommunicationReference_IsRefused()
     {
-        // JSON (a YAML subset) with an escaped 'S': the parser decodes it, so the heuristic sees the real name.
-        var definition = """{"transformations":[{"type":"CreateUpdateInfo@1","ckTypeId":"System.Communication-4.20.0/Application-1"}]}""";
+        // JSON (a YAML subset) with an escaped 'S' (\u0053): the parser decodes it, so the heuristic sees the real name.
+        var definition = """{"transformations":[{"type":"CreateUpdateInfo@1","ckTypeId":"\u0053ystem.Communication-4.20.0/Application-1"}]}""";
+        definition.Should().NotContain("System.Communication", "the test must hold a real escape");
 
-        ShouldBeRefused(await DeployAsync(MeshAdapter, definition), "the escape is decoded before the check");
+        var decision = await DeployAsync(MeshAdapter, definition);
+        ShouldBeRefused(decision, "the escape is decoded before the check");
+        decision.Message.Should().Contain("System.Communication", "refused for the decoded name, not as unreadable");
+    }
+
+    [Fact]
+    public async Task DeployPipeline_WithAYamlEscapedCommunicationReference_IsRefused()
+    {
+        // YAML double-quoted \x53 and an escaped slash decode to System.Communication/Application.
+        var definition = "transformations:\n  - type: CreateUpdateInfo@1\n    ckTypeId: \"\\x53ystem.Communication\\/Application\"\n";
+        definition.Should().NotContain("System.Communication", "the test must hold a real escape");
+
+        var decision = await DeployAsync(MeshAdapter, definition);
+        ShouldBeRefused(decision, "the YAML escape is decoded before the check");
+        decision.Message.Should().Contain("System.Communication", "refused for the decoded name, not as unreadable");
     }
 
     [Fact]

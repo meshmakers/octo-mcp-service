@@ -115,6 +115,29 @@ internal static class SecretAttributePaths
         return null;
     }
 
+    /// <summary>
+    ///     AB#10305 follow-up: the attribute name of the CK attribute <paramref name="attributeId" /> (runtime id
+    ///     <c>Model/AttributeId</c>, any version) on <paramref name="ckTypeId" />, or null when the type has no such
+    ///     attribute. An attribute's id and its name can differ (<c>SecretDefaultValue</c> is named <c>Value</c>).
+    /// </summary>
+    public static string? AttributeNameForId(ICkCacheService ckCache, string tenantId, string ckTypeId,
+        string attributeId)
+    {
+        var resolution = CkTypeIdResolver.Resolve(ckCache, tenantId, ckTypeId);
+        if (resolution.Type == null)
+        {
+            throw new ArgumentException(resolution.Error, nameof(ckTypeId));
+        }
+
+        var type = ckCache.GetRtCkType(tenantId, resolution.Type.CkTypeId.ToRtCkId());
+        var wanted = Agents.AgentRuntimeModelCheck.RuntimeIdOf(attributeId) ?? attributeId;
+        return type?.AllAttributesByName
+            .FirstOrDefault(kv => string.Equals(
+                Agents.AgentRuntimeModelCheck.RuntimeIdOf(kv.Value.CkAttributeId.ToString()) ?? kv.Value.CkAttributeId.ToString(),
+                wanted, StringComparison.Ordinal))
+            .Key;
+    }
+
     private static bool TryResolve(ICkCacheService ckCache, string tenantId, string ckTypeId,
         string path, out CkTypeAttributeGraph? attribute, out string? resolvedPath)
     {

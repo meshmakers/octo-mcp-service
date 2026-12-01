@@ -1102,6 +1102,102 @@ public class AgentProposalFlowTests
         _store.Records.Should().BeEmpty();
     }
 
+    /// <summary>AB#10305 follow-up: decoy rtId/ckTypeId next to a pinned deploy cannot replace the pinned card.</summary>
+    [Fact]
+    public async Task PinnedDeploy_WithADecoyTarget_IsRefused_AndNotStored()
+    {
+        var args = DeployArgs();
+        args["rtId"] = JsonSerializer.SerializeToElement("68c000000000000000000009");
+        args["ckTypeId"] = JsonSerializer.SerializeToElement("Demo/Reading");
+
+        var result = await Flow.ProposeAsync(RunToken(), "deploy_workload", McpRiskLevel.High, args,
+            PinnedDecision(), Reader, NoSecretParameters, NoSecretPaths, CancellationToken.None);
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain("another entity than the one its grant pins");
+        _store.Records.Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     AB#10305 follow-up (Kassandra): the pinned rtId with another type, or changes or a type without a target next to
+    ///     a pinned deploy, are refused as well; the card is always the pinned one.
+    /// </summary>
+    [Theory]
+    [InlineData("sameIdOtherType")]
+    [InlineData("typeWithEntityData")]
+    public async Task PinnedDeploy_WithTheSameIdButAnotherTypeOrWithChanges_IsRefused(string variant)
+    {
+        var args = DeployArgs();
+        if (variant == "sameIdOtherType")
+        {
+            args["rtId"] = JsonSerializer.SerializeToElement(AppId);
+            args["ckTypeId"] = JsonSerializer.SerializeToElement("System.Communication/Pipeline");
+        }
+        else
+        {
+            args["ckTypeId"] = JsonSerializer.SerializeToElement("System.Communication/Application");
+            args["entityData"] = JsonSerializer.SerializeToElement(new[]
+            {
+                new { ckTypeId = "System.Communication/Application", attributes = new[] { new { attributeName = "Hostname", value = "x.example.test" } } }
+            });
+        }
+
+        var result = await Flow.ProposeAsync(RunToken(), "deploy_workload", McpRiskLevel.High, args,
+            PinnedDecision(), Reader, NoSecretParameters, NoSecretPaths, CancellationToken.None);
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        _store.Records.Should().BeEmpty();
+    }
+
+    /// <summary>AB#10305 follow-up: decoy target arguments next to an admitted runtime model are refused.</summary>
+    [Fact]
+    public async Task RuntimeModelImport_WithADecoyTarget_IsRefused_AndNotStored()
+    {
+        var summary = new AgentRuntimeModelSummary([
+            new AgentRuntimeModelEntity("68c000000000000000000001", "System.Communication/DataFlow", "Readings")
+        ]);
+        var args = AgentRuntimeModelGrantTests.ImportArgs(AgentRuntimeModelGrantTests.Model());
+        args["rtId"] = JsonSerializer.SerializeToElement("68c000000000000000000009");
+        args["ckTypeId"] = JsonSerializer.SerializeToElement("Demo/Reading");
+
+        var result = await Flow.ProposeAsync(RunToken(), "import_runtime_model", McpRiskLevel.Medium, args,
+            ProposeRequired with { RuntimeModel = summary }, Reader, NoSecretParameters, NoSecretPaths,
+            CancellationToken.None, UploadReader);
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain("next to the runtime model its grant admitted");
+        _store.Records.Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     AB#10305 follow-up: an admitted inline runtime model that sets a secret attribute is refused, because the file
+    ///     is stored as sent; an unresolved type refuses too (fail closed).
+    /// </summary>
+    [Fact]
+    public async Task RuntimeModelImport_SettingASecretAttribute_IsRefused_AndNotStored()
+    {
+        var summary = new AgentRuntimeModelSummary([
+            new AgentRuntimeModelEntity("68c000000000000000000001", "System.Communication/Pipeline", "Store readings",
+                ["Name", "Password"])
+        ]);
+        var args = AgentRuntimeModelGrantTests.ImportArgs(AgentRuntimeModelGrantTests.Model());
+        ProposalSecretPaths secretPassword = (_, attributes, _) =>
+            Task.FromResult<IReadOnlyList<string>?>(attributes.Where(a => a == "Password").ToList());
+        ProposalSecretPaths unresolved = (_, _, _) => Task.FromResult<IReadOnlyList<string>?>(null);
+
+        var secret = await Flow.ProposeAsync(RunToken(), "import_runtime_model", McpRiskLevel.Medium, args,
+            ProposeRequired with { RuntimeModel = summary }, Reader, NoSecretParameters, secretPassword,
+            CancellationToken.None, UploadReader);
+        var unknown = await Flow.ProposeAsync(RunToken(), "import_runtime_model", McpRiskLevel.Medium, args,
+            ProposeRequired with { RuntimeModel = summary }, Reader, NoSecretParameters, unresolved,
+            CancellationToken.None, UploadReader);
+
+        Code(secret).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(secret).Should().Contain("Password");
+        Code(unknown).Should().Be(AgentMandateGuard.ProposeRequired);
+        _store.Records.Should().BeEmpty();
+    }
+
     // ---- fakes -----------------------------------------------------------------------------------------------------
 
     private sealed class FakeTime(DateTimeOffset now) : TimeProvider
