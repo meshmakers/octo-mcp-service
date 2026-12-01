@@ -390,8 +390,10 @@ public static class KnowledgeTools
                 Page = KnowledgePages.Summarize(ctx.TenantId!, page),
                 Version = shownVersion,
                 Markdown = truncated
-                    ? markdown[..limit] + $"\n\n… (cut at {limit} of {markdown.Length} characters; read a section in " +
-                      "full with the parameter section)"
+                    ? markdown[..limit] + $"\n\n… (cut at {limit} of {markdown.Length} characters; " +
+                      (section == null
+                          ? "read a section in full with the parameter section)"
+                          : $"raise maxLength, at most {MaxPageLength}, to read more of this section)")
                     : markdown,
                 Truncated = truncated,
                 TotalLength = markdown.Length,

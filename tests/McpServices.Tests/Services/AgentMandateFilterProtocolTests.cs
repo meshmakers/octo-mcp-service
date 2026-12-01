@@ -212,8 +212,9 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
     /// </summary>
     private static readonly (string Pattern, int? MaxRisk)[] BuilderGrants =
     [
-        ("get_type_schema", 0), ("search_types", 0), ("get_available_types", 0), ("query_entities", 0),
-        ("validate_ck_model", 0), ("import_ck_model", 1), ("get_pipeline_schema", 0),
+        // Names and risk classes of System.Ai.Builder 1.4.3 (its argument constraints are tested elsewhere).
+        ("get_type_schema", 0), ("search_types", 0), ("query_entities", 0), ("import_runtime_model", 1),
+        ("deploy_workload", 2), ("validate_ck_model", 0), ("import_ck_model", 1), ("get_pipeline_schema", 0),
         ("validate_pipeline_definition", 0), ("deploy_pipeline", 2), ("list_blueprints", 0), ("validate_blueprint", 0),
         ("knowledge_search", 0), ("knowledge_get", 0)
     ];
@@ -550,6 +551,39 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
         var names = await ToolNamesAsync(client);
 
         names.Should().BeEquivalentTo(BuilderGrants.Select(g => g.Pattern));
+        names.Should().NotContain(["get_available_types", "get_tool_details", "get_tenant_features", "get_adapters"]);
+    }
+
+    /// <summary>
+    ///     A client that is no agent, in a tenant that has agent types, sees every tool (the agent lookup ran and found
+    ///     none) - also a user token with a client id.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "octo-studio")]
+    [InlineData("user-1", "octo-studio")]
+    public async Task ToolsList_NonAgentClient_InATenantWithAgents_SeesEveryTool(string? subject, string clientId)
+    {
+        GivenTheSeededBuilder();
+        await using var client = await ConnectAsync(Principal(subject, clientId));
+
+        var names = await ToolNamesAsync(client);
+
+        names.Should().Contain(["Echo", "create_user", "get_available_types"]);
+        names.Count.Should().BeGreaterThan(100);
+    }
+
+    /// <summary>The agent's own client with a token without the agent scope (octo_api) sees no tool.</summary>
+    [Fact]
+    public async Task ToolsList_AgentTokenWithoutTheAgentScope_SeesNoTool()
+    {
+        GivenTheSeededBuilder();
+        var claims = new List<Claim>
+        {
+            new("tenant_id", Tenant), new("client_id", AgentClient), new("scope", "octo_api")
+        };
+        await using var client = await ConnectAsync(new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer")));
+
+        (await ToolNamesAsync(client)).Should().BeEmpty();
     }
 
     /// <summary>A1: a tool the list hides is still judged on call: refused with ToolNotGranted, it does not run.</summary>
@@ -681,7 +715,7 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
     }
 
     /// <summary>
-    ///     P2: an invalid property (the insertMode of the test-2 run) is refused before the card: no proposal, the errors
+    ///     P2: a definition the adapter schema refuses (the fake validator stands for it) is refused before the card: no proposal, the errors
     ///     are named, the code is PipelineDefinitionInvalid.
     /// </summary>
     [Fact]

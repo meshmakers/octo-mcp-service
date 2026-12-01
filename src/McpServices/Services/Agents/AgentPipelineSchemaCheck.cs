@@ -74,7 +74,7 @@ internal static class AgentPipelineSchemaCheck
             if (!response.IsSuccess)
             {
                 return $"{label} could not be checked against the pipeline schema of adapter '{adapterId}' " +
-                       $"({response.ErrorMessage ?? response.ErrorCode ?? "no reason given"}); the proposal is refused " +
+                       $"({ErrorTextRedactor.Redact(response.ErrorMessage ?? response.ErrorCode ?? "no reason given")}); the proposal is refused " +
                        "(fail closed). Validate it with validate_pipeline_definition and try again.";
             }
 

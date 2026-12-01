@@ -11,7 +11,7 @@
   scope on a client that is no agent) the list is empty, never the full list. Visibility only: `tools/call` still judges
   every call, listed or not. For the System Builder this cuts the tool definitions from 251 to its grants.
 - **A pipeline proposal is schema-checked before it becomes a card (AB#10330).** A proposal of `deploy_pipeline`, or of
-  `import_runtime_model` with pipelines, is recorded only when every pipeline definition passes the adapter's pipeline
+  an inline `import_runtime_model` file with pipelines, is recorded only when every pipeline definition passes the adapter's pipeline
   schema (the same validation as `validate_pipeline_definition`, against the adapter the call or the pipeline's
   `Executes` link names). An invalid definition is refused with `PipelineDefinitionInvalid` and the first five schema
   errors; a definition that cannot be checked (schema not available) is refused too (fail closed). It runs after the

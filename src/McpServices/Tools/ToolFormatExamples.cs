@@ -46,8 +46,8 @@ internal static class ToolFormatExamples
     /// <summary>The rules of a pipeline definition, in front of the example.</summary>
     public const string PipelineRules =
         "Pipeline definition format: YAML with triggers and transformations; every node has a type with its version " +
-        "(Name@N) and only the properties of that node's schema (get_pipeline_schema; an unknown property such as " +
-        "insertMode is refused). ckTypeId is the CK type without versions (Model/Type), attributeName the attribute's " +
+        "(Name@N) and only the properties that node's schema lists (get_pipeline_schema; the schema does not refuse an " +
+        "unknown property such as insertMode, but the deployment can fail on it). ckTypeId is the CK type without versions (Model/Type), attributeName the attribute's " +
         "name in camelCase (get_type_schema). Validate with validate_pipeline_definition first; a definition that " +
         "fails the adapter's pipeline schema is refused before it becomes a proposal. Complete example (POST /readings " +
         "stores one reading and answers its id):\n";

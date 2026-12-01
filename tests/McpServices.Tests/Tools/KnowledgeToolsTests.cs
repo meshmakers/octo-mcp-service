@@ -1018,6 +1018,18 @@ public class KnowledgeToolsTests : TestBase
         page.Sections.Single().Heading.Should().Be("Example");
     }
 
+    /// <summary>A section longer than maxLength is cut too, and the note says to raise maxLength (not to pick a section).</summary>
+    [Fact]
+    public async Task Get_LongSection_IsCut_AndTheNoteNamesMaxLength()
+    {
+        await CreateLongPageAsync();
+
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "long-page", section: "Format");
+
+        page.Truncated.Should().BeTrue();
+        page.Markdown.Should().Contain("raise maxLength, at most 50000").And.NotContain("with the parameter section");
+    }
+
     /// <summary>A section that does not exist is NotFound and names the page's sections.</summary>
     [Fact]
     public async Task Get_UnknownSection_IsNotFound_AndNamesTheSections()
