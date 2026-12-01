@@ -93,8 +93,8 @@ than one call's budget - in a few calls (see *Call budget* below):
    call returns its progress and the next call continues the wait; `skipped` when it was on when the call started - before the starter
    install, or (a resumed starter tenant) after it, by the platform or an earlier call's fallback;
 5. `deploy_defaults` (AB#8452) - makes sure the default site and adapter are deployed, also on the fallback path where the controller deploys
-   nothing. Invariant: only the shape of a fresh tenant by the controller's rule (exactly one Cloud site hosting exactly one workload, an
-   adapter; read from the tenant repository with the caller's rights, `StarterDefaults`), only what is `Undeployed`, never an
+   nothing. Invariant: only the shape of a fresh tenant by the controller's rule (exactly one Cloud site hosting exactly one adapter and,
+   since AB#10273, otherwise only Undeployed Applications seeded by a platform blueprint, which stay Undeployed; read from the tenant repository with the caller's rights, `StarterDefaults`), only what is `Undeployed`, never an
    undeploy, and never a tenant whose Communication was on when the starter went in during this call (`skipped`, its sites are left as
    they are). The tool cannot see the order otherwise (the features carry no enable time): a tenant whose starter was installed before
    this call - by an earlier starter call, or by hand on a tenant the resume guard admits - counts as a resumed starter tenant. On

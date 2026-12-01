@@ -15,7 +15,8 @@ namespace McpServices.Tests.Tools;
 /// <summary>
 ///     Feature AB#8452 (Kassandra round 1, finding 2): <c>create_tenant starter=true</c> judges the default site and
 ///     adapter by the communication controller's rule (StarterDeploymentService) - exactly one Cloud site, hosting exactly
-///     one workload, and that workload is an adapter - read from the tenant repository.
+///     one adapter and, since AB#10273, otherwise only Undeployed Applications seeded by a platform blueprint - read from
+///     the tenant repository.
 /// </summary>
 public class StarterDefaultsTests
 {
@@ -101,7 +102,7 @@ public class StarterDefaultsTests
     }
 
     [Fact]
-    public async Task ApplicationNextToTheAdapter_IsNotTheFreshShape()
+    public async Task TenantMadeApplicationNextToTheAdapter_IsNotTheFreshShape()
     {
         GivenSite(Cloud);
         GivenWorkload();
@@ -112,6 +113,90 @@ public class StarterDefaultsTests
         state.IsFreshShape.Should().BeFalse();
         state.Adapter.Should().BeNull();
         state.ShapeText.Should().Contain("hosts 2 workload(s)");
+    }
+
+    // ---- AB#10273: Undeployed Applications seeded by a platform blueprint (the controller's rule) -------------------
+
+    private void GivenApplication(string? blueprintSource = "System.Ai.Starter-1.3.0", int state = 0)
+    {
+        var app = Entity(StarterDefaults.ApplicationType, "Data App", state);
+        if (blueprintSource != null)
+        {
+            app.SetAttributeValue(StarterDefaults.BlueprintSourceAttribute, AttributeValueTypesDto.String, blueprintSource);
+        }
+
+        _workloads.Add(app);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task SeededUndeployedApplications_KeepTheFreshShape(int applications)
+    {
+        GivenSite(Cloud);
+        GivenWorkload();
+        for (var i = 0; i < applications; i++)
+        {
+            GivenApplication();
+        }
+
+        var state = await Read();
+
+        state.IsFreshShape.Should().BeTrue();
+        state.Adapter!.Name.Should().Be("mesh-adapter", "only the adapter is the workload the starter deploys");
+        state.WorkloadCount.Should().Be(1 + applications);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("MyCompany.App-1.0.0")]
+    [InlineData("system.Ai.Starter-1.3.0")]
+    public async Task ApplicationNotSeededByAPlatformBlueprint_IsNotTheFreshShape(string? source)
+    {
+        GivenSite(Cloud);
+        GivenWorkload();
+        GivenApplication(source);
+
+        (await Read()).IsFreshShape.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(1)] // Pending
+    [InlineData(2)] // Deployed
+    [InlineData(3)] // Error
+    [InlineData(4)] // Disabled
+    public async Task SeededApplicationNotUndeployed_IsNotTheFreshShape(int deploymentState)
+    {
+        GivenSite(Cloud);
+        GivenWorkload();
+        GivenApplication(state: deploymentState);
+
+        (await Read()).IsFreshShape.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task TwoAdaptersWithASeededApplication_AreNotTheFreshShape()
+    {
+        GivenSite(Cloud);
+        GivenWorkload();
+        GivenWorkload();
+        GivenApplication();
+
+        var state = await Read();
+
+        state.IsFreshShape.Should().BeFalse();
+        state.Adapter.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task OnlyASeededApplication_IsNotTheFreshShape()
+    {
+        GivenSite(Cloud);
+        GivenApplication();
+
+        (await Read()).IsFreshShape.Should().BeFalse();
     }
 
     [Fact]

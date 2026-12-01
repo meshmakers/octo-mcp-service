@@ -21,6 +21,11 @@
   pipeline definition: no System.Communication reference, no cross-tenant or data-path target, no DeployPipeline,
   ExecuteCSharp, McpToolCall, RevealSecret, Grafana provisioning or WriteVerifiedCaller node). Defense in depth, not a
   closure: a confirmed pipeline still writes what the adapter's service account may write until AB#10274 criterion A.
+- **The starter's fresh shape admits the seeded data app (AB#10273).** `create_tenant starter=true` (`StarterDefaults`)
+  judges a tenant fresh with exactly one Cloud site, exactly one Adapter and otherwise only Applications that are
+  Undeployed and seeded by a platform blueprint (`RtBlueprintSource` starting with `System.`), the same rule as the
+  communication controller's `StarterDeploymentService`. Before, the data app of System.Ai.Starter 1.3.0 kept a new
+  starter tenant's site and Mesh Adapter undeployed.
 - **A proposal binds its uploaded file (AB#10273).** A proposal of a call with a `transferId` records the upload's
   SHA-256 and expiry; the confirm refuses an upload that is gone or expired (`ProposalExpired`) or changed
   (`ProposalStale`).
