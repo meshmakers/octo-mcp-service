@@ -83,8 +83,13 @@ Every context the resolver builds carries the caller's `RtPrincipalKind`
 client-credentials token (no subject, `client_id`) and for a delegated or impersonated token (`act` claim, `amr`
 `delegation` / `impersonation`), `Unknown` for a token with the agent scope (`octo_agent`) and for a token with
 neither subject nor client. It is the asset repository's mapping (`CallerPrincipalKind`), so a caller is the same
-kind through MCP and GraphQL; the agent rule is the addition: an agent never counts as a person or a client. The
-cross-tenant shadow session keeps the caller's kind. Construction kit types with a `writeAccess` block admit only the
+kind through MCP and GraphQL; the agent rule is the addition: an agent never counts as a person or a client. "Agent"
+means a token with the `octo_agent` scope only. Other automated callers keep the asset repository's mapping: the AI
+service's workspace workers call MCP with a client-credentials token of their own client (scope `octo_api`, no
+`octo_agent`) and count as `Client`, as the same token already does through GraphQL, so they gain no new privilege, only
+the same rights on this path. A pipeline's MCP calls with its service-account token are `Client` too; the communication
+controller's deploy gate requires `UserManagement` for such pipelines (`McpToolCall@1`, `AnthropicAiQuery@1` /
+`LlmQuery@1` with an MCP service account). The cross-tenant shadow session keeps the caller's kind. Construction kit types with a `writeAccess` block admit only the
 kinds they list and refuse `Unknown` (message 144): without the kind every generic write of, for example, a
 System.Communication workload (4.22.0: `[Interactive, Client]`) was refused, also for people. Tests:
 `RuntimeSecurityContextPrincipalKindTests`, `RuntimeTenantGateTests.DirectEngineCallSite_*Session`,
