@@ -21,7 +21,9 @@ namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
 ///         <item>a cross-tenant target (<see cref="CrossTenantKeys" />);</item>
 ///         <item>a type, role or origin/target type taken from a data path (<see cref="DynamicTargetKeys" />).</item>
 ///     </list>
-///     A YAML alias is followed once: every node is visited at most once, so an alias cannot multiply the work.
+///     A YAML alias is followed once for mappings and sequences (each is visited at most once, so an alias cannot
+///     multiply the work); a scalar is checked under every key it appears under, so an aliased node name is still
+///     checked as a node type.
 /// </summary>
 internal static partial class PipelineNodeHeuristic
 {

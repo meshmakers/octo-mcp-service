@@ -139,6 +139,14 @@ internal static class AgentRuntimeModelCheck
             return null;
         }
 
+        // Only the argument import_runtime_model really imports may be checked: a constraint naming another argument
+        // would admit a call on a clean decoy while the tool imports (and the proposal stores) the real 'content'.
+        if (!string.Equals(contentArgument, AgentProposalFlow.InlineContentArgument, StringComparison.Ordinal))
+        {
+            error = $"the runtimeModel constraint's contentArgument must be '{AgentProposalFlow.InlineContentArgument}'";
+            return null;
+        }
+
         return new RuntimeModelSpec(contentArgument, types, rules, checkDefinitions);
     }
 

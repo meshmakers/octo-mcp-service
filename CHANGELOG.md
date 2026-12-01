@@ -45,7 +45,8 @@
   description starts with `SENSITIVE:`, so new tools are covered; the pipeline definition and input stay proposable,
   decided 2026-11-30), a write of a Secret attribute path in `entityData`, and a call that cannot be shown unambiguously
   (keys read whatever their casing, so `RtId` does not skip the stale check; keys differing only in casing refused), a
-  call with a non-empty `clearSecretAttributes`, and a call naming another tenant than the run's. A
+  call with a non-empty `clearSecretAttributes`, a call naming another tenant than the run's, and (AB#10273) an
+  `import_runtime_model` call with inline `content` that no `runtimeModel` constraint admitted. A
   refused or expired proposal keeps its hash and metadata, its arguments are emptied (an executed one keeps them as audit); `outcomeSummary` is `Executed` or
   the redacted error text, never the tool's result; a failed outcome write after the call ran is retried once and
   logged, the result stays the call's. The transport refuses a token with both `octo_run` and `octo_proposal`. Docs:

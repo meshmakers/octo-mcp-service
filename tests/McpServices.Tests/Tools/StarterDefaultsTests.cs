@@ -27,6 +27,7 @@ public class StarterDefaultsTests
     private readonly List<RtEntity> _workloads = [];
     private readonly Mock<ITenantRepository> _repository = new();
     private RtCkId<CkAssociationRoleId>? _role;
+    private int? _take;
     private GraphDirections? _direction;
 
     public StarterDefaultsTests()
@@ -44,9 +45,10 @@ public class StarterDefaultsTests
                 It.IsAny<int?>(), It.IsAny<int?>()))
             .ReturnsAsync((IOctoSession _, OctoObjectId _, RtCkId<CkTypeId> _, RtCkId<CkAssociationRoleId> role,
                 RtCkId<CkTypeId> _, GraphDirections direction, IReadOnlyList<OctoObjectId>? _, RtEntityQueryOptions _,
-                int? _, int? _) =>
+                int? _, int? take) =>
             {
                 _role = role;
+                _take = take;
                 _direction = direction;
                 return new ResultSet<RtEntity>(_workloads.ToList(), _workloads.Count, null, null);
             });
@@ -143,6 +145,7 @@ public class StarterDefaultsTests
 
         state.IsFreshShape.Should().BeFalse();
         state.Adapter.Should().BeNull();
+        _take.Should().Be(StarterDefaults.MaxWorkloads + 1, "a page one larger than the limit shows that more exist");
     }
 
     [Theory]

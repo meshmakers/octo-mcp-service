@@ -439,6 +439,11 @@ public class AgentRuntimeModelGrantTests
     }
 
     [Fact]
+    public void Constraint_RuntimeModelNamingAnotherContentArgument_IsUnreadable() =>
+        AgentArgumentConstraints.Parse("""{"runtimeModel":{"contentArgument":"model","types":["A/B"]}}""")
+            .Error.Should().NotBeNull("only 'content' is what import_runtime_model imports");
+
+    [Fact]
     public void Constraint_RuntimeModelWithUnknownKey_IsUnreadable() =>
         AgentArgumentConstraints.Parse("""{"runtimeModel":{"contentArgument":"content","types":["A/B"],"x":1}}""")
             .Error.Should().NotBeNull();

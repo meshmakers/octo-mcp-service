@@ -76,7 +76,8 @@ proposal" (AB#9730, AB#8480): under a mandate whose `WriteMode` is not `Direct` 
 no reading tool gets `ProposeRequired`. A run token's call then becomes a stored proposal, and a confirm token runs only
 the pinned call of its proposal ([Proposals of interactive runs and confirm tokens](#proposals-of-interactive-runs-and-confirm-tokens-ab8480));
 every other agent token keeps the `ProposeRequired` refusal, and so does a call that may never be stored (secret
-parameters or attributes, an ambiguous call).
+parameters or attributes, an ambiguous call, an `import_runtime_model` call with inline `content` that no `runtimeModel`
+constraint admitted - the file could carry secret attributes, AB#10273).
 
 Checks, in order: exactly one agent with the client id → `Enabled` is true → exactly one readable `GovernedBy` mandate → a
 grant matches the tool (exact name, or a prefix ending in one `*`; a bare `*`, a `*` elsewhere or an unknown `MaxRisk`
