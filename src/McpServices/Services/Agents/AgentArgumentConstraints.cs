@@ -48,6 +48,12 @@ internal sealed record AgentPinnedEntity(string RtId, string CkTypeId, string Di
 ///             <c>ValuesYaml</c> nor a <c>Values</c> override may name an image key (<see cref="ImageKeys" />) at any
 ///             depth, and a <c>ValuesYaml</c> that does not parse is refused.
 ///         </item>
+///         <item>
+///             <c>entity.linkedAttributes</c> (optional): <c>{ "&lt;role&gt;": { "ckTypeId": "Model/Type", "attributes": {
+///             "RepositoryUrl": "https://..." } } }</c> - every target of a pinned association role (the role must be in
+///             <c>associations</c> too) must exist with that type and hold those attribute values, e.g. the URL of the
+///             Helm repository the pinned Application links (a tenant entity an admin or a pipeline could rewrite).
+///         </item>
 ///     </list>
 ///     Two more parts (AB#10273, import and deploy of the builder's pipelines):
 ///     <list type="bullet">
@@ -74,7 +80,7 @@ internal static class AgentArgumentConstraints
 
     private static readonly HashSet<string> EntityKeys = new(StringComparer.Ordinal)
     {
-        "idArgument", "ckTypeId", "attributes", "associations", "forbidImageValues"
+        "idArgument", "ckTypeId", "attributes", "associations", "forbidImageValues", "linkedAttributes"
     };
 
     /// <summary>A parsed constraint; <see cref="Error" /> is set when it cannot be read.</summary>
@@ -99,7 +105,19 @@ internal static class AgentArgumentConstraints
         string CkTypeId,
         IReadOnlyDictionary<string, JsonElement> Attributes,
         IReadOnlyDictionary<string, IReadOnlyList<string>> Associations,
-        bool ForbidImageValues);
+        bool ForbidImageValues)
+    {
+        /// <summary>
+        ///     AB#10273: the <c>linkedAttributes</c> part - per pinned association role the CK type of its targets and the
+        ///     attributes every target must hold (e.g. the <c>RepositoryUrl</c> of the linked Helm repository). Empty when
+        ///     the constraint pins none.
+        /// </summary>
+        public IReadOnlyDictionary<string, LinkedPin> LinkedAttributes { get; init; } =
+            new Dictionary<string, LinkedPin>(StringComparer.Ordinal);
+    }
+
+    /// <summary>The attributes every target of one pinned association must hold, and the targets' CK type.</summary>
+    internal sealed record LinkedPin(string CkTypeId, IReadOnlyDictionary<string, JsonElement> Attributes);
 
     /// <summary>Parses the stored constraint text. Never throws; a text that cannot be read carries an error.</summary>
     public static Parsed Parse(string text)
@@ -201,6 +219,7 @@ internal static class AgentArgumentConstraints
         var attributes = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var associations = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         var forbidImages = false;
+        var linked = new Dictionary<string, LinkedPin>(StringComparer.Ordinal);
         foreach (var property in element.EnumerateObject())
         {
             if (!EntityKeys.Contains(property.Name))
@@ -247,6 +266,19 @@ internal static class AgentArgumentConstraints
                 case "forbidImageValues" when property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
                     forbidImages = property.Value.GetBoolean();
                     break;
+                case "linkedAttributes" when property.Value.ValueKind == JsonValueKind.Object:
+                    foreach (var role in property.Value.EnumerateObject())
+                    {
+                        var linkedPin = ParseLinkedPin(role, out error);
+                        if (linkedPin == null)
+                        {
+                            return null;
+                        }
+
+                        linked[role.Name] = linkedPin;
+                    }
+
+                    break;
                 default:
                     error = $"the entity constraint key '{property.Name}' has the wrong kind of value";
                     return null;
@@ -259,7 +291,48 @@ internal static class AgentArgumentConstraints
             return null;
         }
 
-        return new EntityPin(idArgument, ckTypeId, attributes, associations, forbidImages);
+        // A linked pin reads the targets the association pin names, so its role must be pinned too: otherwise an
+        // unpinned extra link would go unchecked.
+        var unpinnedRole = linked.Keys.FirstOrDefault(role => !associations.ContainsKey(role));
+        if (unpinnedRole != null)
+        {
+            error = $"the linked attributes of '{unpinnedRole}' need the association pinned as well";
+            return null;
+        }
+
+        return new EntityPin(idArgument, ckTypeId, attributes, associations, forbidImages)
+        {
+            LinkedAttributes = linked
+        };
+    }
+
+    private static LinkedPin? ParseLinkedPin(JsonProperty role, out string? error)
+    {
+        error = $"the linked attributes of '{role.Name}' need exactly a ckTypeId of the form Model/Type and attributes";
+        if (role.Value.ValueKind != JsonValueKind.Object ||
+            role.Value.EnumerateObject().Any(p => p.Name is not ("ckTypeId" or "attributes")) ||
+            !role.Value.TryGetProperty("ckTypeId", out var type) || type.ValueKind != JsonValueKind.String ||
+            !(type.GetString() ?? string.Empty).Contains('/') ||
+            !role.Value.TryGetProperty("attributes", out var attributes) || attributes.ValueKind != JsonValueKind.Object ||
+            !attributes.EnumerateObject().Any())
+        {
+            return null;
+        }
+
+        var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var attribute in attributes.EnumerateObject())
+        {
+            if (attribute.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+            {
+                error = $"the linked attribute '{attribute.Name}' of '{role.Name}' must be a single value or null";
+                return null;
+            }
+
+            values[attribute.Name] = attribute.Value.Clone();
+        }
+
+        error = null;
+        return new LinkedPin(type.GetString()!, values);
     }
 
     /// <summary>
@@ -349,6 +422,17 @@ internal static class AgentArgumentConstraints
             {
                 return (null, $"its association '{role}' does not link exactly the pinned target(s)");
             }
+
+            // AB#10273: the linked entity is tenant data as well (e.g. the Helm repository's URL), so its pinned
+            // attributes are read at call time and at confirm like the entity's own.
+            if (pin.LinkedAttributes.TryGetValue(role, out var linkedPin))
+            {
+                var linkedError = await CheckLinkedAsync(role, linkedPin, actualTargets, repository, session);
+                if (linkedError != null)
+                {
+                    return (null, linkedError);
+                }
+            }
         }
 
         if (pin.ForbidImageValues)
@@ -363,6 +447,38 @@ internal static class AgentArgumentConstraints
         var name = entity.GetAttributeValueOrDefault("Name")?.ToString();
         return (new AgentPinnedEntity(idText, pin.CkTypeId, string.IsNullOrWhiteSpace(name) ? idText : name, pinned),
             null);
+    }
+
+    private static async Task<string?> CheckLinkedAsync(string role, LinkedPin pin, IEnumerable<string> targets,
+        ITenantRepository repository, IOctoSession session)
+    {
+        var targetType = new RtCkId<CkTypeId>(pin.CkTypeId);
+        foreach (var target in targets)
+        {
+            if (!OctoObjectId.TryParse(target, out var targetId))
+            {
+                return $"the target '{target}' of its association '{role}' is no runtime id";
+            }
+
+            var linked = await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(targetType, targetId));
+            if (linked == null)
+            {
+                return $"the {pin.CkTypeId} '{target}' its association '{role}' links does not exist";
+            }
+
+            foreach (var (attribute, expected) in pin.Attributes)
+            {
+                // Not added to the entity's PinnedValues: those name attributes of the pinned entity itself, which the
+                // proposal reads as its before state. The confirm runs this check again.
+                if (!AttributeEquals(expected, linked.GetAttributeValueOrDefault(attribute)))
+                {
+                    return $"the attribute '{attribute}' of the {pin.CkTypeId} its association '{role}' links is not " +
+                           "the pinned value";
+                }
+            }
+        }
+
+        return null;
     }
 
     /// <summary>The reason a workload's own values name an image key, or null when they do not.</summary>
@@ -469,7 +585,9 @@ internal static class AgentArgumentConstraints
 
         return expected.ValueKind switch
         {
-            JsonValueKind.String => actual is string s && string.Equals(s, expected.GetString(), StringComparison.Ordinal),
+            JsonValueKind.String => actual is string s &&
+                                    string.Equals(NormalizeText(s), NormalizeText(expected.GetString()!),
+                                        StringComparison.Ordinal),
             JsonValueKind.True or JsonValueKind.False => actual is bool b && b == expected.GetBoolean(),
             JsonValueKind.Number => actual != null && !(actual is bool) &&
                                     decimal.TryParse(Convert.ToString(actual, CultureInfo.InvariantCulture),
@@ -478,6 +596,14 @@ internal static class AgentArgumentConstraints
             _ => false
         };
     }
+
+    /// <summary>
+    ///     AB#10273: a pinned text compares exactly except for line endings: CRLF becomes LF and the trailing newlines
+    ///     are dropped on both sides. The platform stores a seeded YAML block without its trailing newline, so a pin
+    ///     written as a <c>|</c> block ("...\n") refused the untouched seeded value. Every other character, leading and
+    ///     inner whitespace included, still counts.
+    /// </summary>
+    internal static string NormalizeText(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n');
 
     private static bool JsonEquals(JsonElement expected, JsonElement actual) =>
         expected.ValueKind == actual.ValueKind && expected.ValueKind switch
