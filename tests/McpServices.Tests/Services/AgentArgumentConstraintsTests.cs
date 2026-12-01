@@ -338,6 +338,120 @@ public class AgentArgumentConstraintsTests
         (await DeployAsync(AppId)).Code.Should().Be(AgentMandateGuard.ProposeRequired);
     }
 
+    // ---- the linked Helm repository's URL is pinned too (AB#10273 finish) ----------------------------------------------
+
+    private const string StarterRepo = "68b200000000000000000003";
+    private const string RepositoryType = "System.Communication/HelmRepositoryConfiguration";
+    private const string ReleaseAppsUrl = "https://meshmakers.github.io/apps";
+
+    private static string LinkedRepositoryConstraint(object? linkedAttributes = null, string repository = StarterRepo) =>
+        JsonSerializer.Serialize(new
+        {
+            arguments = new { workloadId = AppId },
+            entity = new
+            {
+                idArgument = "workloadId",
+                ckTypeId = ApplicationType,
+                attributes = new Dictionary<string, object?> { ["ChartVersion"] = "3.5.90" },
+                associations = new Dictionary<string, string[]> { [HelmRepositoryRole] = [repository] },
+                linkedAttributes = linkedAttributes ?? new Dictionary<string, object>
+                {
+                    [HelmRepositoryRole] = new
+                    {
+                        ckTypeId = RepositoryType,
+                        attributes = new Dictionary<string, object?> { ["RepositoryUrl"] = ReleaseAppsUrl }
+                    }
+                },
+                forbidImageValues = true
+            }
+        });
+
+    private RtEntity GivenStarterRepositoryLink(string? url = ReleaseAppsUrl, bool addEntity = true)
+    {
+        var app = GivenApplication();
+        _tenant.Unlink(app.RtId, HelmRepositoryRole);
+        _tenant.Link(app.RtId, HelmRepositoryRole, OctoObjectId.Parse(StarterRepo));
+        var repository = new RtEntity
+        {
+            RtId = OctoObjectId.Parse(StarterRepo), CkTypeId = new RtCkId<CkTypeId>(RepositoryType)
+        };
+        if (url != null)
+        {
+            repository.SetAttributeValue("RepositoryUrl", AttributeValueTypesDto.String, url);
+        }
+
+        if (addEntity)
+        {
+            _tenant.AddEntity(repository);
+        }
+
+        return repository;
+    }
+
+    [Fact]
+    public async Task LinkedRepositoryWithThePinnedUrl_IsAdmitted()
+    {
+        GivenBuilder(LinkedRepositoryConstraint());
+        GivenStarterRepositoryLink();
+
+        var decision = await DeployAsync(AppId);
+
+        decision.Code.Should().Be(AgentMandateGuard.ProposeRequired);
+        decision.Pinned!.RtId.Should().Be(AppId);
+    }
+
+    [Theory]
+    [InlineData("https://attacker.example/charts")]
+    [InlineData("https://meshmakers.github.io/helm-chart-build/")]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task LinkedRepositoryWithAnotherUrl_IsRefused(string? url)
+    {
+        GivenBuilder(LinkedRepositoryConstraint());
+        GivenStarterRepositoryLink(url);
+
+        ShouldBeRefused(await DeployAsync(AppId),
+            "the repository is tenant data: a rewritten URL would pull another chart under the pinned name and version");
+    }
+
+    [Fact]
+    public async Task LinkedRepositoryUrlChangedAfterTheProposal_IsRefusedAtTheNextCheck()
+    {
+        GivenBuilder(LinkedRepositoryConstraint());
+        var repository = GivenStarterRepositoryLink();
+        (await DeployAsync(AppId)).Code.Should().Be(AgentMandateGuard.ProposeRequired);
+
+        repository.SetAttributeValue("RepositoryUrl", AttributeValueTypesDto.String, "https://attacker.example/charts");
+
+        ShouldBeRefused(await DeployAsync(AppId), "the confirm runs the same check on the current repository");
+    }
+
+    [Fact]
+    public async Task LinkedRepositoryMissing_IsRefused()
+    {
+        GivenBuilder(LinkedRepositoryConstraint());
+        GivenStarterRepositoryLink(addEntity: false);
+
+        ShouldBeRefused(await DeployAsync(AppId), "a link to an entity that does not exist cannot hold the pinned URL");
+    }
+
+    [Theory]
+    [InlineData("{\"System.Communication/Hosts\":{\"ckTypeId\":\"System.Communication/DeploymentSite\",\"attributes\":{\"Name\":\"x\"}}}")]
+    [InlineData("{\"System.Communication/HelmRepository\":{\"attributes\":{\"RepositoryUrl\":\"x\"}}}")]
+    [InlineData("{\"System.Communication/HelmRepository\":{\"ckTypeId\":\"HelmRepositoryConfiguration\",\"attributes\":{\"RepositoryUrl\":\"x\"}}}")]
+    [InlineData("{\"System.Communication/HelmRepository\":{\"ckTypeId\":\"System.Communication/HelmRepositoryConfiguration\",\"attributes\":{}}}")]
+    [InlineData("{\"System.Communication/HelmRepository\":{\"ckTypeId\":\"System.Communication/HelmRepositoryConfiguration\",\"attributes\":{\"RepositoryUrl\":[\"x\"]}}}")]
+    [InlineData("{\"System.Communication/HelmRepository\":{\"ckTypeId\":\"System.Communication/HelmRepositoryConfiguration\",\"attributes\":{\"RepositoryUrl\":\"x\"},\"extra\":1}}")]
+    [InlineData("{\"System.Communication/HelmRepository\":\"x\"}")]
+    public async Task UnreadableLinkedAttributes_AdmitNothing(string linked)
+    {
+        // The first case names a role the constraint does not pin in associations: its targets would go unchecked.
+        GivenBuilder(LinkedRepositoryConstraint(JsonDocument.Parse(linked).RootElement));
+        GivenStarterRepositoryLink();
+
+        ShouldBeRefused(await DeployAsync(AppId), "a linked pin that cannot be read fails closed");
+    }
+
     // ---- an unconstrained grant of the same tool is not narrowed ------------------------------------------------------
 
     [Fact]

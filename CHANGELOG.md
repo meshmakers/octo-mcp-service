@@ -13,6 +13,12 @@
 
 ### Added
 
+- **A pinned entity's linked repository is pinned too (AB#10273).** The `entity` part of a grant's argument
+  constraints takes `linkedAttributes`: per association role pinned in `associations`, the CK type of its targets and
+  the attributes each target must hold. The guard reads them at call time and at confirm like the entity's own pins, so
+  the System Builder's `deploy_workload` (System.Ai.Builder 1.4.2) is refused when the URL of the Helm repository the
+  data app links was rewritten (the repository is a tenant entity, writable until AB#10274 A). An unreadable linked
+  pin admits nothing.
 - **Argument constraints of a tool grant are enforced (AB#10273).** `AgentMandateGuard` checks a grant's
   `argumentConstraints` at call time and when a confirm token runs a proposal: an `arguments` part (each named argument
   must equal its value) and an `entity` part (the entity named by an argument is re-read as the system; pinned
