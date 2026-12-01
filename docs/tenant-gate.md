@@ -89,9 +89,12 @@ service's workspace workers call MCP with a client-credentials token of their ow
 `octo_agent`) and count as `Client`, as the same token already does through GraphQL, so they gain no new privilege, only
 the same rights on this path. A pipeline's MCP calls with its service-account token are `Client` too; the communication
 controller's deploy gate requires `UserManagement` for such pipelines (`McpToolCall@1`, `AnthropicAiQuery@1` /
-`LlmQuery@1` with an MCP service account). The cross-tenant shadow session keeps the caller's kind. Construction kit types with a `writeAccess` block admit only the
-kinds they list and refuse `Unknown` (message 144): without the kind every generic write of, for example, a
-System.Communication workload (4.22.0: `[Interactive, Client]`) was refused, also for people. Tests:
+`LlmQuery@1` with an MCP service account). The cross-tenant shadow session keeps the caller's kind. The AI service
+client of the system tenant acting on another tenant (the exemption above) keeps `Unknown`, so it does not gain a
+client's `writeAccess` admission in every tenant. Construction kit types with a `writeAccess` block admit only the kinds
+or the trusted write channels they list and refuse `Unknown` without a listed channel (message 144): without the kind
+every generic write of, for example, a System.Communication workload (4.22.0: `[Interactive, Client]`) was refused, also
+for people. Tests:
 `RuntimeSecurityContextPrincipalKindTests`, `RuntimeTenantGateTests.DirectEngineCallSite_*Session`,
 `UpdateEntity_AgentToken_OpensASessionWithoutPrincipalKind`.
 

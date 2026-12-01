@@ -188,10 +188,17 @@ internal static class RuntimeSecurityContextResolver
         LogServiceTokenDecision(server, caller, resolvedTenantId, allowed, reason);
         McpServiceTokenDecisionMetrics.Record(allowed, reason);
 
+        // The AI service client of the system tenant acting on another tenant keeps no principal kind: its exemption
+        // reaches every tenant, so it must not gain the writeAccess admission of a client there (types restricted to
+        // Client stay refused for it, as before the kind was passed).
+        var sessionKind = reason == ServiceTokenDecisionReason.AiServiceClientOfSystemTenant
+            ? RtPrincipalKind.Unknown
+            : principalKind;
+
         // NEVER RtSecurityContext.System here: the tools act as the calling client with its own roles.
         return allowed
             ? new RuntimeSecurityContextResult(
-                RtSecurityContext.ForUser(caller.SubjectId, caller.Roles, principalKind), resolvedTenantId, null)
+                RtSecurityContext.ForUser(caller.SubjectId, caller.Roles, sessionKind), resolvedTenantId, null)
             : new RuntimeSecurityContextResult(null, resolvedTenantId, error);
     }
 

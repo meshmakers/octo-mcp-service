@@ -3,6 +3,7 @@ using System.Security.Claims;
 using FluentAssertions;
 using Meshmakers.Octo.Backend.McpServices.Options;
 using Meshmakers.Octo.Backend.McpServices.Services;
+using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -209,6 +210,31 @@ public class RuntimeSecurityContextResolverTests : TestBase
         result.Error.Should().BeNull();
         result.SecurityContext!.SubjectId.Should().Be(AiServiceClientId);
         result.SecurityContext.IsSystem.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ResolveAsync_AiServiceClientOfTheSystemTenant_ForTenantB_KeepsNoPrincipalKind()
+    {
+        // The exempt pair reaches every tenant; it must not gain a client's writeAccess admission there.
+        GivenSystemTenantConfigured();
+        MockTenantResolution.Setup(t => t.ResolveTenantId(ForeignTenantId)).Returns(ForeignTenantId);
+        GivenServicePrincipalCaller(AiServiceClientId, SystemTenantId, "ServiceRole");
+
+        var result = await RuntimeSecurityContextResolver.ResolveAsync(
+            MockServer.Object, MockTenantResolution.Object, ForeignTenantId, TestContext.Current.CancellationToken);
+
+        result.SecurityContext!.PrincipalKind.Should().Be(RtPrincipalKind.Unknown);
+    }
+
+    [Fact]
+    public async Task ResolveAsync_ServicePrincipalOnItsOwnTenant_IsAClient()
+    {
+        GivenServicePrincipalCaller("octo-ai-worker", DefaultTestTenantId, "ServiceRole");
+
+        var result = await RuntimeSecurityContextResolver.ResolveAsync(
+            MockServer.Object, MockTenantResolution.Object, DefaultTestTenantId, TestContext.Current.CancellationToken);
+
+        result.SecurityContext!.PrincipalKind.Should().Be(RtPrincipalKind.Client);
     }
 
     [Fact]

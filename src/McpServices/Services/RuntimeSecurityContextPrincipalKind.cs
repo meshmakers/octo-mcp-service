@@ -9,8 +9,10 @@ namespace Meshmakers.Octo.Backend.McpServices.Services;
 /// <summary>
 ///     Derives the <see cref="RtPrincipalKind" /> of the MCP caller, which <see cref="RuntimeSecurityContextResolver" />
 ///     puts into every runtime session it opens. Construction kit types with a <c>writeAccess</c> block admit only the
-///     principal kinds they list and refuse <see cref="RtPrincipalKind.Unknown" /> (message 144); without the kind every
-///     write of such a type through the generic entity tools was refused, also for people.
+///     principal kinds or the trusted write channels they list and refuse <see cref="RtPrincipalKind.Unknown" /> without
+///     a listed channel (message 144); without the kind every write of such a type through the generic entity tools was
+///     refused, also for people. The AI service client of the system tenant acting on another tenant keeps
+///     <see cref="RtPrincipalKind.Unknown" /> (see the resolver).
 ///     <para>
 ///         The mapping is the asset repository's (<c>AssetRepositoryServices/Security/CallerPrincipalKind</c>), so the
 ///         same caller is the same kind through MCP and through GraphQL, with one addition for the agent scope:
