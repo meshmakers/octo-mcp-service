@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Changed
+
+- **An agent sees only the tools its mandate grants (AB#10275).** A `tools/list` filter (`AgentMandateFilter.ListToolsFilter`)
+  returns to an agent's client exactly the tools whose call the mandate check would not refuse on grant, risk or the
+  forbidden list (a writing tool under Propose stays listed; its call becomes a proposal). A caller that is no agent sees
+  the full list. When the mandate cannot be judged (disabled agent, none or several mandates, unreadable mandate, agent
+  scope on a client that is no agent) the list is empty, never the full list. Visibility only: `tools/call` still judges
+  every call, listed or not. For the System Builder this cuts the tool definitions from 251 to its grants.
+- **A pipeline proposal is schema-checked before it becomes a card (AB#10330).** A proposal of `deploy_pipeline`, or of
+  an inline `import_runtime_model` file with pipelines, is recorded only when every pipeline definition passes the adapter's pipeline
+  schema (the same validation as `validate_pipeline_definition`, against the adapter the call or the pipeline's
+  `Executes` link names). An invalid definition is refused with `PipelineDefinitionInvalid` and the first five schema
+  errors; a definition that cannot be checked (schema not available) is refused too (fail closed). It runs after the
+  mandate check (grants, argument constraints, heuristic node check) and adds a refusal, never an admission.
+- **`knowledge_get` is bounded (AB#10275).** The markdown is at most `maxLength` characters (default 12000, 1000 to
+  50000); a longer page is cut (`Truncated`, `TotalLength`) and its sections carry their headings only. `section` reads
+  one section by its heading.
+- **`import_runtime_model` and `deploy_pipeline` describe their formats (AB#10330).** Both descriptions carry the exact
+  format with one complete example (runtime model: attributes as a list of `{id, value}` with CK attribute ids; pipeline:
+  node types with versions, only the node schema's properties); a test reads the runtime model with the importer's
+  serializer and checks it against the builder's grant.
+
 ### Fixed
 - **Agent proposals bind exactly what the grant admitted (AB#10305 follow-up).** A call admitted through a pinned
   entity (`deploy_workload` of the seeded data app) or a `runtimeModel` allow-list is refused when extra arguments name

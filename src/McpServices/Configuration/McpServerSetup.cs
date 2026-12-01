@@ -24,7 +24,9 @@ internal static class McpServerSetup
     ///     <c>[McpServerPromptType]</c> (KnowledgeFirstPrompts, AB#9087), and the static mandate check in front of every
     ///     <c>tools/call</c> (<see cref="AgentMandateFilter" />, AB#9729): an agent's client runs only the tools its
     ///     mandate grants. The same check runs in front of every <c>resources/read</c>
-    ///     (<see cref="AgentMandateFilter.ReadResourceFilter" />): agents read no resources.
+    ///     (<see cref="AgentMandateFilter.ReadResourceFilter" />): agents read no resources. In front of every
+    ///     <c>tools/list</c> (<see cref="AgentMandateFilter.ListToolsFilter" />) an agent's client sees only the tools its
+    ///     mandate grants.
     /// </summary>
     public static IMcpServerBuilder WithOctoCapabilities(this IMcpServerBuilder builder) =>
         builder
@@ -33,5 +35,6 @@ internal static class McpServerSetup
             .WithPromptsFromAssembly(typeof(McpServerSetup).Assembly)
             .WithRequestFilters(filters => filters
                 .AddCallToolFilter(AgentMandateFilter.Filter)
+                .AddListToolsFilter(AgentMandateFilter.ListToolsFilter)
                 .AddReadResourceFilter(AgentMandateFilter.ReadResourceFilter));
 }

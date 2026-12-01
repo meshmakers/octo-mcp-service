@@ -189,7 +189,8 @@ public sealed class CkModelFileTools
         "controls whether existing entities are replaced ('Upsert') or rejected ('InsertOnly'). Equivalent " +
         "to octo-cli ImportRuntimeModel. A file that writes System.Ai KnowledgePage, KnowledgePageVersion (or a type derived from them) or the " +
         "knowledge associations (LinksTo, GeneratedFrom, VersionOf) is refused with error code " +
-        "GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL and nothing is imported: write knowledge pages with the knowledge tools.")]
+        "GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL and nothing is imported: write knowledge pages with the knowledge tools. " +
+        ToolFormatExamples.RuntimeModelRules + ToolFormatExamples.RuntimeModel)]
     public static async Task<JobStartedResponse> ImportRuntimeModel(
         McpServer server,
         [Description("Transfer id from prepare_file_upload. Omit when the runtime model is passed inline as content.")]

@@ -85,6 +85,20 @@ internal static class AgentMandateFilter
             // AB#8480: an interactive run (octo_run) records a Propose-mode write as a proposal instead of a refusal.
             if (decision.Code == AgentMandateGuard.ProposeRequired && flow != null && caller is { RunId: not null })
             {
+                // A proposal that deploys or imports pipelines is recorded only when every definition passes the
+                // adapter's pipeline schema, so an invalid definition never reaches a card (fail closed).
+                var validator = services?.GetService<IAgentPipelineValidator>() ?? new AgentPipelineValidator();
+                var schemaRefusal = await AgentPipelineSchemaCheck.FindRefusalAsync(toolName, arguments,
+                    AgentRuntimeModelCheck.ReaderFor(services),
+                    (adapterId, definition) => validator.ValidateAsync(context.Server, adapterId, definition));
+                if (schemaRefusal != null)
+                {
+                    var refused = AgentMandateDecision.Refuse(AgentPipelineSchemaCheck.PipelineDefinitionInvalid,
+                        schemaRefusal, decision.AgentName) with { AgentClientId = decision.AgentClientId };
+                    Log(services, caller, toolName, refused);
+                    return Refusal(toolName, refused);
+                }
+
                 return await flow.ProposeAsync(caller, toolName, risk, arguments, decision,
                     ProposalBeforeValues.For(context.Server), SecretParametersOfTool(context.Server, toolName),
                     ProposalBeforeValues.SecretPathsFor(context.Server), cancellationToken,
@@ -111,6 +125,35 @@ internal static class AgentMandateFilter
         var hash = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(stream));
         return new ProposalUpload(hash, new DateTimeOffset(DateTime.SpecifyKind(upload.ExpiresAtUtc, DateTimeKind.Utc)));
     };
+
+    /// <summary>
+    ///     the <c>tools/list</c> filter, registered by <c>McpServerSetup.WithOctoCapabilities</c>. An agent
+    ///     sees only the tools its mandate grants (<see cref="AgentMandateGuard.VisibleToolsAsync" />); a caller that is no
+    ///     agent sees the list unchanged. When the mandate cannot be judged the agent sees no tool (fail closed). Hiding is
+    ///     visibility only - <see cref="Filter" /> still judges every <c>tools/call</c>, also of a tool that is not listed.
+    /// </summary>
+    public static McpRequestHandler<ListToolsRequestParams, ListToolsResult> ListToolsFilter(
+        McpRequestHandler<ListToolsRequestParams, ListToolsResult> next) =>
+        async (context, cancellationToken) =>
+        {
+            var result = await next(context, cancellationToken);
+            var services = context.Server.Services;
+            var caller = McpCallerPrincipal.FromServer(context.Server);
+            var visible = await AgentMandateGuard.VisibleToolsAsync(caller,
+                result.Tools.Select(t => (t.Name, RiskOf(services, t.Name))),
+                tenantId => FindTenantRepositoryAsync(services, tenantId), () => CkCache(services));
+            if (visible == null)
+            {
+                return result;
+            }
+
+            var total = result.Tools.Count;
+            result.Tools = result.Tools.Where(t => visible.Contains(t.Name)).ToList();
+            services?.GetService<ILoggerFactory>()?.CreateLogger(typeof(AgentMandateFilter).FullName!).LogInformation(
+                "Agent tool list: {Listed} of {Total} tools listed for the agent caller (client {ClientId}, run {RunId}, tenant {TenantId})",
+                result.Tools.Count, total, caller?.ClientId, caller?.RunId, caller?.TenantId);
+            return result;
+        };
 
     /// <summary>
     ///     The name under which a <c>resources/read</c> is judged. No mandate grants resources: an agent's client and every

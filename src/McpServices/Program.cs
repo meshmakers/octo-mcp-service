@@ -116,6 +116,7 @@ try
     // AB#8480: proposals of interactive agent runs (ActionRecord on system sessions) and the confirm-token path.
     builder.Services.AddSingleton<IAgentProposalStore, AgentProposalStore>();
     builder.Services.AddSingleton<AgentProposalFlow>();
+    builder.Services.AddSingleton<IAgentPipelineValidator, AgentPipelineValidator>();
     builder.Services.AddTransient<ITenantResolutionService, TenantResolutionService>();
     builder.Services.AddSingleton<IOctoServiceClientFactory, OctoServiceClientFactory>();
     // The one-time transfer key lifetime comes from Mcp:FileTransferKeyLifetime (validated at start).
