@@ -148,6 +148,8 @@ internal sealed class AgentDeployOutcomeRecorder(
                 report = await readReport(deploy.TenantId, deploy.WorkloadRtId, deploy.WorkloadCkTypeId,
                     cancellationToken);
                 read = true;
+                // Only a failure of the last read can be blamed for the missing version.
+                readFailed = false;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
