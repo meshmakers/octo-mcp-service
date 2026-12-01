@@ -452,6 +452,51 @@ public class AgentArgumentConstraintsTests
         ShouldBeRefused(await DeployAsync(AppId), "a linked pin that cannot be read fails closed");
     }
 
+    // ---- pinned text: only line endings are normalised (AB#10273, lane check of the 1.4.1 ValuesYaml pin) ------------
+
+    private const string SeededValues = "clientId: octo-data-app\nadminPanelUri: '{{service.platformServices}}'";
+
+    private static string ValuesPin(string pinned) => JsonSerializer.Serialize(new
+    {
+        arguments = new { workloadId = AppId },
+        entity = new
+        {
+            idArgument = "workloadId",
+            ckTypeId = ApplicationType,
+            attributes = new Dictionary<string, object?> { ["ValuesYaml"] = pinned }
+        }
+    });
+
+    [Theory]
+    // The 1.4.1 pin was a YAML `|` block ("...\n"); the platform stores the seeded text without the trailing newline.
+    [InlineData(SeededValues + "\n", SeededValues)]
+    [InlineData(SeededValues, SeededValues + "\n\n")]
+    [InlineData(SeededValues, "clientId: octo-data-app\r\nadminPanelUri: '{{service.platformServices}}'\r\n")]
+    [InlineData(SeededValues + "\r\n", SeededValues)]
+    public async Task PinnedText_DiffersOnlyInLineEndings_IsAdmitted(string pinned, string stored)
+    {
+        GivenBuilder(ValuesPin(pinned));
+        GivenApplication(change: a => a.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String, stored));
+
+        (await DeployAsync(AppId)).Code.Should().Be(AgentMandateGuard.ProposeRequired);
+    }
+
+    // Leading or trailing whitespace of a stored text cannot differ: RtEntity trims a string attribute when it is set
+    // (that is also why the stored ValuesYaml lost the seed's trailing newline). Inner differences must refuse.
+    [Theory]
+    [InlineData("clientId: octo-data-app\n\nadminPanelUri: '{{service.platformServices}}'")]
+    [InlineData("clientId:  octo-data-app\nadminPanelUri: '{{service.platformServices}}'")]
+    [InlineData("clientId: octo-data-app \nadminPanelUri: '{{service.platformServices}}'")]
+    [InlineData("clientId: octo-data-app\nadminPanelUri: '{{service.platformServices}}'\nextra: 1")]
+    [InlineData("clientId: octo-data-app\radminPanelUri: '{{service.platformServices}}'")]
+    public async Task PinnedText_WithAnyOtherDifference_IsRefused(string stored)
+    {
+        GivenBuilder(ValuesPin(SeededValues + "\n"));
+        GivenApplication(change: a => a.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String, stored));
+
+        ShouldBeRefused(await DeployAsync(AppId), "only CRLF and trailing newlines are normalised, nothing else");
+    }
+
     // ---- an unconstrained grant of the same tool is not narrowed ------------------------------------------------------
 
     [Fact]

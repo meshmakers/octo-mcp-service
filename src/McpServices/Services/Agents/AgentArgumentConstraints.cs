@@ -585,7 +585,9 @@ internal static class AgentArgumentConstraints
 
         return expected.ValueKind switch
         {
-            JsonValueKind.String => actual is string s && string.Equals(s, expected.GetString(), StringComparison.Ordinal),
+            JsonValueKind.String => actual is string s &&
+                                    string.Equals(NormalizeText(s), NormalizeText(expected.GetString()!),
+                                        StringComparison.Ordinal),
             JsonValueKind.True or JsonValueKind.False => actual is bool b && b == expected.GetBoolean(),
             JsonValueKind.Number => actual != null && !(actual is bool) &&
                                     decimal.TryParse(Convert.ToString(actual, CultureInfo.InvariantCulture),
@@ -594,6 +596,14 @@ internal static class AgentArgumentConstraints
             _ => false
         };
     }
+
+    /// <summary>
+    ///     AB#10273: a pinned text compares exactly except for line endings: CRLF becomes LF and the trailing newlines
+    ///     are dropped on both sides. The platform stores a seeded YAML block without its trailing newline, so a pin
+    ///     written as a <c>|</c> block ("...\n") refused the untouched seeded value. Every other character, leading and
+    ///     inner whitespace included, still counts.
+    /// </summary>
+    internal static string NormalizeText(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n');
 
     private static bool JsonEquals(JsonElement expected, JsonElement actual) =>
         expected.ValueKind == actual.ValueKind && expected.ValueKind switch

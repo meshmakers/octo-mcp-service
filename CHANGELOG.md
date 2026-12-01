@@ -19,6 +19,10 @@
   the System Builder's `deploy_workload` (System.Ai.Builder 1.4.2) is refused when the URL of the Helm repository the
   data app links was rewritten (the repository is a tenant entity, writable until AB#10274 A). An unreadable linked
   pin admits nothing.
+- **A pinned text ignores only line-ending differences (AB#10273).** The platform stores a string attribute trimmed,
+  so a pin written as a YAML `|` block ("...\n", System.Ai.Builder 1.4.1's ValuesYaml) refused the untouched seeded
+  data app on every fresh tenant. Pinned and stored text now compare with CRLF as LF and without trailing newlines on
+  both sides; every other difference still refuses.
 - **Argument constraints of a tool grant are enforced (AB#10273).** `AgentMandateGuard` checks a grant's
   `argumentConstraints` at call time and when a confirm token runs a proposal: an `arguments` part (each named argument
   must equal its value) and an `entity` part (the entity named by an argument is re-read as the system; pinned
