@@ -438,7 +438,9 @@ internal static class AgentProposals
         pinned.PinnedValues.TryGetValue("ChartName", out var name) && name.Length > 0
             ? pinned.PinnedValues.TryGetValue("ChartVersion", out var version) && version.Length > 0
                 ? $"chart {name} {version}"
-                : $"chart {name}"
+                : pinned.PinnedValues.ContainsKey("ChartVersion")
+                    ? $"chart {name}, newest version"
+                    : $"chart {name}"
             : null;
 
     /// <summary>The risk name of a risk level.</summary>
