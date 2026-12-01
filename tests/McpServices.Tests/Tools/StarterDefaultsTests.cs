@@ -128,6 +128,23 @@ public class StarterDefaultsTests
         _workloads.Add(app);
     }
 
+    [Fact]
+    public async Task MoreWorkloadsThanOnePage_AreNotTheFreshShape()
+    {
+        // AB#10273 (Kassandra round 1): a workload beyond the page could be a second adapter; a full page is never fresh.
+        GivenSite(Cloud);
+        GivenWorkload();
+        for (var i = 0; i < StarterDefaults.MaxWorkloads; i++)
+        {
+            GivenApplication();
+        }
+
+        var state = await Read();
+
+        state.IsFreshShape.Should().BeFalse();
+        state.Adapter.Should().BeNull();
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

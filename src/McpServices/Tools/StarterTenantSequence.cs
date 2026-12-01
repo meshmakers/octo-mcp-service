@@ -947,7 +947,8 @@ internal static class StarterTenantSequence
                 throw new BudgetUsedUpException(DeployStep);
             }
 
-            // The controller's rule (StarterDeploymentService): one Cloud site, exactly one workload on it, an adapter.
+            // The controller's rule (StarterDeploymentService, AB#10273): one Cloud site with exactly one adapter and
+            // otherwise only Undeployed applications seeded by a System.* blueprint.
             if (!defaults.IsFreshShape)
             {
                 steps.Add(Skipped(DeployStep,

@@ -89,7 +89,10 @@ internal static partial class PipelineNodeHeuristic
 
     private static string? Visit(YamlNode node, string? key, int depth, HashSet<YamlNode> visited)
     {
-        if (!visited.Add(node))
+        // Only mappings and sequences are visited once (an alias cycle would never end). A scalar is checked under
+        // every key it appears under: an alias "type: *n" of a scalar first seen under another key must still be
+        // checked as a node type (AB#10273, Kassandra round 1).
+        if (node is not YamlScalarNode && !visited.Add(node))
         {
             return null;
         }

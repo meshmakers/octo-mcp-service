@@ -118,6 +118,19 @@ internal sealed partial class AgentProposalFlow(
             return NotProposable("it names another tenant than the run's");
         }
 
+        // AB#10273: an inline runtime model is stored in the proposal as it was sent. The secret checks above see only
+        // entityData, so inline content is proposable only when a runtimeModel constraint admitted it (type and role
+        // allow-list, read and checked by the guard); without one, the file could carry a secret attribute in clear text.
+        if (string.Equals(toolName, ImportRuntimeModelTool, StringComparison.Ordinal) && decision.RuntimeModel == null &&
+            arguments != null && arguments.TryGetValue(InlineContentArgument, out var inline) &&
+            inline.ValueKind != JsonValueKind.Null &&
+            !(inline.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(inline.GetString())))
+        {
+            return NotProposable(
+                "inline runtime model content is proposable only under a runtimeModel constraint, because the file " +
+                "could carry secret values, which are never stored in a proposal");
+        }
+
         if (shape.Changes.Count > 0 && shape.CkTypeId != null)
         {
             var secretAttributes = await secretPaths(shape.CkTypeId, shape.Changes.Select(c => c.Attribute).ToList(),
@@ -461,6 +474,12 @@ internal sealed partial class AgentProposalFlow(
         before?.Values.TryGetValue("name", out var name) == true && name is JsonValue v && v.ToString() is { Length: > 0 } s
             ? s
             : rtId;
+
+    /// <summary>The tool whose inline content needs a runtimeModel constraint to be proposable (AB#10273).</summary>
+    internal const string ImportRuntimeModelTool = "import_runtime_model";
+
+    /// <summary>The inline runtime model argument of <see cref="ImportRuntimeModelTool" />.</summary>
+    internal const string InlineContentArgument = "content";
 
     /// <summary>The call's <c>transferId</c> argument (an uploaded file), or null.</summary>
     internal static string? TransferIdOf(IReadOnlyDictionary<string, JsonElement>? arguments) =>

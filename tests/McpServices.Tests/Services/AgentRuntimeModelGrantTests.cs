@@ -431,6 +431,14 @@ public class AgentRuntimeModelGrantTests
     }
 
     [Fact]
+    public void Heuristic_ChecksAnAliasedScalarUnderEveryKey()
+    {
+        // The forbidden node name is first seen under 'description', then aliased into 'type'.
+        PipelineNodeHeuristic.FindRefusal("description: &n ExecuteCSharp@1\ntransformations:\n  - type: *n\n")
+            .Should().NotBeNull("an aliased scalar is checked under the key it is used under");
+    }
+
+    [Fact]
     public void Constraint_RuntimeModelWithUnknownKey_IsUnreadable() =>
         AgentArgumentConstraints.Parse("""{"runtimeModel":{"contentArgument":"content","types":["A/B"],"x":1}}""")
             .Error.Should().NotBeNull();

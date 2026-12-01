@@ -1085,6 +1085,23 @@ public class AgentProposalFlowTests
         _executions.Should().Be(0);
     }
 
+    /// <summary>
+    ///     AB#10273 (Kassandra round 1): inline runtime model content without a runtimeModel constraint could carry a
+    ///     secret attribute, and the proposal stores the call as sent; such a call is refused and nothing is stored.
+    /// </summary>
+    [Fact]
+    public async Task InlineRuntimeModel_WithoutRuntimeModelConstraint_IsRefused_AndNotStored()
+    {
+        var args = AgentRuntimeModelGrantTests.ImportArgs(AgentRuntimeModelGrantTests.Model());
+
+        var result = await Flow.ProposeAsync(RunToken(), "import_runtime_model", McpRiskLevel.Medium, args,
+            ProposeRequired, Reader, NoSecretParameters, NoSecretPaths, CancellationToken.None, UploadReader);
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain("runtimeModel constraint");
+        _store.Records.Should().BeEmpty();
+    }
+
     // ---- fakes -----------------------------------------------------------------------------------------------------
 
     private sealed class FakeTime(DateTimeOffset now) : TimeProvider

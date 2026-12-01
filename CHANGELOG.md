@@ -12,7 +12,10 @@
   constraints works as before. The proposal card of a call admitted through a pinned entity names that entity with its
   pinned values (Application, chart and version), and the entity is the proposal's affected entity for the stale check.
   Used by the System Builder's `deploy_workload` grant (System.Ai.Builder 1.4.0). Remaining risk, closed in AB#10274: a
-  confirmed builder pipeline running without a caller could still write the Application; the pin prevents deploying it.
+  confirmed builder pipeline running without a caller could still write the Application; the pin prevents deploying it
+  while a pinned attribute (chart, version, repository link, image keys, cluster secrets) is changed. Other attributes
+  (Hostname, IngressEnabled, a Values override without an image key) are not pinned; the controller refuses a hostname
+  of another tenant (AB#10305).
 - **The builder creates and deploys its pipelines (AB#10273).** `import_runtime_model` takes the runtime model inline as
   `content` (YAML, or JSON with `format: json`, at most 1 MiB) next to an upload; the inline file passes the same
   knowledge-page check. Two more constraint parts: `runtimeModel` (an allow-list of entity types and associations of an

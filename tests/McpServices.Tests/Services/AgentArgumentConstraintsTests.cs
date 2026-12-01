@@ -92,6 +92,28 @@ public class AgentArgumentConstraintsTests
         decision.Code.Should().Be(AgentMandateGuard.ArgumentConstraintViolated, because);
     }
 
+    // ---- Tyr condition 5: the builder cannot change the chart version or write the entity -------------------------------
+
+    [Theory]
+    [InlineData("update_workload_chart_version", "workloadId")]
+    [InlineData("update_entity", "rtId")]
+    [InlineData("create_entity", "ckTypeId")]
+    public async Task ToolsThatWriteTheApplication_AreNotGranted_ToTheBuilder(string tool, string argument)
+    {
+        // The builder's grants as seeded (System.Ai.Builder 1.4.0): deploy_workload pinned, import_runtime_model and
+        // deploy_pipeline constrained; no tool that writes the Application, its version or its links.
+        GivenBuilder(null, ("import_ck_model", High, null), ("import_runtime_model", 1, null), ("deploy_pipeline", High, null));
+        _app = GivenApplication();
+
+        var decision = await CheckAsync(new Dictionary<string, JsonElement>
+        {
+            [argument] = JsonSerializer.SerializeToElement(AppId)
+        }, tool, McpRiskLevel.High);
+
+        decision.Allowed.Should().BeFalse();
+        decision.Code.Should().Be(AgentMandateGuard.ToolNotGranted);
+    }
+
     // ---- the seeded Application, untouched -----------------------------------------------------------------------------
 
     [Fact]

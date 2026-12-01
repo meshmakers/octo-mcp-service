@@ -135,10 +135,13 @@ internal static class StarterDefaults
         // type is abstract and the repository returns the concrete adapters and applications (as in the controller).
         var workloads = (await repository.GetRtAssociationTargetsAsync(session, site.RtId, siteTypeId,
             new RtCkId<CkAssociationRoleId>(HostsRole), new RtCkId<CkTypeId>(WorkloadType), GraphDirections.Inbound,
-            null, RtEntityQueryOptions.Create(), 0, MaxWorkloads)).Items.ToList();
+            null, RtEntityQueryOptions.Create(), 0, MaxWorkloads + 1)).Items.ToList();
         var adapterType = new RtCkId<CkTypeId>(AdapterType);
         var adapters = workloads.Where(w => Equals(w.CkTypeId, adapterType)).ToList();
-        var adapter = adapters.Count == 1 && workloads.Where(w => !Equals(w.CkTypeId, adapterType)).All(IsSeededIdleApplication)
+        // A full page (more than MaxWorkloads) is never fresh: an unread workload could be a second adapter or a
+        // tenant-made application the controller sees (it reads all) - judge only a complete list.
+        var adapter = workloads.Count <= MaxWorkloads && adapters.Count == 1 &&
+                      workloads.Where(w => !Equals(w.CkTypeId, adapterType)).All(IsSeededIdleApplication)
             ? ToEntity(adapters[0])
             : null;
 
