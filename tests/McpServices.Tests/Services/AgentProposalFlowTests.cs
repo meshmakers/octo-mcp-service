@@ -1118,6 +1118,37 @@ public class AgentProposalFlowTests
         _store.Records.Should().BeEmpty();
     }
 
+    /// <summary>
+    ///     AB#10305 follow-up (Kassandra): the pinned rtId with another type, or changes or a type without a target next to
+    ///     a pinned deploy, are refused as well; the card is always the pinned one.
+    /// </summary>
+    [Theory]
+    [InlineData("sameIdOtherType")]
+    [InlineData("typeWithEntityData")]
+    public async Task PinnedDeploy_WithTheSameIdButAnotherTypeOrWithChanges_IsRefused(string variant)
+    {
+        var args = DeployArgs();
+        if (variant == "sameIdOtherType")
+        {
+            args["rtId"] = JsonSerializer.SerializeToElement(AppId);
+            args["ckTypeId"] = JsonSerializer.SerializeToElement("System.Communication/Pipeline");
+        }
+        else
+        {
+            args["ckTypeId"] = JsonSerializer.SerializeToElement("System.Communication/Application");
+            args["entityData"] = JsonSerializer.SerializeToElement(new[]
+            {
+                new { ckTypeId = "System.Communication/Application", attributes = new[] { new { attributeName = "Hostname", value = "x.example.test" } } }
+            });
+        }
+
+        var result = await Flow.ProposeAsync(RunToken(), "deploy_workload", McpRiskLevel.High, args,
+            PinnedDecision(), Reader, NoSecretParameters, NoSecretPaths, CancellationToken.None);
+
+        Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        _store.Records.Should().BeEmpty();
+    }
+
     /// <summary>AB#10305 follow-up: decoy target arguments next to an admitted runtime model are refused.</summary>
     [Fact]
     public async Task RuntimeModelImport_WithADecoyTarget_IsRefused_AndNotStored()
@@ -1134,6 +1165,7 @@ public class AgentProposalFlowTests
             CancellationToken.None, UploadReader);
 
         Code(result).Should().Be(AgentMandateGuard.ProposeRequired);
+        Text(result).Should().Contain("next to the runtime model its grant admitted");
         _store.Records.Should().BeEmpty();
     }
 

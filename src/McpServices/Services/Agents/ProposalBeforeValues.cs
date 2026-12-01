@@ -83,7 +83,28 @@ internal static class ProposalBeforeValues
             return null;
         }
 
-        return attributes
+        // AB#10305 follow-up: an entry with a '/' is a CK attribute id (an inline runtime model sets attributes by id,
+        // and an id can differ from the name); it is resolved to its name first, and an id the type does not have makes
+        // the whole answer unknown (null, fail closed). Plain entries are attribute paths by name, as before.
+        var paths = new List<string>();
+        foreach (var attribute in attributes)
+        {
+            if (!attribute.Contains('/'))
+            {
+                paths.Add(attribute);
+                continue;
+            }
+
+            var name = SecretAttributePaths.AttributeNameForId(ckCache, repository.TenantId, type.FullId, attribute);
+            if (name == null)
+            {
+                return null;
+            }
+
+            paths.Add(name);
+        }
+
+        return paths
             .Where(attribute => SecretAttributePaths.MayCarrySecret(ckCache, repository.TenantId, type.FullId, attribute))
             .ToList();
     };

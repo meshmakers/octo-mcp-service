@@ -35,8 +35,9 @@ internal sealed record RuntimeModelSpec(string ContentArgument, IReadOnlySet<str
 /// <param name="RtId">The entity's runtime id.</param>
 /// <param name="CkTypeId">Its type (runtime id).</param>
 /// <param name="Name">Its display name.</param>
-/// <param name="AttributeNames">The names of the attributes the file sets on the entity (AB#10305 follow-up: the
-///     proposal refuses a file that sets a secret attribute, because the file is stored as sent).</param>
+/// <param name="AttributeNames">The CK attribute ids (runtime ids, <c>Model/AttributeId</c>) the file sets on the entity
+///     (AB#10305 follow-up: the proposal resolves them on the type and refuses a secret or an unknown one, because the
+///     file is stored as sent).</param>
 internal sealed record AgentRuntimeModelEntity(string RtId, string CkTypeId, string Name,
     IReadOnlyList<string>? AttributeNames = null);
 
@@ -321,8 +322,7 @@ internal static class AgentRuntimeModelCheck
 
             var attributeNames = (entity.Attributes ?? [])
                 .Select(a => RuntimeIdOf(a.Id?.ToString()) ?? a.Id?.ToString() ?? string.Empty)
-                .Select(id => id.Contains('/') ? id[(id.LastIndexOf('/') + 1)..] : id)
-                .Where(n => n.Length > 0)
+                .Where(id => id.Length > 0)
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
             summary.Add(new AgentRuntimeModelEntity(entity.RtId.ToString(), type, NameOf(entity), attributeNames));

@@ -134,10 +134,20 @@ internal sealed partial class AgentProposalFlow(
         // AB#10305 follow-up: a call admitted through a pinned entity or a runtime-model allow-list names exactly that
         // entity or that file on the card and in the stale binding. Extra arguments that name another target (a decoy
         // rtId/ckTypeId or entityData the tool ignores) would replace them, so such a call is refused.
-        if (decision.Pinned is { } pin && shape.Target is { } named &&
-            !string.Equals(named.RtId, pin.RtId, StringComparison.Ordinal))
+        if (decision.Pinned is { } pin)
         {
-            return NotProposable("it names another entity than the one its grant pins");
+            if (shape.Target is { } named &&
+                !(string.Equals(named.RtId, pin.RtId, StringComparison.Ordinal) &&
+                  string.Equals(AgentRuntimeModelCheck.RuntimeIdOf(named.CkTypeId) ?? named.CkTypeId,
+                      AgentRuntimeModelCheck.RuntimeIdOf(pin.CkTypeId) ?? pin.CkTypeId, StringComparison.Ordinal)))
+            {
+                return NotProposable("it names another entity than the one its grant pins");
+            }
+
+            if (shape.Changes.Count > 0 || (shape.Target == null && shape.CkTypeId != null))
+            {
+                return NotProposable("it carries changes or a type next to the entity its grant pins");
+            }
         }
 
         if (decision.RuntimeModel != null && (shape.Target != null || shape.Changes.Count > 0))
@@ -215,7 +225,8 @@ internal sealed partial class AgentProposalFlow(
         // AB#10273: a call admitted by a grant that pins an entity (deploy_workload of the seeded Application) names that
         // entity on the card with its pinned values (chart and version), and the entity becomes the proposal's affected
         // entity, so the stale check at confirm refuses it when the entity changed in between.
-        var pinned = target == null ? decision.Pinned : null;
+        // A pinned call names exactly the pinned entity (checked above), so the pinned card is always built.
+        var pinned = decision.Pinned;
         var runtimeModel = target == null && pinned == null ? decision.RuntimeModel : null;
         if (pinned != null)
         {
