@@ -94,9 +94,16 @@ client of the system tenant acting on another tenant (the exemption above) keeps
 client's `writeAccess` admission in every tenant. Construction kit types with a `writeAccess` block admit only the kinds
 or the trusted write channels they list and refuse `Unknown` without a listed channel (message 144): without the kind
 every generic write of, for example, a System.Communication workload (4.22.0: `[Interactive, Client]`) was refused, also
-for people. Tests:
+for people. With the kind the generic tools reach the types that admit it, as GraphQL does for the same token: besides
+the System.Communication workloads and Helm repositories also the System.Ai quality types `AgentDefinitionRelease`,
+`AgentEvalResult`, `AgentIncident`, `AgentQualityMetric` and `AgentQualityPublication` (`Client`). Two types stay closed:
+`AiAgentConfig` and `AiQuotaLimit` (`Interactive`) steer quotas and agent behaviour, so `AiConfigurationWriteRefusal`
+(code `GENERIC_WRITE_REFUSED_AI_CONFIGURATION`) refuses their generic create, update, secret write and delete before a
+session is opened and again on the stored entity's actual type; a person changes them in Studio or through GraphQL.
+KnowledgePage and KnowledgePageVersion stay closed by the knowledge write refusal (`docs/knowledge-write-guards.md`).
+Tests:
 `RuntimeSecurityContextPrincipalKindTests`, `RuntimeTenantGateTests.DirectEngineCallSite_*Session`,
-`UpdateEntity_AgentToken_OpensASessionWithoutPrincipalKind`.
+`UpdateEntity_AgentToken_OpensASessionWithoutPrincipalKind`, `AiConfigurationGenericWriteRefusalTests`.
 
 ### Cross-tenant path
 

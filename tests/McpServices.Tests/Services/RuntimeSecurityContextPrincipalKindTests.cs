@@ -48,6 +48,7 @@ public class RuntimeSecurityContextPrincipalKindTests
     [InlineData("amr", "delegation")]
     [InlineData("amr", "impersonation")]
     [InlineData("http://schemas.microsoft.com/claims/authnmethodsreferences", "delegation")]
+    [InlineData("http://schemas.microsoft.com/claims/authnmethodsreferences", "impersonation")]
     public void ADelegatedOrImpersonatedPersonToken_IsClient(string claimType, string method)
     {
         KindOf(new Claim("sub", "user-42"), new Claim(claimType, method))
@@ -58,6 +59,13 @@ public class RuntimeSecurityContextPrincipalKindTests
     public void APersonTokenWithAnActor_IsClient()
     {
         KindOf(new Claim("sub", "user-42"), new Claim("act", "{\"client_id\":\"pipeline-sa\"}"))
+            .Should().Be(RtPrincipalKind.Client);
+    }
+
+    [Fact]
+    public void APersonTokenWithAMalformedActor_IsClient()
+    {
+        KindOf(new Claim("sub", "user-42"), new Claim("act", "not a client id!"))
             .Should().Be(RtPrincipalKind.Client);
     }
 

@@ -10,7 +10,14 @@
   Construction kit types with a `writeAccess` block refuse a session without a listed kind (message 144); without this,
   System.Communication 4.22.0 (workloads and Helm repositories `[Interactive, Client]`) refused every `create_entity`,
   `update_entity`, `delete_entity` and association write of an Adapter, Application, AdapterPool or Helm repository,
-  also for people. An agent token stays `Unknown` and is refused for such types. Merge before
+  also for people. An agent token stays `Unknown` and is refused for such types. The same mapping opens the generic
+  tools for the System.Ai quality types that admit `Client` (`AgentDefinitionRelease`, `AgentEvalResult`,
+  `AgentIncident`, `AgentQualityMetric`, `AgentQualityPublication`), as GraphQL already does for the same token (no new
+  privilege). `AiAgentConfig` and `AiQuotaLimit` (`Interactive`) stay closed to the generic tools: a new
+  `AiConfigurationWriteRefusal` (code `GENERIC_WRITE_REFUSED_AI_CONFIGURATION`) refuses their create, update, secret
+  write and delete, so an LLM host acting with a person's token gets no new route to raise a quota or change agent
+  configuration while AB#10140 (every signed-in user can raise the AI quota) is open. The knowledge types stay refused
+  by the knowledge write refusal. Merge before
   octo-communication-controller-services `AB#10274` (System.Communication 4.22.0).
 - **An agent sees only the tools its mandate grants (AB#10275).** A `tools/list` filter (`AgentMandateFilter.ListToolsFilter`)
   returns to an agent's client exactly the tools whose call the mandate check would not refuse on grant, risk or the

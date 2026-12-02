@@ -533,6 +533,21 @@ public sealed class RuntimeEntityCrudTools
             };
         }
 
+        // AI quotas and agent configuration are not written over the generic tools (AiConfigurationWriteRefusal).
+        var aiConfigurationRefusal = AiConfigurationWriteRefusal.TryGetRefusal(ckCacheService,
+            tenantRepository.TenantId, rtTypeId);
+        if (aiConfigurationRefusal != null)
+        {
+            return new CreateEntityResponse
+            {
+                IsSuccess = false,
+                ErrorMessage = aiConfigurationRefusal.Value.Message,
+                ErrorCode = AiConfigurationWriteRefusal.Code,
+                ErrorParameters = aiConfigurationRefusal.Value.Parameters,
+                CkTypeId = ckTypeId
+            };
+        }
+
         // The generic create is replaced by a CK method: refuse BEFORE anything is written (no entity, no secret).
         var refusal = GenericCreateRefusal.TryGetRefusal(ckCacheService, tenantRepository.TenantId, fullCkTypeId);
         if (refusal != null)
@@ -781,6 +796,13 @@ public sealed class RuntimeEntityCrudTools
             return KnowledgeUpdateRefusal(knowledgeRefusal.Value, ckTypeId, rtId);
         }
 
+        var aiConfigurationRefusal = AiConfigurationWriteRefusal.TryGetRefusal(ckCacheService,
+            tenantRepository.TenantId, rtTypeId);
+        if (aiConfigurationRefusal != null)
+        {
+            return KnowledgeUpdateRefusal(aiConfigurationRefusal.Value, ckTypeId, rtId, AiConfigurationWriteRefusal.Code);
+        }
+
         // AB#8043: Hidden / MethodOnly / ReadOnly attributes and the identity-owned User fields are never written by an
         // update (clearing a secret is a write too). Checked before the session is opened.
         var accessError = AttributeAccessGuard.FindNotWritable(ckCacheService, tenantRepository.TenantId, rtTypeId,
@@ -838,6 +860,15 @@ public sealed class RuntimeEntityCrudTools
             {
                 await session.AbortTransactionAsync();
                 return KnowledgeUpdateRefusal(actualKnowledgeRefusal.Value, ckTypeId, rtId);
+            }
+
+            var actualAiConfigurationRefusal = AiConfigurationWriteRefusal.TryGetRefusal(ckCacheService,
+                tenantRepository.TenantId, actualTypeId);
+            if (actualAiConfigurationRefusal != null)
+            {
+                await session.AbortTransactionAsync();
+                return KnowledgeUpdateRefusal(actualAiConfigurationRefusal.Value, ckTypeId, rtId,
+                    AiConfigurationWriteRefusal.Code);
             }
 
             if (actualTypeId != null && actualTypeId != rtTypeId)
@@ -1030,6 +1061,13 @@ public sealed class RuntimeEntityCrudTools
             return KnowledgeDeleteRefusal(knowledgeRefusal.Value, ckTypeId, rtId);
         }
 
+        var aiConfigurationRefusal = AiConfigurationWriteRefusal.TryGetRefusal(ckCacheService,
+            tenantRepository.TenantId, rtTypeId);
+        if (aiConfigurationRefusal != null)
+        {
+            return KnowledgeDeleteRefusal(aiConfigurationRefusal.Value, ckTypeId, rtId, AiConfigurationWriteRefusal.Code);
+        }
+
         using var session = await tenantRepository.GetSessionAsync(security.SecurityContext!);
         session.StartTransaction();
 
@@ -1049,6 +1087,15 @@ public sealed class RuntimeEntityCrudTools
             {
                 await session.AbortTransactionAsync();
                 return KnowledgeDeleteRefusal(actualKnowledgeRefusal.Value, ckTypeId, rtId);
+            }
+
+            var actualAiConfigurationRefusal = AiConfigurationWriteRefusal.TryGetRefusal(ckCacheService,
+                tenantRepository.TenantId, existingEntity.CkTypeId?.ToString());
+            if (actualAiConfigurationRefusal != null)
+            {
+                await session.AbortTransactionAsync();
+                return KnowledgeDeleteRefusal(actualAiConfigurationRefusal.Value, ckTypeId, rtId,
+                    AiConfigurationWriteRefusal.Code);
             }
 
             // Optimistic-lock gate — mirrors update_entity. Same contract: abort the
@@ -1844,22 +1891,24 @@ public sealed class RuntimeEntityCrudTools
     internal sealed record ResolvedCkType(string? Error, string RtCkId, string FullId);
 
     private static UpdateEntityResponse KnowledgeUpdateRefusal(
-        (string Message, IReadOnlyDictionary<string, string> Parameters) refusal, string ckTypeId, string rtId) => new()
+        (string Message, IReadOnlyDictionary<string, string> Parameters) refusal, string ckTypeId, string rtId,
+        string code = KnowledgeWriteRefusal.Code) => new()
     {
         IsSuccess = false,
         ErrorMessage = refusal.Message,
-        ErrorCode = KnowledgeWriteRefusal.Code,
+        ErrorCode = code,
         ErrorParameters = refusal.Parameters,
         TypeId = ckTypeId,
         RtId = rtId
     };
 
     private static DeleteEntityResponse KnowledgeDeleteRefusal(
-        (string Message, IReadOnlyDictionary<string, string> Parameters) refusal, string ckTypeId, string rtId) => new()
+        (string Message, IReadOnlyDictionary<string, string> Parameters) refusal, string ckTypeId, string rtId,
+        string code = KnowledgeWriteRefusal.Code) => new()
     {
         IsSuccess = false,
         ErrorMessage = refusal.Message,
-        ErrorCode = KnowledgeWriteRefusal.Code,
+        ErrorCode = code,
         ErrorParameters = refusal.Parameters,
         CkTypeId = ckTypeId,
         RtId = rtId
