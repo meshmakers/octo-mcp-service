@@ -603,6 +603,47 @@ public class StreamDataAggregationToolsTests : TestBase
     }
 
     [Fact]
+    public async Task Downsampling_FixedWidthBuckets_ReturnBucketStartAsUtcWithZ()
+    {
+        var engineBucketStart = new DateTime(2026, 3, 27, 5, 0, 0, DateTimeKind.Unspecified);
+        CaptureDownsampling(
+            Row(engineBucketStart, ("power_avg", 1.0)),
+            Row(engineBucketStart.AddHours(1), ("power_avg", 2.0)));
+        var from = new DateTime(2026, 3, 27, 5, 0, 0, DateTimeKind.Utc);
+
+        var result = await StreamDataAggregationTools.QueryDownsampling(
+            MockServer.Object, ArchiveRtId,
+            aggregations: [new() { Function = AggregationFunctionDto.avg, AttributePath = "Power" }],
+            from: from, to: from.AddHours(2), limit: 2);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.Rows.Select(SerializedBucketStart).Should()
+            .Equal("\"2026-03-27T05:00:00Z\"", "\"2026-03-27T06:00:00Z\"");
+        result.Rows.Select(row => row["avg_Power"]).Should().Equal(1.0, 2.0);
+    }
+
+    [Fact]
+    public async Task Downsampling_LocalDayBins_ReturnBucketStartAsUtcWithZ()
+    {
+        GivenMeterArchive();
+        var gasDayStart = new DateTime(2026, 3, 27, 5, 0, 0, DateTimeKind.Utc);
+        CaptureDownsampling(Row(gasDayStart, ("amountvalue_count", 24L)));
+
+        var result = await StreamDataAggregationTools.QueryDownsampling(
+            MockServer.Object, ArchiveRtId,
+            aggregations: [new() { Function = AggregationFunctionDto.count, AttributePath = "Amount.Value", Alias = "n" }],
+            from: gasDayStart, to: gasDayStart.AddDays(1),
+            timeZone: "Europe/Vienna", binIntervalDays: 1, binOrigin: "06:00");
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.Rows.Select(SerializedBucketStart).Should().Equal("\"2026-03-27T05:00:00Z\"");
+        result.Rows.Select(row => row["n"]).Should().Equal(24L);
+    }
+
+    private static string SerializedBucketStart(Dictionary<string, object?> row) =>
+        System.Text.Json.JsonSerializer.Serialize(row["bucketStart"]);
+
+    [Fact]
     public async Task Downsampling_OnlyBinOrigin_CutsUtcDays()
     {
         CaptureDownsampling();
