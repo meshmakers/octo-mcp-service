@@ -1200,6 +1200,231 @@ public class AgentProposalFlowTests
 
     // ---- fakes -----------------------------------------------------------------------------------------------------
 
+    // ---- AB#10273 (Tyr's condition 2): the installed chart version goes into the ActionRecord -------------------------
+
+    private sealed class RecordingRecorder : IAgentDeployOutcomeRecorder
+    {
+        public List<(string TenantId, string ProposalId, string RtId, string CkTypeId)> Tracked { get; } = [];
+
+        public void Track(string tenantId, string proposalId, string workloadRtId, string workloadCkTypeId,
+            DateTimeOffset confirmedAt) => Tracked.Add((tenantId, proposalId, workloadRtId, workloadCkTypeId));
+    }
+
+    [Fact]
+    public async Task ConfirmedDeploy_IsTracked_ForTheInstalledChartVersion()
+    {
+        var recorder = new RecordingRecorder();
+        var (id, binding) = await ProposeDeployAsync();
+
+        var result = await new AgentProposalFlow(_store, _time, null, recorder).ExecutePinnedAsync(
+            ConfirmToken(binding), "deploy_workload", DeployArgs(), MandateAllowsPropose, Reader, ExecuteOk,
+            CancellationToken.None);
+
+        result.IsError.Should().NotBe(true, Text(result));
+        recorder.Tracked.Should().ContainSingle().Which.Should()
+            .Be((Tenant, id, AppId, "System.Communication/Application"));
+    }
+
+    [Fact]
+    public async Task ConfirmedDeploy_IsTracked_WithTheTimeBeforeTheCallRan()
+    {
+        var recorder = new RecordingTimedRecorder();
+        var (_, binding) = await ProposeDeployAsync();
+        var before = _time.GetUtcNow();
+
+        await new AgentProposalFlow(_store, _time, null, recorder).ExecutePinnedAsync(ConfirmToken(binding),
+            "deploy_workload", DeployArgs(), MandateAllowsPropose, Reader, () =>
+            {
+                _time.Advance(TimeSpan.FromSeconds(30)); // the call itself takes time; the operator may report meanwhile
+                return ExecuteOk();
+            }, CancellationToken.None);
+
+        recorder.ConfirmedAt.Should().Be(before);
+    }
+
+    [Fact]
+    public async Task PinnedDeployOfAnotherWorkloadType_IsNotTracked()
+    {
+        var recorder = new RecordingRecorder();
+        var (id, binding) = await ProposeDeployAsync();
+        var record = _store.Records[id];
+        _store.Records[id] = record with
+        {
+            Payload = record.Payload! with
+            {
+                Affected = [new ProposalAffected(AppId, "System.Communication/Adapter", "Mesh Adapter")]
+            }
+        };
+
+        await new AgentProposalFlow(_store, _time, null, recorder).ExecutePinnedAsync(ConfirmToken(binding),
+            "deploy_workload", DeployArgs(), MandateAllowsPropose, Reader, ExecuteOk, CancellationToken.None);
+
+        recorder.Tracked.Should().BeEmpty("only an Application's report carries the installed version");
+    }
+
+    private sealed class RecordingTimedRecorder : IAgentDeployOutcomeRecorder
+    {
+        public DateTimeOffset? ConfirmedAt { get; private set; }
+
+        public void Track(string tenantId, string proposalId, string workloadRtId, string workloadCkTypeId,
+            DateTimeOffset confirmedAt) => ConfirmedAt = confirmedAt;
+    }
+
+    [Fact]
+    public async Task RefusedOrFailedDeploy_IsNotTracked()
+    {
+        var recorder = new RecordingRecorder();
+        var (_, binding) = await ProposeDeployAsync();
+
+        await new AgentProposalFlow(_store, _time, null, recorder).ExecutePinnedAsync(ConfirmToken(binding),
+            "deploy_workload", DeployArgs(), MandateAllowsPropose, Reader,
+            () => Task.FromResult(new CallToolResult
+            {
+                IsError = true, Content = [new TextContentBlock { Text = "deploy failed" }]
+            }), CancellationToken.None);
+
+        recorder.Tracked.Should().BeEmpty("only an executed deploy installs anything");
+    }
+
+    [Fact]
+    public async Task Recorder_WritesTheInstalledVersion_OntoTheExecutedRecord()
+    {
+        var (id, binding) = await ProposeDeployAsync();
+        (await ConfirmAsync(binding, DeployArgs(), tool: "deploy_workload")).IsError.Should().NotBe(true);
+        var confirmed = _time.GetUtcNow();
+        var recorder = new AgentDeployOutcomeRecorder(_store, (_, _, _, _) =>
+                Task.FromResult<WorkloadDeployReport?>(new WorkloadDeployReport(2, confirmed.AddSeconds(11),
+                    "0.1.261201005", "octo-mesh-demo-app", null)),
+            _time);
+
+        await recorder.RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+            "System.Communication/Application", confirmed), CancellationToken.None);
+
+        var record = _store.Records[id];
+        record.Status.Should().Be(AgentProposals.StatusExecuted);
+        record.Payload!.InstalledChartVersion.Should().Be("0.1.261201005");
+        record.Payload.OutcomeSummary.Should().Be("Executed; installed chart octo-mesh-demo-app 0.1.261201005");
+    }
+
+    [Fact]
+    public async Task Recorder_WithoutAReportInTime_SaysSo_AndRecordsNoVersion()
+    {
+        var (id, binding) = await ProposeDeployAsync();
+        (await ConfirmAsync(binding, DeployArgs(), tool: "deploy_workload")).IsError.Should().NotBe(true);
+        // The confirm lies further back than the timeout, so the first Pending read ends the wait.
+        var confirmed = _time.GetUtcNow() - AgentDeployOutcomeRecorder.Timeout - TimeSpan.FromSeconds(1);
+        var recorder = new AgentDeployOutcomeRecorder(_store, (_, _, _, _) =>
+                Task.FromResult<WorkloadDeployReport?>(new WorkloadDeployReport(1, null, null, "octo-mesh-demo-app",
+                    null)),
+            _time);
+
+        await recorder.RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+            "System.Communication/Application", confirmed), CancellationToken.None);
+
+        _store.Records[id].Payload!.InstalledChartVersion.Should().BeNull();
+        _store.Records[id].Payload!.OutcomeSummary.Should().Contain("no installed chart version within 120 s");
+    }
+
+    // Kassandra round 1 (set 2): the record-side abuse cases of the recorder.
+
+    private async Task<(string Id, DateTimeOffset Confirmed)> ExecutedDeployAsync()
+    {
+        var (id, binding) = await ProposeDeployAsync();
+        (await ConfirmAsync(binding, DeployArgs(), tool: "deploy_workload")).IsError.Should().NotBe(true);
+        return (id, _time.GetUtcNow());
+    }
+
+    private AgentDeployOutcomeRecorder RecorderReading(params WorkloadDeployReport?[] reports)
+    {
+        var next = 0;
+        return new AgentDeployOutcomeRecorder(_store, (_, _, _, _) =>
+                Task.FromResult(reports[Math.Min(next++, reports.Length - 1)]),
+            _time, pollInterval: TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task Recorder_PollsUntilThisDeploysReport_SkippingPendingAndThePreviousDeploy()
+    {
+        var (id, confirmed) = await ExecutedDeployAsync();
+        var recorder = RecorderReading(
+            new WorkloadDeployReport(1, confirmed.AddMinutes(-5), "0.1.1", "octo-mesh-demo-app", null),
+            new WorkloadDeployReport(2, confirmed.AddMinutes(-5), "0.1.1", "octo-mesh-demo-app", null),
+            new WorkloadDeployReport(2, confirmed.AddSeconds(9), "0.1.2", "octo-mesh-demo-app", null));
+
+        await recorder.RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+            AgentDeployOutcomeRecorder.ApplicationType, confirmed), CancellationToken.None);
+
+        _store.Records[id].Payload!.InstalledChartVersion.Should().Be("0.1.2", "the previous deploy's 0.1.1 never counts");
+    }
+
+    [Fact]
+    public async Task Recorder_LeavesStatusAndDecidedByAlone_AndRetriesAVersionConflict()
+    {
+        var (id, confirmed) = await ExecutedDeployAsync();
+        var before = _store.Records[id];
+        _store.FailNextUpdate = true;
+
+        await RecorderReading(new WorkloadDeployReport(2, confirmed.AddSeconds(5), "0.1.2", "octo-mesh-demo-app", null))
+            .RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+                AgentDeployOutcomeRecorder.ApplicationType, confirmed), CancellationToken.None);
+
+        var after = _store.Records[id];
+        after.Payload!.InstalledChartVersion.Should().Be("0.1.2", "a version conflict is retried");
+        after.Status.Should().Be(AgentProposals.StatusExecuted);
+        after.DecidedBy.Should().Be(before.DecidedBy);
+        after.Payload.ExecutingBy.Should().Be(before.Payload!.ExecutingBy);
+    }
+
+    [Fact]
+    public async Task Recorder_NeverWritesOntoARecordThatIsNotExecuted()
+    {
+        var (id, confirmed) = await ExecutedDeployAsync();
+        _store.Records[id] = _store.Records[id] with { Status = AgentProposals.StatusRefused };
+        var payload = _store.Records[id].Payload;
+
+        await RecorderReading(new WorkloadDeployReport(2, confirmed.AddSeconds(5), "0.1.2", "octo-mesh-demo-app", null))
+            .RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+                AgentDeployOutcomeRecorder.ApplicationType, confirmed), CancellationToken.None);
+
+        _store.Records[id].Payload.Should().BeSameAs(payload);
+        _store.Records[id].Status.Should().Be(AgentProposals.StatusRefused);
+    }
+
+    [Fact]
+    public async Task Recorder_AFailedReadIsRetried_AndThisDeploysReportIsRecorded()
+    {
+        var (id, confirmed) = await ExecutedDeployAsync();
+        var calls = 0;
+        var recorder = new AgentDeployOutcomeRecorder(_store, (_, _, _, _) =>
+                ++calls == 1
+                    ? throw new InvalidOperationException("database hiccup")
+                    : Task.FromResult<WorkloadDeployReport?>(new WorkloadDeployReport(2, confirmed.AddSeconds(7),
+                        "0.1.2", "octo-mesh-demo-app", null)),
+            _time, pollInterval: TimeSpan.Zero);
+
+        await recorder.RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+            AgentDeployOutcomeRecorder.ApplicationType, confirmed), CancellationToken.None);
+
+        calls.Should().Be(2);
+        _store.Records[id].Payload!.InstalledChartVersion.Should().Be("0.1.2");
+    }
+
+    [Fact]
+    public async Task Recorder_AFailedReadIsRetried_AndAPersistentFailureIsNamed()
+    {
+        var (id, _) = await ExecutedDeployAsync();
+        var confirmed = _time.GetUtcNow() - AgentDeployOutcomeRecorder.Timeout - TimeSpan.FromSeconds(1);
+        var recorder = new AgentDeployOutcomeRecorder(_store,
+            (_, _, _, _) => throw new InvalidOperationException("database unavailable"), _time,
+            pollInterval: TimeSpan.Zero);
+
+        await recorder.RecordAsync(new AgentDeployOutcomeRecorder.TrackedDeploy(Tenant, id, AppId,
+            AgentDeployOutcomeRecorder.ApplicationType, confirmed), CancellationToken.None);
+
+        _store.Records[id].Payload!.InstalledChartVersion.Should().BeNull();
+        _store.Records[id].Payload!.OutcomeSummary.Should().Contain("could not be read");
+    }
+
     private sealed class FakeTime(DateTimeOffset now) : TimeProvider
     {
         private DateTimeOffset _now = now;

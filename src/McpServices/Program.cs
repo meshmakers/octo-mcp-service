@@ -10,6 +10,7 @@ using Meshmakers.Octo.Backend.McpServices.Services.Agents;
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Extensions;
 using Meshmakers.Octo.Runtime.Engine.CrateDb.Configuration;
@@ -116,6 +117,12 @@ try
     // AB#8480: proposals of interactive agent runs (ActionRecord on system sessions) and the confirm-token path.
     builder.Services.AddSingleton<IAgentProposalStore, AgentProposalStore>();
     builder.Services.AddSingleton<AgentProposalFlow>();
+    // AB#10273 (Tyr's condition 2): records the chart version the operator installed for a confirmed deploy_workload.
+    builder.Services.AddSingleton(sp => new AgentDeployOutcomeRecorder(sp.GetRequiredService<IAgentProposalStore>(),
+        AgentDeployOutcomeRecorder.SystemReader(sp.GetRequiredService<ISystemContext>()), TimeProvider.System,
+        sp.GetService<ILogger<AgentDeployOutcomeRecorder>>()));
+    builder.Services.AddSingleton<IAgentDeployOutcomeRecorder>(sp => sp.GetRequiredService<AgentDeployOutcomeRecorder>());
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentDeployOutcomeRecorder>());
     builder.Services.AddSingleton<IAgentPipelineValidator, AgentPipelineValidator>();
     builder.Services.AddTransient<ITenantResolutionService, TenantResolutionService>();
     builder.Services.AddSingleton<IOctoServiceClientFactory, OctoServiceClientFactory>();
