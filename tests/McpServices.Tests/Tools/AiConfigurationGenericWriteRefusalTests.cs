@@ -130,6 +130,68 @@ public class AiConfigurationGenericWriteRefusalTests : TestBase
         VerifyNoSessionOpened();
     }
 
+    [Theory]
+    [MemberData(nameof(ProtectedTypes))]
+    public async Task CreateEntityWithSecrets_AiConfigurationType_IsRefused(string fullId, string runtimeId)
+    {
+        GivenType(fullId);
+
+        var result = await RuntimeEntityCrudTools.CreateEntityWithSecrets(MockServer.Object, fullId,
+            [Item("Limit", "1000000")], [Item("Limit", "1000000")]);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(Code);
+        result.ErrorParameters!["ckTypeId"].Should().Be(runtimeId);
+        VerifyNothingWritten();
+        VerifyNoSessionOpened();
+    }
+
+    [Theory]
+    [MemberData(nameof(ProtectedTypes))]
+    public async Task SetEntitySecrets_AiConfigurationType_IsRefused(string fullId, string runtimeId)
+    {
+        GivenType(fullId);
+        var stored = GivenStoredEntity(runtimeId);
+
+        var result = await RuntimeEntityCrudTools.SetEntitySecrets(MockServer.Object, stored.RtId.ToString(), fullId,
+            [Item("Limit", "1000000")]);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(Code);
+        VerifyNothingWritten();
+        VerifyNoSessionOpened();
+    }
+
+    [Theory]
+    [InlineData("System.Ai-4.16.0/AiQuotaLimit-1")]
+    [InlineData("System.Ai-4.16.0/AiAgentConfig-1")]
+    public async Task CreateEntity_TypeDerivedFromAnAiConfigurationType_IsRefused(string baseFullId)
+    {
+        const string derivedFullId = "Custom-1.0.0/SpecialQuota-1";
+        GivenType(derivedFullId, baseFullId);
+
+        var result = await RuntimeEntityCrudTools.CreateEntity(MockServer.Object, derivedFullId,
+            [Item("Limit", "1000000")]);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(Code);
+        result.ErrorParameters!["ckTypeId"].Should().Be("Custom/SpecialQuota");
+        VerifyNothingWritten();
+    }
+
+    [Fact]
+    public async Task DeleteEntity_ThroughABaseTypeOnAStoredAgentConfig_IsRefusedByTheActualType()
+    {
+        GivenType(BaseFullId);
+        var stored = GivenStoredEntity("System.Ai/AiAgentConfig");
+
+        var result = await RuntimeEntityCrudTools.DeleteEntity(MockServer.Object, BaseFullId, stored.RtId.ToString());
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(Code);
+        VerifyNothingWritten();
+    }
+
     [Fact]
     public async Task UpdateEntity_ThroughABaseTypeOnAStoredQuotaLimit_IsRefusedByTheActualType()
     {

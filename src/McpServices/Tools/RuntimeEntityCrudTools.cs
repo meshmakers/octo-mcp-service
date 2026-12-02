@@ -423,7 +423,8 @@ public sealed class RuntimeEntityCrudTools
         "replaces the generic create is refused with error code GENERIC_CREATE_REPLACED_BY_METHOD (errorParameters " +
         "ckTypeId and methodId): create such entities by calling that method instead. System.Ai KnowledgePage and " +
         "KnowledgePageVersion are refused with error code GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL (errorParameters " +
-        "ckTypeId and tool): write knowledge pages with knowledge_upsert_page.")]
+        "ckTypeId and tool): write knowledge pages with knowledge_upsert_page. " +
+        "System.Ai AiAgentConfig and AiQuotaLimit are refused with GENERIC_WRITE_REFUSED_AI_CONFIGURATION (errorParameters ckTypeId): change them in Studio or through GraphQL.")]
     public static Task<CreateEntityResponse> CreateEntity(
         McpServer server,
         string ckTypeId,
@@ -456,7 +457,8 @@ public sealed class RuntimeEntityCrudTools
         "encrypted server-side and are never returned — the response shows secretIsSet only. A type whose static CK " +
         "method replaces the generic create is refused with error code GENERIC_CREATE_REPLACED_BY_METHOD " +
         "(errorParameters ckTypeId and methodId) and nothing is written: create such entities by calling that method. " +
-        "System.Ai KnowledgePage and KnowledgePageVersion are refused with GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL.")]
+        "System.Ai KnowledgePage and KnowledgePageVersion are refused with GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL. " +
+        "System.Ai AiAgentConfig and AiQuotaLimit are refused with GENERIC_WRITE_REFUSED_AI_CONFIGURATION (errorParameters ckTypeId): change them in Studio or through GraphQL.")]
     public static Task<CreateEntityResponse> CreateEntityWithSecrets(
         McpServer server,
         [Description("Construction Kit type ID of the new entity.")] string ckTypeId,
@@ -682,7 +684,8 @@ public sealed class RuntimeEntityCrudTools
         "leave the stored secret unchanged; use clearSecretAttributes to clear an optional secret. Secret values " +
         "are never returned — entities show secretIsSet instead. System.Ai KnowledgePage and KnowledgePageVersion are " +
         "refused with error code GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL (errorParameters ckTypeId and tool): change " +
-        "pages with knowledge_upsert_page, knowledge_set_status, knowledge_restore_version or knowledge_link.")]
+        "pages with knowledge_upsert_page, knowledge_set_status, knowledge_restore_version or knowledge_link. " +
+        "System.Ai AiAgentConfig and AiQuotaLimit are refused with GENERIC_WRITE_REFUSED_AI_CONFIGURATION (errorParameters ckTypeId): change them in Studio or through GraphQL.")]
     public static Task<UpdateEntityResponse> UpdateEntity(
         McpServer server, string rtId, string ckTypeId, List<AttributeUpdateItem> entityData,
         [Description(
@@ -721,7 +724,8 @@ public sealed class RuntimeEntityCrudTools
         "through records, e.g. 'Endpoints.Token') with a non-empty string value (any non-empty string is an " +
         "ordinary value; use clearSecretAttributes to clear). Other attributes are never touched. " +
         "Values are encrypted server-side and are never returned — the response shows secretIsSet only. System.Ai " +
-        "KnowledgePage and KnowledgePageVersion are refused with GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL.")]
+        "KnowledgePage and KnowledgePageVersion are refused with GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL. " +
+        "System.Ai AiAgentConfig and AiQuotaLimit are refused with GENERIC_WRITE_REFUSED_AI_CONFIGURATION (errorParameters ckTypeId): change them in Studio or through GraphQL.")]
     public static Task<UpdateEntityResponse> SetEntitySecrets(
         McpServer server,
         [Description("Runtime ID (24-hex) of the entity.")] string rtId,
@@ -1008,7 +1012,7 @@ public sealed class RuntimeEntityCrudTools
         "Delete an entity by its runtime ID. System.Ai KnowledgePage and KnowledgePageVersion are not deleted over MCP: " +
         "the call is refused with error code GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL (errorParameters ckTypeId, tool " +
         "'none'). Set an unwanted page to Rejected with knowledge_set_status; a person deletes pages outside MCP " +
-        "(GraphQL or octo-cli).")]
+        "(GraphQL or octo-cli). System.Ai AiAgentConfig and AiQuotaLimit are refused with GENERIC_WRITE_REFUSED_AI_CONFIGURATION (errorParameters ckTypeId): change them in Studio or through GraphQL.")]
     public static async Task<DeleteEntityResponse> DeleteEntity(
         McpServer server,
         string ckTypeId,
