@@ -550,6 +550,76 @@ public class RuntimeTenantGateTests : TestBase
             $"'{callSite}' must open its runtime session as the caller, not as the system");
     }
 
+    /// <summary>
+    ///     The session carries the caller's principal kind: construction kit types with a writeAccess block (for
+    ///     example System.Communication workloads since 4.22.0) admit only the kinds they list and refuse a session
+    ///     without one. A person is Interactive, a client-credentials token Client, an agent token stays Unknown.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SessionOpeningCallSites))]
+    public async Task DirectEngineCallSite_PersonCaller_OpensAnInteractiveSession(
+        string callSite, Func<McpServer, Task> invoke)
+    {
+        GivenStreamDataEnabled();
+        GivenKnowledgeResourceDependencies();
+
+        await invoke(MockServer.Object);
+
+        MockSecureSessionFactory.Verify(
+            f => f.GetSessionAsync(It.Is<RtSecurityContext>(c =>
+                !c.IsSystem && c.PrincipalKind == RtPrincipalKind.Interactive && c.WriteChannel == null)),
+            Times.AtLeastOnce, $"'{callSite}' must open a person's session as Interactive");
+    }
+
+    [Theory]
+    [MemberData(nameof(SessionOpeningCallSites))]
+    public async Task DirectEngineCallSite_ServiceClient_OpensAClientSession(
+        string callSite, Func<McpServer, Task> invoke)
+    {
+        GivenStreamDataEnabled();
+        GivenKnowledgeResourceDependencies();
+        GivenServicePrincipalCaller("octo-ai-worker", DefaultTestTenantId, DefaultCallerRole);
+
+        await invoke(MockServer.Object);
+
+        MockSecureSessionFactory.Verify(
+            f => f.GetSessionAsync(It.Is<RtSecurityContext>(c =>
+                !c.IsSystem && c.SubjectId == "octo-ai-worker" && c.PrincipalKind == RtPrincipalKind.Client)),
+            Times.AtLeastOnce, $"'{callSite}' must open a client-credentials session as Client");
+    }
+
+    [Fact]
+    public async Task UpdateEntity_AgentToken_OpensASessionWithoutPrincipalKind()
+    {
+        GivenRequestPrincipal(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+        [
+            new System.Security.Claims.Claim("client_id", "agent-client"),
+            new System.Security.Claims.Claim("tenant_id", DefaultTestTenantId),
+            new System.Security.Claims.Claim("scope", Meshmakers.Octo.Backend.McpServices.Constants.AgentScope)
+        ], "Bearer")));
+
+        await RuntimeEntityCrudTools.UpdateEntity(MockServer.Object, TestRtId, TestCkTypeId, []);
+
+        MockSecureSessionFactory.Verify(
+            f => f.GetSessionAsync(It.Is<RtSecurityContext>(c =>
+                !c.IsSystem && c.PrincipalKind == RtPrincipalKind.Unknown)),
+            Times.AtLeastOnce, "an agent never counts as a person or a client for writeAccess");
+        MockSecureSessionFactory.Verify(
+            f => f.GetSessionAsync(It.Is<RtSecurityContext>(c => c.PrincipalKind != RtPrincipalKind.Unknown)),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task QueryEntities_CrossTenant_TheShadowSessionKeepsThePersonsKind()
+    {
+        GivenSuccessfulTenantExchange(ForeignTenantId, "shadow-user-in-b", "BReader");
+
+        await RuntimeEntityCrudTools.QueryEntities(MockServer.Object, TestCkTypeId, tenantId: ForeignTenantId);
+
+        MockSecureSessionFactory.Verify(f => f.GetSessionAsync(It.Is<RtSecurityContext>(c =>
+            c.SubjectId == "shadow-user-in-b" && c.PrincipalKind == RtPrincipalKind.Interactive)), Times.Once);
+    }
+
     [Theory]
     [MemberData(nameof(SessionOpeningCallSites))]
     public async Task DirectEngineCallSite_Unauthenticated_OpensNoSession(

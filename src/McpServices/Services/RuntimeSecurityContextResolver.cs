@@ -93,10 +93,13 @@ internal static class RuntimeSecurityContextResolver
         var subjectId = caller.SubjectId;
         var roles = caller.Roles;
         var principalTenantId = caller.TenantId;
+        // The kind of caller (person, service client, agent) goes into every session: construction kit types with a
+        // writeAccess block refuse a session without one (RuntimeSecurityContextPrincipalKind).
+        var principalKind = RuntimeSecurityContextPrincipalKind.Resolve(server, caller);
 
         if (!caller.IsUserPrincipal)
         {
-            return ResolveServicePrincipal(server, caller, resolvedTenantId);
+            return ResolveServicePrincipal(server, caller, resolvedTenantId, principalKind);
         }
 
         // ── Tenant gate for user principals ───────────────────────────────────────────────────
@@ -116,11 +119,11 @@ internal static class RuntimeSecurityContextResolver
             // NEVER RtSecurityContext.System here — the whole point of AB#5030 is that these tools act
             // as the caller.
             return new RuntimeSecurityContextResult(
-                RtSecurityContext.ForUser(subjectId, roles), resolvedTenantId, null);
+                RtSecurityContext.ForUser(subjectId, roles, principalKind), resolvedTenantId, null);
         }
 
         return await ResolveCrossTenantAsync(
-            server, resolvedTenantId, principalTenantId, cancellationToken);
+            server, resolvedTenantId, principalTenantId, principalKind, cancellationToken);
     }
 
     /// <summary>
@@ -152,7 +155,8 @@ internal static class RuntimeSecurityContextResolver
     private static RuntimeSecurityContextResult ResolveServicePrincipal(
         McpServer server,
         McpCallerPrincipal caller,
-        string resolvedTenantId)
+        string resolvedTenantId,
+        RtPrincipalKind principalKind)
     {
         var tokenTenantId = caller.TenantId;
         string reason;
@@ -184,10 +188,17 @@ internal static class RuntimeSecurityContextResolver
         LogServiceTokenDecision(server, caller, resolvedTenantId, allowed, reason);
         McpServiceTokenDecisionMetrics.Record(allowed, reason);
 
+        // The AI service client of the system tenant acting on another tenant keeps no principal kind: its exemption
+        // reaches every tenant, so it must not gain the writeAccess admission of a client there (types restricted to
+        // Client stay refused for it, as before the kind was passed).
+        var sessionKind = reason == ServiceTokenDecisionReason.AiServiceClientOfSystemTenant
+            ? RtPrincipalKind.Unknown
+            : principalKind;
+
         // NEVER RtSecurityContext.System here: the tools act as the calling client with its own roles.
         return allowed
             ? new RuntimeSecurityContextResult(
-                RtSecurityContext.ForUser(caller.SubjectId, caller.Roles), resolvedTenantId, null)
+                RtSecurityContext.ForUser(caller.SubjectId, caller.Roles, sessionKind), resolvedTenantId, null)
             : new RuntimeSecurityContextResult(null, resolvedTenantId, error);
     }
 
@@ -246,6 +257,7 @@ internal static class RuntimeSecurityContextResolver
         McpServer server,
         string resolvedTenantId,
         string principalTenantId,
+        RtPrincipalKind principalKind,
         CancellationToken cancellationToken)
     {
         // The exchange needs the caller's home token as the subject_token; only the session store has it.
@@ -316,7 +328,8 @@ internal static class RuntimeSecurityContextResolver
         var shadowRoles = JwtClaimReader.ReadRoles(exchangedToken);
 
         return new RuntimeSecurityContextResult(
-            RtSecurityContext.ForUser(shadowSubjectId, shadowRoles), resolvedTenantId, null);
+            // The shadow user is the same person (or the same delegated actor) in the target tenant: same kind.
+            RtSecurityContext.ForUser(shadowSubjectId, shadowRoles, principalKind), resolvedTenantId, null);
     }
 
     /// <summary>

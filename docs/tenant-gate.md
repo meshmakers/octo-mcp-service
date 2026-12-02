@@ -76,6 +76,35 @@ caller. **Never throws** — every failure (unresolvable tenant, missing token, 
 failed exchange) comes back as `RuntimeSecurityContextResult.Error` so the "never throw out of a
 tool" rule holds.
 
+### Principal kind of the session
+
+Every context the resolver builds carries the caller's `RtPrincipalKind`
+(`RuntimeSecurityContextPrincipalKind`): `Interactive` for a person's token (subject present), `Client` for a
+client-credentials token (no subject, `client_id`) and for a delegated or impersonated token (`act` claim, `amr`
+`delegation` / `impersonation`), `Unknown` for a token with the agent scope (`octo_agent`) and for a token with
+neither subject nor client. It is the asset repository's mapping (`CallerPrincipalKind`), so a caller is the same
+kind through MCP and GraphQL; the agent rule is the addition: an agent never counts as a person or a client. "Agent"
+means a token with the `octo_agent` scope only. Other automated callers keep the asset repository's mapping: the AI
+service's workspace workers call MCP with a client-credentials token of their own client (scope `octo_api`, no
+`octo_agent`) and count as `Client`, as the same token already does through GraphQL, so they gain no new privilege, only
+the same rights on this path. A pipeline's MCP calls with its service-account token are `Client` too; the communication
+controller's deploy gate requires `UserManagement` for such pipelines (`McpToolCall@1`, `AnthropicAiQuery@1` /
+`LlmQuery@1` with an MCP service account). The cross-tenant shadow session keeps the caller's kind. The AI service
+client of the system tenant acting on another tenant (the exemption above) keeps `Unknown`, so it does not gain a
+client's `writeAccess` admission in every tenant. Construction kit types with a `writeAccess` block admit only the kinds
+or the trusted write channels they list and refuse `Unknown` without a listed channel (message 144): without the kind
+every generic write of, for example, a System.Communication workload (4.22.0: `[Interactive, Client]`) was refused, also
+for people. With the kind the generic tools reach the types that admit it, as GraphQL does for the same token: besides
+the System.Communication workloads and Helm repositories also the System.Ai quality types `AgentDefinitionRelease`,
+`AgentEvalResult`, `AgentIncident`, `AgentQualityMetric` and `AgentQualityPublication` (`Client`). Two types stay closed:
+`AiAgentConfig` and `AiQuotaLimit` (`Interactive`) steer quotas and agent behaviour, so `AiConfigurationWriteRefusal`
+(code `GENERIC_WRITE_REFUSED_AI_CONFIGURATION`) refuses their generic create, update, secret write and delete before a
+session is opened and again on the stored entity's actual type; a person changes them in Studio or through GraphQL.
+KnowledgePage and KnowledgePageVersion stay closed by the knowledge write refusal (`docs/knowledge-write-guards.md`).
+Tests:
+`RuntimeSecurityContextPrincipalKindTests`, `RuntimeTenantGateTests.DirectEngineCallSite_*Session`,
+`UpdateEntity_AgentToken_OpensASessionWithoutPrincipalKind`, `AiConfigurationGenericWriteRefusalTests`.
+
 ### Cross-tenant path
 
 A user homed in tenant A legitimately reaching tenant B goes through the RFC 8693 exchange. Three
