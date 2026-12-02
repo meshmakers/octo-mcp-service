@@ -25,6 +25,15 @@
   serializer and checks it against the builder's grant.
 
 ### Fixed
+- **A starter resume no longer refuses a tenant in its setup window (AB#10256, Feature AB#8452).** The platform's enable
+  creates the default site before the tenant's features show Communication on (on test-2 about a minute apart), so a
+  resume in between was refused as "parked". The resume guard now treats a starter tenant with sites and Communication
+  off as still being set up when its only site is Pending or Deployed (a parked site is Undeployed) or the starter was
+  installed less than `StarterSetupWindow` (5 min) ago; the resume then waits for the platform's enable as before. A
+  tenant parked with `disable_communication` later than that, or without a usable install time, stays refused.
+- **`enable_ai` of the starter does not fail when the platform enables AI at the same moment (AB#10245).** When the AI
+  service refuses the step's own enable but AI is on afterwards (the blueprint capability reconciler enabled it in
+  between), the step is done and names both answers.
 - **Agent proposals bind exactly what the grant admitted (AB#10305 follow-up).** A call admitted through a pinned
   entity (`deploy_workload` of the seeded data app) or a `runtimeModel` allow-list is refused when extra arguments name
   another target (a decoy `rtId`, the pinned `rtId` with another `ckTypeId`, or changes or a type the tool ignores), so
