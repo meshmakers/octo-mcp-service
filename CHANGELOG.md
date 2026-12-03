@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **Breaking (in Enforce): `create_entity`, `update_entity`, `delete_entity` need a writer role (AB#10093).** The tools
+  write with the caller's own security context, so the engine's default writer rule judges them: a principal without a
+  role of the type's writer set gets the engine's refusal (message 178) for types without an enforced data policy; channel
+  writes of the specialised tools (knowledge, agent hosts, decisions) are unchanged. Mode in
+  `DataPermissions:DefaultWriters:Mode` (`AuditOnly` by default in this release). Test `DefaultWriterRoleLessWriteTests`.
+
 - **The generic entity tools act with the caller's principal kind (AB#10274).** `RuntimeSecurityContextResolver`
   puts `Interactive` (a person), `Client` (a client-credentials, delegated or impersonated token) or `Unknown` (an agent
   token, or a token with neither subject nor client) into every runtime session, by the asset repository's mapping.
