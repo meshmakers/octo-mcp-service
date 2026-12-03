@@ -9,7 +9,8 @@
   agent mandate guard refuses with `MandateUnavailable` instead of judging with a mandate GraphQL no longer shows.
   `get_entity_by_id`, `update_entity`, `delete_entity` and `navigate_associations` answer an id stored as another type
   exactly like an unknown id ("not found in type") and neither return nor change it. The same holds for the
-  before-values of an agent's proposal (an agent in Propose mode saw the sibling's Name in the proposal title) and for
+  before-values of an agent's proposal, which also skip archived entities (an agent in Propose mode saw the sibling's
+  Name in the proposal title), and for
   the pinned entity, its linked targets and the Helm repository of a constrained agent grant, which must be live and
   stored as exactly the pinned type. `update_agent` unlinks an archived mandate when it creates the new one, so one
   mandate governs. Tests in `AgentMandateGuardTests`, `AgentArgumentConstraintsTests`, `AgentToolsTests` and

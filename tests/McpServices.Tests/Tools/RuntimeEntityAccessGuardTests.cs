@@ -831,6 +831,49 @@ public class RuntimeEntityAccessGuardTests : TestBase
     }
 
     [Fact]
+    public async Task ProposalBeforeReader_StoredTypeOrBaseType_ReadsTheEntity()
+    {
+        // Control for the reader tests (Kassandra round 2): with the stored type or its base the reader finds the entity,
+        // so the sibling and archived tests fail on the type and archive checks, not on an early exit.
+        var user = GivenStoredUser();
+        var reader = Meshmakers.Octo.Backend.McpServices.Services.Agents.ProposalBeforeValues.For(MockServer.Object);
+
+        foreach (var typeId in new[] { UserFullId, BaseFullId })
+        {
+            var before = await reader(user.RtId.ToString(), typeId, ["Name"], null);
+
+            before.Exists.Should().BeTrue(typeId);
+            Json(before).Should().Contain("Test User");
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ProposalBeforeReader_ArchivedEntity_ShowsNothing_LikeAnUnknownId(bool archivedDate, bool archivedState)
+    {
+        var user = GivenStoredUser();
+        if (archivedDate)
+        {
+            user.RtArchivedDateTime = DateTime.UtcNow;
+        }
+
+        if (archivedState)
+        {
+            user.RtState = RtState.Archived;
+        }
+
+        var reader = Meshmakers.Octo.Backend.McpServices.Services.Agents.ProposalBeforeValues.For(MockServer.Object);
+
+        var archived = await reader(user.RtId.ToString(), UserFullId, ["Name"], null);
+        GivenNothingStored();
+        var unknown = await reader(user.RtId.ToString(), UserFullId, ["Name"], null);
+
+        archived.Exists.Should().BeFalse();
+        Json(archived).Should().Be(Json(unknown)).And.NotContain("Test User");
+    }
+
+    [Fact]
     public void StoredTypeCheck_StoredRecordWithoutAType_DoesNotMatch()
     {
         var entity = new RtEntity { RtId = OctoObjectId.GenerateNewId(), CkTypeId = null! };
