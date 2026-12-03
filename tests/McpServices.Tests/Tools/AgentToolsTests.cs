@@ -262,6 +262,25 @@ public class AgentToolsTests : ToolTestBase
         MockSession.Verify(s => s.CommitTransactionAsync(), Times.Never);
     }
 
+    [Fact]
+    public async Task UpdateAgent_GovernedByAnArchivedMandate_ReplacesTheLink_SoOneMandateGoverns()
+    {
+        // AB#10492 (Kassandra round 1): an archived mandate counts as missing. update_agent then creates a new mandate
+        // and must unlink the archived one, otherwise the guard refuses every call as "governed by 2 mandates".
+        await CreateAsync();
+        var archived = Of(AgentModel.MandateType).Single();
+        archived.RtArchivedDateTime = DateTime.UtcNow;
+        archived.RtState = RtState.Archived;
+        var agentId = Of(AgentModel.AgentType).Single().RtId;
+
+        var result = await AgentTools.UpdateAgent(MockServer.Object, "Knowledge curator", changeBudgetPerRun: 7);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        var governing = _associations.Where(a => a.Origin == agentId && a.Role == AgentModel.GovernedByRole).ToList();
+        governing.Should().ContainSingle("exactly one mandate governs the agent");
+        governing[0].Target.Should().NotBe(archived.RtId);
+    }
+
     [Theory]
     [InlineData("agent-knowledge-curator")] // the agent's own service account, no roles
     [InlineData("some-integration")] // any other client with octo_api but without an admin role

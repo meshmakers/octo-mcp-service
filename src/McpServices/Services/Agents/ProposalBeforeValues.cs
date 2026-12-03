@@ -50,7 +50,10 @@ internal static class ProposalBeforeValues
             return none;
         }
 
-        if (entity == null)
+        // AB#10492: an entity stored as another type, or archived, is no entity of this type: the proposal answers like
+        // an unknown id and shows nothing of it (no existence oracle, no Name of a type the caller may not read).
+        if (entity == null || entity.RtArchivedDateTime != null ||
+            !StoredTypeCheck.IsStoredAs(entity, ckCache, repository.TenantId, new RtCkId<CkTypeId>(type.RtCkId)))
         {
             return none;
         }

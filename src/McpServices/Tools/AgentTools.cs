@@ -443,6 +443,17 @@ public static class AgentTools
                         mandate.SetAttributeValue("Name", AttributeValueTypesDto.String,
                             $"{stored.GetAttributeValueOrDefault("Name")} mandate");
                         updates.Add(EntityUpdateInfo<RtEntity>.CreateInsert(AgentModel.MandateTypeId, mandate));
+                        if (currentMandateId != null)
+                        {
+                            // AB#10492: the governing mandate is archived or no Mandate (GetMandateAsync answers null).
+                            // Unlink it, so the new mandate is the only one and the guard does not refuse every call
+                            // as "governed by 2 mandates".
+                            associations.Add(AssociationUpdateInfo.CreateDelete(
+                                new RtEntityId(AgentModel.AgentTypeId, stored.RtId),
+                                new RtEntityId(AgentModel.MandateTypeId, currentMandateId.Value),
+                                AgentModel.GovernedByRoleId));
+                        }
+
                         associations.Add(GovernedBy(stored.RtId, mandate.RtId));
                     }
                     else

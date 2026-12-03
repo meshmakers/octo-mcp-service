@@ -1927,10 +1927,6 @@ public sealed class RuntimeEntityCrudTools
     };
 
     /// <summary>
-    ///     Resolves the <c>ckTypeId</c> the caller passed (full id from get_type_schema, runtime id, or a unique short
-    ///     spelling) through <see cref="CkTypeIdResolver" />. An unknown or ambiguous id yields an error that names it.
-    /// </summary>
-    /// <summary>
     ///     navigate_associations reads its source with the caller's spelling of the type; resolve it like the other tools
     ///     (a full id carries the model version the CK cache keys leave out) before the stored type is compared.
     /// </summary>
@@ -1943,6 +1939,10 @@ public sealed class RuntimeEntityCrudTools
             tenantRepository.TenantId, new RtCkId<CkTypeId>(type.RtCkId));
     }
 
+    /// <summary>
+    ///     Resolves the <c>ckTypeId</c> the caller passed (full id from get_type_schema, runtime id, or a unique short
+    ///     spelling) through <see cref="CkTypeIdResolver" />. An unknown or ambiguous id yields an error that names it.
+    /// </summary>
     internal static async Task<ResolvedCkType> ResolveCkTypeAsync(ICkCacheService ckCacheService,
         ITenantRepository tenantRepository, string ckTypeId)
     {

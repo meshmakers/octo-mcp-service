@@ -32,6 +32,15 @@ public static class StoredTypeCheck
     }
 
     /// <summary>
+    ///     True when <paramref name="stored" /> is live (not archived) and stored as exactly <paramref name="typeId" />
+    ///     (model versions ignored). For reads that must find one concrete type without the CK cache, such as the pinned
+    ///     entities of a constrained agent grant (AB#10492).
+    /// </summary>
+    public static bool IsLiveAndExactly(RtEntity stored, RtCkId<CkTypeId> typeId) =>
+        stored.RtArchivedDateTime == null && stored.RtState != RtState.Archived && stored.CkTypeId != null &&
+        string.Equals(RuntimeName(stored.CkTypeId), RuntimeName(typeId), StringComparison.Ordinal);
+
+    /// <summary>
     ///     The runtime spelling of a stored type id. Stored ids carry no model version; one that does
     ///     (<c>Model-1.0.0/Type-1</c>) is compared without it, so a model version never decides the match.
     /// </summary>

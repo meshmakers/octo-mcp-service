@@ -17,6 +17,7 @@ using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
 using Moq;
 using Xunit;
+using CkTypeAssociationDirectionDto = Meshmakers.Octo.Backend.McpServices.Models.CkTypeAssociationDirectionDto;
 
 namespace McpServices.Tests.Tools;
 
@@ -795,6 +796,59 @@ public class RuntimeEntityAccessGuardTests : TestBase
         var result = await RuntimeEntityCrudTools.GetEntityById(MockServer.Object, BaseFullId, user.RtId.ToString());
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task NavigateAssociations_IdStoredAsAnotherType_AnswersLikeAnUnknownId()
+    {
+        var user = GivenStoredUser();
+
+        var sibling = await RuntimeEntityCrudTools.NavigateAssociations(MockServer.Object, DeviceFullId,
+            user.RtId.ToString(), "System/ParentChild", CkTypeAssociationDirectionDto.Outbound, DeviceFullId);
+        GivenNothingStored();
+        var unknown = await RuntimeEntityCrudTools.NavigateAssociations(MockServer.Object, DeviceFullId,
+            user.RtId.ToString(), "System/ParentChild", CkTypeAssociationDirectionDto.Outbound, DeviceFullId);
+
+        sibling.IsSuccess.Should().BeFalse();
+        sibling.ErrorMessage.Should().Contain("not found in type").And.Be(unknown.ErrorMessage);
+        Json(sibling).Should().Be(Json(unknown));
+    }
+
+    [Fact]
+    public async Task ProposalBeforeReader_IdStoredAsAnotherType_ShowsNothing_LikeAnUnknownId()
+    {
+        // Kassandra round 1: an agent in Propose mode reached the raw read through the proposal's before-values; the
+        // sibling's Name went into the proposal title.
+        var user = GivenStoredUser();
+        var reader = Meshmakers.Octo.Backend.McpServices.Services.Agents.ProposalBeforeValues.For(MockServer.Object);
+
+        var sibling = await reader(user.RtId.ToString(), DeviceFullId, ["Name"], null);
+        GivenNothingStored();
+        var unknown = await reader(user.RtId.ToString(), DeviceFullId, ["Name"], null);
+
+        sibling.Exists.Should().BeFalse();
+        Json(sibling).Should().Be(Json(unknown)).And.NotContain("Test User");
+    }
+
+    [Fact]
+    public void StoredTypeCheck_StoredRecordWithoutAType_DoesNotMatch()
+    {
+        var entity = new RtEntity { RtId = OctoObjectId.GenerateNewId(), CkTypeId = null! };
+
+        StoredTypeCheck.IsStoredAs(entity, MockCkCacheService.Object, "tenant", new RtCkId<CkTypeId>("TestModule/Device"))
+            .Should().BeFalse("an untyped record cannot be judged (fail closed)");
+    }
+
+    [Fact]
+    public void StoredTypeCheck_NamedTypeTheCacheDoesNotKnow_DoesNotMatch()
+    {
+        var entity = new RtEntity
+        {
+            RtId = OctoObjectId.GenerateNewId(), CkTypeId = new RtCkId<CkTypeId>("TestModule/Unknown")
+        };
+
+        StoredTypeCheck.IsStoredAs(entity, MockCkCacheService.Object, "tenant", new RtCkId<CkTypeId>("TestModule/Unknown"))
+            .Should().BeFalse("a named type the cache does not resolve cannot be judged (fail closed)");
     }
 
     private void GivenNothingStored() =>
