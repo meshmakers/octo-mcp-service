@@ -40,6 +40,11 @@
   serializer and checks it against the builder's grant.
 
 ### Fixed
+- **`bucketStart` of a downsampling query is UTC with `Z` in every mode (AB#8278).** Fixed-width buckets came back
+  without an offset (`2026-03-27T05:00:00`), because the engine returns the CrateDB bucket time without a kind, while
+  local-day bins ended in `Z`; a client read the first as local time. `query_stream_data_downsampling` and a persisted
+  downsampling query (`execute_stream_data_query`) now return every `bucketStart` as ISO 8601 UTC with `Z`. Values and
+  bucket counts are unchanged.
 - **A starter resume no longer refuses a tenant in its setup window (AB#10256, Feature AB#8452).** The platform's enable
   creates the default site before the tenant's features show Communication on (on test-2 about a minute apart), so a
   resume in between was refused as "parked". The resume guard now treats a starter tenant with sites and Communication

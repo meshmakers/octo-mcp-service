@@ -620,7 +620,7 @@ public sealed class StreamDataAggregationTools
     {
         var dict = new Dictionary<string, object?>
         {
-            ["bucketStart"] = row.Timestamp
+            ["bucketStart"] = AsUtc(row.Timestamp)
         };
 
         foreach (var col in aggregations)
@@ -630,6 +630,14 @@ public sealed class StreamDataAggregationTools
 
         return dict;
     }
+
+    // The engine returns a fixed-width bucket (CrateDB DATE_BIN, no zone) as Unspecified; the instant is UTC.
+    private static DateTime? AsUtc(DateTime? timestamp) => timestamp?.Kind switch
+    {
+        DateTimeKind.Unspecified => DateTime.SpecifyKind(timestamp.Value, DateTimeKind.Utc),
+        DateTimeKind.Local => timestamp.Value.ToUniversalTime(),
+        _ => timestamp
+    };
 
     /// <summary>
     ///     Reads one aggregation value from an engine row. The CrateDB repository keys aggregation results

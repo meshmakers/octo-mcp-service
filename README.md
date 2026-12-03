@@ -515,7 +515,7 @@ failure gets 401). The key is a secret too. An upload takes one PUT
     "limit": 168
   }
 }
-// Response: rows = one bucket per hour, columns: bucketStart, avg_Power, peak
+// Response: rows = one bucket per hour, columns: bucketStart (UTC with Z, e.g. 2026-06-01T00:00:00Z), avg_Power, peak
 ```
 
 ### **Count gas days (06:00 to 06:00 Vienna, local-day bins)**
