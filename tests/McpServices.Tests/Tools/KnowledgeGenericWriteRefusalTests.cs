@@ -38,9 +38,15 @@ public class KnowledgeGenericWriteRefusalTests : TestBase
     private static AttributeUpdateItem Item(string path, string json) =>
         new() { AttributePath = path, Value = JsonDocument.Parse(json).RootElement.Clone() };
 
-    private CkTypeGraph GivenType(string fullId, params string[] baseTypeIds)
+    // AB#10492: the base type lists the stored type as derived, as the real CK graph does; the generic tools find a
+    // stored entity under a named type only when it is that type or derived from it.
+    private CkTypeGraph GivenBaseTypeOf(string derivedFullId) => GivenType(BaseFullId, [], [derivedFullId]);
+
+    private CkTypeGraph GivenType(string fullId, params string[] baseTypeIds) => GivenType(fullId, baseTypeIds, []);
+
+    private CkTypeGraph GivenType(string fullId, string[] baseTypeIds, string[] derivedTypeIds)
     {
-        var type = CkGraphTestBuilder.BuildTypeWithAccess(fullId, [], baseTypeIds, [],
+        var type = CkGraphTestBuilder.BuildTypeWithAccess(fullId, [], baseTypeIds, derivedTypeIds,
             ("Summary", AttributeValueTypesDto.String, null, null),
             ("ApiKey", AttributeValueTypesDto.Secret, null, null));
         CkGraphTestBuilder.SetupTryGetRtCkType(MockCkCacheService, type);
@@ -197,7 +203,7 @@ public class KnowledgeGenericWriteRefusalTests : TestBase
     {
         // The caller names a base type; the stored entity is a KnowledgePage. The second check (actual type) refuses
         // inside the transaction and aborts it.
-        GivenType(BaseFullId);
+        GivenBaseTypeOf(PageFullId);
         var stored = GivenStoredEntity("System.Ai/KnowledgePage");
 
         var result = await RuntimeEntityCrudTools.UpdateEntity(MockServer.Object, stored.RtId.ToString(), BaseFullId,
@@ -233,7 +239,7 @@ public class KnowledgeGenericWriteRefusalTests : TestBase
     [Fact]
     public async Task DeleteEntity_ThroughABaseTypeOnAStoredVersion_IsRefusedByTheActualType()
     {
-        GivenType(BaseFullId);
+        GivenBaseTypeOf(VersionFullId);
         var stored = GivenStoredEntity("System.Ai/KnowledgePageVersion");
 
         var result = await RuntimeEntityCrudTools.DeleteEntity(MockServer.Object, BaseFullId, stored.RtId.ToString());

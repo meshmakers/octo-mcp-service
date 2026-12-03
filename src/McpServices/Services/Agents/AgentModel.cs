@@ -296,9 +296,20 @@ internal static class AgentModel
             string.Equals(a.GetAttributeValueOrDefault("Name")?.ToString(), key, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    ///     The mandate with <paramref name="mandateRtId" />, or null when there is none in force. AB#10492: an archived
+    ///     mandate (MCP <c>delete_entity</c> archives) and an entity of another type under that id (the raw read by id
+    ///     returns any type of the collection) count as missing, so the guard answers <c>MandateUnavailable</c> instead of
+    ///     judging with a mandate GraphQL no longer shows.
+    /// </summary>
     public static async Task<RtEntity?> GetMandateAsync(ITenantRepository repository, IOctoSession session,
-        OctoObjectId mandateRtId) =>
-        await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(MandateTypeId, mandateRtId));
+        OctoObjectId mandateRtId)
+    {
+        // One rule with the pinned-entity reads: live (neither archive date nor archive state) and stored as exactly
+        // the Mandate type, model versions ignored.
+        var stored = await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(MandateTypeId, mandateRtId));
+        return stored != null && StoredTypeCheck.IsLiveAndExactly(stored, MandateTypeId) ? stored : null;
+    }
 
     /// <summary>The runtime id of the mandate that governs <paramref name="agentRtId" />, or null.</summary>
     public static async Task<OctoObjectId?> GoverningMandateIdAsync(ITenantRepository repository, IOctoSession session,

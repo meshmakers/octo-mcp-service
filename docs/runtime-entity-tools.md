@@ -71,6 +71,33 @@ equality oracle, and `update_entity` wrote `securityStamp` / `twoFactorEnabled`.
   record with a Hidden sub-attribute, a derived-type case; the cache mock resolves ids like the real cache, by runtime id
   only) and `Architecture/HiddenAttributeOutputArchitectureTests`.
 
+## An id stored as another type is not found (AB#10492)
+
+Several CK types share one MongoDB collection, so the raw read by id (`GetRtEntityByRtIdAsync`) returns an entity of a
+sibling type too. `get_entity_by_id`, `update_entity`, `delete_entity` and `navigate_associations` therefore check the
+stored type of what they read (`Services/StoredTypeCheck.cs`): it must be the named type or a type derived from it (the
+base-type case of AB#8043 stays open). Anything else, and an entity without a stored type, gets exactly the answer of an
+unknown id, `Entity with ID '<id>' not found in type '<named type>'`, and nothing is returned, written or deleted. Before,
+a sibling id passed the pre-read and was answered by the engine's different "is not existing" refusal (AB#10489), so a
+caller could tell that the id exists under another type (an existence oracle).
+
+The before-values of an agent's proposal (`ProposalBeforeValues`) apply the same check and skip archived entities, so a
+proposal for a sibling id shows nothing of it. The pinned entities of a constrained agent grant
+(`AgentArgumentConstraints`) and the agent's mandate (`AgentModel.GetMandateAsync`) must be live and stored as exactly
+the pinned type (`StoredTypeCheck.IsLiveAndExactly`): an archive date or the archive state each count as archived on
+their own. A model version on a stored type id (`Model-1.0.0/Type`) is ignored; the model name is read by the rule the
+engine parses a model id (`CkModelId`, the name ends at the first `-`), so no look-alike model name matches another.
+
+Known limitations: the other raw reads by id (`AgentProposalStore`, the knowledge tools and resources, the agent
+tools' own reads) do not check the stored type yet (AB#10495); writes without a pre-read (`set_entity_secrets`,
+association writes) rely on the engine's stored-type check (AB#10489). The generic get, update and delete tools do not
+check the archive state of an entity of the named type.
+
+Tests: `RuntimeEntityAccessGuardTests` (`*_IdStoredAsAnotherType_AnswersLikeAnUnknownId*` compare the whole response
+with the one for an unknown id, for get, update, delete, navigate and the proposal reader; a base-type read stays found;
+an untyped record and an unresolved named type do not match) and `AgentArgumentConstraintsTests` (sibling and archived
+pinned entity, linked repository and channel repository).
+
 ## Paging of the entity query tools
 
 The family-2/3 tools read the engine directly, so the asset-repo API guard against unbounded queries (`RuntimeQueryGuard`, MaxPageSize 1000) never sees them. They bound themselves through `Services/QueryPaging.cs`:

@@ -17,6 +17,7 @@ using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
 using Moq;
 using Xunit;
+using CkTypeAssociationDirectionDto = Meshmakers.Octo.Backend.McpServices.Models.CkTypeAssociationDirectionDto;
 
 namespace McpServices.Tests.Tools;
 
@@ -732,4 +733,188 @@ public class RuntimeEntityAccessGuardTests : TestBase
         VerifyNoSessionOpened();
         VerifyNoWrite();
     }
+
+    // ── AB#10492: an id stored as another type answers exactly like an unknown id ─────────────────────────────
+
+    // The raw read by id returns any type of the collection (here: a User read as Device). The tools must not reveal
+    // that the id exists under another type, and must neither return nor change it.
+
+    [Fact]
+    public async Task GetEntityById_IdStoredAsAnotherType_AnswersLikeAnUnknownId()
+    {
+        var user = GivenStoredUser();
+
+        var sibling = await RuntimeEntityCrudTools.GetEntityById(MockServer.Object, DeviceFullId, user.RtId.ToString());
+        GivenNothingStored();
+        var unknown = await RuntimeEntityCrudTools.GetEntityById(MockServer.Object, DeviceFullId, user.RtId.ToString());
+
+        sibling.IsSuccess.Should().BeFalse();
+        sibling.ErrorMessage.Should().Contain("not found in type").And.Be(unknown.ErrorMessage);
+        Json(sibling).Should().Be(Json(unknown));
+    }
+
+    [Fact]
+    public async Task UpdateEntity_IdStoredAsAnotherType_AnswersLikeAnUnknownId_AndWritesNothing()
+    {
+        var user = GivenStoredUser();
+
+        var sibling = await RuntimeEntityCrudTools.UpdateEntity(MockServer.Object, user.RtId.ToString(), DeviceFullId,
+            [Item("Name", "\"renamed\"")]);
+        GivenNothingStored();
+        var unknown = await RuntimeEntityCrudTools.UpdateEntity(MockServer.Object, user.RtId.ToString(), DeviceFullId,
+            [Item("Name", "\"renamed\"")]);
+
+        sibling.IsSuccess.Should().BeFalse();
+        sibling.ErrorMessage.Should().Contain("not found in type").And.Be(unknown.ErrorMessage);
+        Json(sibling).Should().Be(Json(unknown));
+        VerifyNoWrite();
+    }
+
+    [Fact]
+    public async Task DeleteEntity_IdStoredAsAnotherType_AnswersLikeAnUnknownId_AndDeletesNothing()
+    {
+        var user = GivenStoredUser();
+
+        var sibling = await RuntimeEntityCrudTools.DeleteEntity(MockServer.Object, DeviceFullId, user.RtId.ToString());
+        GivenNothingStored();
+        var unknown = await RuntimeEntityCrudTools.DeleteEntity(MockServer.Object, DeviceFullId, user.RtId.ToString());
+
+        sibling.IsSuccess.Should().BeFalse();
+        sibling.ErrorMessage.Should().Contain("not found in type").And.Be(unknown.ErrorMessage);
+        Json(sibling).Should().Be(Json(unknown));
+        MockTenantRepository.Verify(r => r.DeleteOneRtEntityByRtIdAsync(It.IsAny<IOctoSession>(),
+            It.IsAny<RtCkId<CkTypeId>>(), It.IsAny<OctoObjectId>(), It.IsAny<DeleteOptions>()), Times.Never);
+        VerifyNoWrite();
+    }
+
+    [Fact]
+    public async Task GetEntityById_ViaABaseTypeId_OfADerivedUser_StillFindsIt()
+    {
+        // Control: a derived type stays found under its base type (AB#8043); only types outside the subtree are refused.
+        var user = GivenStoredUser();
+
+        var result = await RuntimeEntityCrudTools.GetEntityById(MockServer.Object, BaseFullId, user.RtId.ToString());
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task NavigateAssociations_IdStoredAsAnotherType_AnswersLikeAnUnknownId()
+    {
+        var user = GivenStoredUser();
+
+        var sibling = await RuntimeEntityCrudTools.NavigateAssociations(MockServer.Object, DeviceFullId,
+            user.RtId.ToString(), "System/ParentChild", CkTypeAssociationDirectionDto.Outbound, DeviceFullId);
+        GivenNothingStored();
+        var unknown = await RuntimeEntityCrudTools.NavigateAssociations(MockServer.Object, DeviceFullId,
+            user.RtId.ToString(), "System/ParentChild", CkTypeAssociationDirectionDto.Outbound, DeviceFullId);
+
+        sibling.IsSuccess.Should().BeFalse();
+        sibling.ErrorMessage.Should().Contain("not found in type").And.Be(unknown.ErrorMessage);
+        Json(sibling).Should().Be(Json(unknown));
+    }
+
+    [Fact]
+    public async Task ProposalBeforeReader_IdStoredAsAnotherType_ShowsNothing_LikeAnUnknownId()
+    {
+        // Kassandra round 1: an agent in Propose mode reached the raw read through the proposal's before-values; the
+        // sibling's Name went into the proposal title.
+        var user = GivenStoredUser();
+        var reader = Meshmakers.Octo.Backend.McpServices.Services.Agents.ProposalBeforeValues.For(MockServer.Object);
+
+        var sibling = await reader(user.RtId.ToString(), DeviceFullId, ["Name"], null);
+        GivenNothingStored();
+        var unknown = await reader(user.RtId.ToString(), DeviceFullId, ["Name"], null);
+
+        sibling.Exists.Should().BeFalse();
+        Json(sibling).Should().Be(Json(unknown)).And.NotContain("Test User");
+    }
+
+    [Fact]
+    public async Task ProposalBeforeReader_StoredTypeOrBaseType_ReadsTheEntity()
+    {
+        // Control for the reader tests (Kassandra round 2): with the stored type or its base the reader finds the entity,
+        // so the sibling and archived tests fail on the type and archive checks, not on an early exit.
+        var user = GivenStoredUser();
+        var reader = Meshmakers.Octo.Backend.McpServices.Services.Agents.ProposalBeforeValues.For(MockServer.Object);
+
+        foreach (var typeId in new[] { UserFullId, BaseFullId })
+        {
+            var before = await reader(user.RtId.ToString(), typeId, ["Name"], null);
+
+            before.Exists.Should().BeTrue(typeId);
+            Json(before).Should().Contain("Test User");
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ProposalBeforeReader_ArchivedEntity_ShowsNothing_LikeAnUnknownId(bool archivedDate, bool archivedState)
+    {
+        var user = GivenStoredUser();
+        if (archivedDate)
+        {
+            user.RtArchivedDateTime = DateTime.UtcNow;
+        }
+
+        if (archivedState)
+        {
+            user.RtState = RtState.Archived;
+        }
+
+        var reader = Meshmakers.Octo.Backend.McpServices.Services.Agents.ProposalBeforeValues.For(MockServer.Object);
+
+        var archived = await reader(user.RtId.ToString(), UserFullId, ["Name"], null);
+        GivenNothingStored();
+        var unknown = await reader(user.RtId.ToString(), UserFullId, ["Name"], null);
+
+        archived.Exists.Should().BeFalse();
+        Json(archived).Should().Be(Json(unknown)).And.NotContain("Test User");
+    }
+
+    [Fact]
+    public void StoredTypeCheck_StoredRecordWithoutAType_DoesNotMatch()
+    {
+        var entity = new RtEntity { RtId = OctoObjectId.GenerateNewId(), CkTypeId = null! };
+
+        StoredTypeCheck.IsStoredAs(entity, MockCkCacheService.Object, "tenant", new RtCkId<CkTypeId>("TestModule/Device"))
+            .Should().BeFalse("an untyped record cannot be judged (fail closed)");
+    }
+
+    [Fact]
+    public void StoredTypeCheck_NamedTypeTheCacheDoesNotKnow_DoesNotMatch()
+    {
+        var entity = new RtEntity
+        {
+            RtId = OctoObjectId.GenerateNewId(), CkTypeId = new RtCkId<CkTypeId>("TestModule/Unknown")
+        };
+
+        StoredTypeCheck.IsStoredAs(entity, MockCkCacheService.Object, "tenant", new RtCkId<CkTypeId>("TestModule/Unknown"))
+            .Should().BeFalse("a named type the cache does not resolve cannot be judged (fail closed)");
+    }
+
+    [Theory]
+    [InlineData("TestModule/Device", true)]
+    [InlineData("TestModule-1.0.0/Device", true)]
+    [InlineData("TestModule-2.3.4-beta.1/Device", true)]
+    [InlineData("TestModule2/Device", false)]
+    [InlineData("TestModule.Evil-1.0.0/Device", false)]
+    [InlineData("Evil.TestModule-1.0.0/Device", false)]
+    [InlineData("TestModule-1.0.0/Device2", false)]
+    public void StoredTypeCheck_VersionedOrLookAlikeStoredId_MatchesOnlyTheSameModelAndType(string storedTypeId,
+        bool matches)
+    {
+        // Tyr (round 2): a model version on the stored id never decides the match, and a model name is read the way
+        // the engine parses a model id (CkModelId: the name ends at the first '-'), so no look-alike model collapses
+        // onto the named one.
+        var entity = new RtEntity { RtId = OctoObjectId.GenerateNewId(), CkTypeId = new RtCkId<CkTypeId>(storedTypeId) };
+
+        StoredTypeCheck.IsLiveAndExactly(entity, new RtCkId<CkTypeId>("TestModule/Device")).Should().Be(matches);
+    }
+
+    private void GivenNothingStored() =>
+        MockTenantRepository
+            .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
+            .ReturnsAsync((RtEntity?)null);
 }

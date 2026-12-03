@@ -53,7 +53,7 @@ internal sealed class AgentMandateTestTenant
         Repository
             .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
             .ReturnsAsync((IOctoSession _, RtEntityId id) =>
-                _entities.TryGetValue(id.RtId, out var e) && Equals(e.CkTypeId, id.CkTypeId) ? e : null);
+                _entities.TryGetValue(id.RtId, out var e) && (RawReadById || Equals(e.CkTypeId, id.CkTypeId)) ? e : null);
         Repository
             .Setup(r => r.GetRtAssociationsAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>(),
                 It.IsAny<RtAssociationExtendedQueryOptions>()))
@@ -179,6 +179,19 @@ internal sealed class AgentMandateTestTenant
     public void Govern(RtEntity agent, RtEntity mandate) => _governedBy.Add((agent.RtId, mandate.RtId));
 
     public void Remove(RtEntity entity) => _entities.Remove(entity.RtId);
+
+    /// <summary>What MCP delete_entity does (DeleteStrategies.Archive): the row stays, marked archived (AB#10492).</summary>
+    public void Archive(RtEntity entity)
+    {
+        entity.RtArchivedDateTime = DateTime.UtcNow;
+        entity.RtState = RtState.Archived;
+    }
+
+    /// <summary>
+    ///     Like the engine (AB#10492): the read by id finds the id in the collection whatever type is stored under it.
+    ///     Off by default, so the other tests keep the strict fake.
+    /// </summary>
+    public bool RawReadById { get; set; }
 
     public void SetEnabled(RtEntity agent, bool enabled) =>
         agent.SetAttributeValue("Enabled", AttributeValueTypesDto.Boolean, enabled);

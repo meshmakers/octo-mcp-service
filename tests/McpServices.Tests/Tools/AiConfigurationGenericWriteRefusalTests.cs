@@ -38,9 +38,15 @@ public class AiConfigurationGenericWriteRefusalTests : TestBase
     private static AttributeUpdateItem Item(string path, string json) =>
         new() { AttributePath = path, Value = JsonDocument.Parse(json).RootElement.Clone() };
 
-    private void GivenType(string fullId, params string[] baseTypeIds)
+    // AB#10492: the base type lists the stored type as derived, as the real CK graph does; the generic tools find a
+    // stored entity under a named type only when it is that type or derived from it.
+    private void GivenBaseTypeOf(string derivedFullId) => GivenType(BaseFullId, [], [derivedFullId]);
+
+    private void GivenType(string fullId, params string[] baseTypeIds) => GivenType(fullId, baseTypeIds, []);
+
+    private void GivenType(string fullId, string[] baseTypeIds, string[] derivedTypeIds)
     {
-        var type = CkGraphTestBuilder.BuildTypeWithAccess(fullId, [], baseTypeIds, [],
+        var type = CkGraphTestBuilder.BuildTypeWithAccess(fullId, [], baseTypeIds, derivedTypeIds,
             ("Limit", AttributeValueTypesDto.Int, null, null));
         CkGraphTestBuilder.SetupTryGetRtCkType(MockCkCacheService, type);
         MockCkCacheService
@@ -182,7 +188,7 @@ public class AiConfigurationGenericWriteRefusalTests : TestBase
     [Fact]
     public async Task DeleteEntity_ThroughABaseTypeOnAStoredAgentConfig_IsRefusedByTheActualType()
     {
-        GivenType(BaseFullId);
+        GivenBaseTypeOf("System.Ai-4.16.0/AiAgentConfig-1");
         var stored = GivenStoredEntity("System.Ai/AiAgentConfig");
 
         var result = await RuntimeEntityCrudTools.DeleteEntity(MockServer.Object, BaseFullId, stored.RtId.ToString());
@@ -195,7 +201,7 @@ public class AiConfigurationGenericWriteRefusalTests : TestBase
     [Fact]
     public async Task UpdateEntity_ThroughABaseTypeOnAStoredQuotaLimit_IsRefusedByTheActualType()
     {
-        GivenType(BaseFullId);
+        GivenBaseTypeOf("System.Ai-4.16.0/AiQuotaLimit-1");
         var stored = GivenStoredEntity("System.Ai/AiQuotaLimit");
 
         var result = await RuntimeEntityCrudTools.UpdateEntity(MockServer.Object, stored.RtId.ToString(), BaseFullId,

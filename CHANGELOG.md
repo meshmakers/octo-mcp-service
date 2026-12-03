@@ -4,6 +4,21 @@
 
 ### Changed
 
+- **Security: lost guardrail entities fail closed; no existence oracle for sibling ids (AB#10492).** An archived
+  Mandate (what `delete_entity` does) or an entity of another type under the mandate id now counts as missing, so the
+  agent mandate guard refuses with `MandateUnavailable` instead of judging with a mandate GraphQL no longer shows.
+  `get_entity_by_id`, `update_entity`, `delete_entity` and `navigate_associations` answer an id stored as another type
+  exactly like an unknown id ("not found in type") and neither return nor change it. The same holds for the
+  before-values of an agent's proposal, which also skip archived entities (an agent in Propose mode saw the sibling's
+  Name in the proposal title), and for
+  the pinned entity, its linked targets and the Helm repository of a constrained agent grant, which must be live and
+  stored as exactly the pinned type. `update_agent` unlinks an archived mandate when it creates the new one, so one
+  mandate governs; the new mandate starts from the empty default (no grant, risk ceiling Low), never from the archived
+  content. The mandate read and the pinned-entity reads share one rule (`StoredTypeCheck.IsLiveAndExactly`: neither
+  archive date nor archive state, exactly the type), and a model version on a stored type id is removed the way the
+  engine parses a model id (`CkModelId`), not by a pattern. Tests in `AgentMandateGuardTests`,
+  `AgentArgumentConstraintsTests`, `AgentToolsTests` and `RuntimeEntityAccessGuardTests`.
+
 - **Breaking (in Enforce): `create_entity`, `update_entity`, `delete_entity` need a writer role (AB#10093).** The tools
   write with the caller's own security context, so the engine's default writer rule judges them: a principal without a
   role of the type's writer set gets the engine's refusal (message 178) for types without an enforced data policy; channel

@@ -218,6 +218,95 @@ public class AgentArgumentConstraintsTests
 
     // ---- abuse case 4: the pinned Application was changed or removed --------------------------------------------------
 
+    // ---- AB#10492: the raw read by id must not accept a sibling type or an archived entity ---------------------------
+
+    [Fact]
+    public async Task PinnedEntityStoredAsAnotherType_IsRefused()
+    {
+        _tenant.RawReadById = true;
+        GivenBuilder();
+        GivenApplication(change: a => a.CkTypeId = new RtCkId<CkTypeId>("System.Communication/Adapter"));
+
+        ShouldBeRefused(await DeployAsync(AppId), "an entity of another type under the pinned id is not the pinned entity");
+    }
+
+    [Fact]
+    public async Task ArchivedPinnedEntity_IsRefused()
+    {
+        GivenBuilder();
+        GivenApplication(change: a =>
+        {
+            a.RtArchivedDateTime = DateTime.UtcNow;
+            a.RtState = RtState.Archived;
+        });
+
+        ShouldBeRefused(await DeployAsync(AppId), "an archived entity no longer exists for the pin");
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task PinnedEntityArchivedByOneConditionOnly_IsRefused(bool archiveDate, bool archiveState)
+    {
+        // Tyr (round 2): IsLiveAndExactly refuses on the archive date or the archive state, each on its own.
+        GivenBuilder();
+        GivenApplication(change: a =>
+        {
+            a.RtArchivedDateTime = archiveDate ? DateTime.UtcNow : null;
+            if (archiveState)
+            {
+                a.RtState = RtState.Archived;
+            }
+        });
+
+        ShouldBeRefused(await DeployAsync(AppId), "an archived entity no longer exists for the pin");
+    }
+
+    [Fact]
+    public async Task ChannelRepositoryStoredAsAnotherType_IsRefused()
+    {
+        // Tyr (round 2): only the archived channel repository was tested. An entity of another type under the linked
+        // id (the raw read returns any type of the collection) names no channel, even when it carries the channel URL.
+        _tenant.RawReadById = true;
+        GivenBuilder(ChannelConstraint());
+        var repository = GivenChannel(DevUrl, string.Empty);
+        repository.CkTypeId = new RtCkId<CkTypeId>("System.Communication/MqttConfiguration");
+
+        ShouldBeRefused(await DeployAsync(AppId), "a linked target of another type names no channel");
+    }
+
+    [Fact]
+    public async Task LinkedRepositoryStoredAsAnotherType_IsRefused()
+    {
+        _tenant.RawReadById = true;
+        GivenBuilder(LinkedRepositoryConstraint());
+        var repository = GivenStarterRepositoryLink();
+        repository.CkTypeId = new RtCkId<CkTypeId>("System.Communication/MqttConfiguration");
+
+        ShouldBeRefused(await DeployAsync(AppId), "a linked target of another type cannot hold the pinned URL");
+    }
+
+    [Fact]
+    public async Task ChannelRepositoryArchived_IsRefused()
+    {
+        GivenBuilder(ChannelConstraint());
+        var repository = GivenChannel(DevUrl, string.Empty);
+        repository.RtArchivedDateTime = DateTime.UtcNow;
+
+        ShouldBeRefused(await DeployAsync(AppId), "an archived repository names no channel");
+    }
+
+    [Fact]
+    public async Task PinnedEntity_WithEngineLikeRawRead_IsStillAdmitted()
+    {
+        // Control for the tests above.
+        _tenant.RawReadById = true;
+        GivenBuilder();
+        GivenApplication();
+
+        (await DeployAsync(AppId)).Code.Should().Be(AgentMandateGuard.ProposeRequired);
+    }
+
     [Fact]
     public async Task MissingApplication_IsRefused()
     {

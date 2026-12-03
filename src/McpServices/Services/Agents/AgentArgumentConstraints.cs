@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
@@ -43,7 +44,7 @@ internal sealed record AgentPinnedEntity(string RtId, string CkTypeId, string Di
 ///         <item><c>arguments</c>: every named argument must be present and equal the JSON value (strings ordinal).</item>
 ///         <item>
 ///             <c>entity</c>: the entity whose runtime id is the argument <c>idArgument</c> is read as the system and must
-///             exist with type <c>ckTypeId</c>; each attribute must equal its value (<c>null</c>: absent or empty); each
+///             exist, unarchived, stored as exactly the type <c>ckTypeId</c> (AB#10492; also its linked targets); each attribute must equal its value (<c>null</c>: absent or empty); each
 ///             association role must link exactly the listed targets (outbound); with <c>forbidImageValues</c> neither
 ///             <c>ValuesYaml</c> nor a <c>Values</c> override may name an image key (<see cref="ImageKeys" />) at any
 ///             depth, and a <c>ValuesYaml</c> that does not parse is refused.
@@ -429,7 +430,9 @@ internal static class AgentArgumentConstraints
 
         var typeId = new RtCkId<CkTypeId>(pin.CkTypeId);
         var entity = await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(typeId, rtId));
-        if (entity == null)
+        // AB#10492: the raw read by id also returns a sibling type of the collection or an archived entity; neither is
+        // the pinned entity.
+        if (entity == null || !StoredTypeCheck.IsLiveAndExactly(entity, typeId))
         {
             return (null, $"the {pin.CkTypeId} '{idText}' does not exist");
         }
@@ -510,7 +513,7 @@ internal static class AgentArgumentConstraints
             }
 
             var linked = await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(targetType, targetId));
-            if (linked == null)
+            if (linked == null || !StoredTypeCheck.IsLiveAndExactly(linked, targetType))
             {
                 return $"the {pin.CkTypeId} '{target}' its association '{role}' links does not exist";
             }
@@ -550,9 +553,9 @@ internal static class AgentArgumentConstraints
             return (string.Empty, $"its association '{role}' does not link exactly one Helm repository");
         }
 
-        var linked = await repository.GetRtEntityByRtIdAsync(session,
-            new RtEntityId(new RtCkId<CkTypeId>(HelmRepositoryType), targets[0]));
-        if (linked == null)
+        var helmRepositoryTypeId = new RtCkId<CkTypeId>(HelmRepositoryType);
+        var linked = await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(helmRepositoryTypeId, targets[0]));
+        if (linked == null || !StoredTypeCheck.IsLiveAndExactly(linked, helmRepositoryTypeId))
         {
             return (string.Empty, $"the {HelmRepositoryType} its association '{role}' links does not exist");
         }
