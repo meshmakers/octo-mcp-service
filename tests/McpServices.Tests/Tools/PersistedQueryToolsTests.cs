@@ -658,6 +658,55 @@ public class PersistedQueryToolsTests : TestBase
         result.Rows![0]["avg_Power"].Should().Be(50.0);
     }
 
+    [Fact]
+    public async Task ExecuteStreamDataQuery_DownsamplingSubtype_ReturnsBucketStartAsUtcWithZ()
+    {
+        WireStreamDataMocks();
+        var downsampling = new RtDownsamplingSdQuery
+        {
+            QueryCkTypeId = SensorCkType.ToString(),
+            ArchiveRtId = ArchiveRtId
+        };
+        downsampling.Columns.Add(new RtAggregationQueryColumnRecord
+        {
+            AttributePath = "Power",
+            AggregationType = RtAggregationTypesEnum.Average
+        });
+
+        MockTenantRepository
+            .Setup(r => r.GetRtEntityByRtIdAsync<RtStreamDataQuery>(
+                It.IsAny<IOctoSession>(), It.IsAny<OctoObjectId>()))
+            .ReturnsAsync(downsampling);
+
+        _streamRepo
+            .Setup(r => r.ExecuteDownsamplingQueryAsync(It.IsAny<OctoObjectId>(),
+                It.IsAny<StreamDataDownsamplingQueryOptions>()))
+            .ReturnsAsync(new StreamDataQueryResult
+            {
+                Rows =
+                [
+                    new StreamDataRow
+                    {
+                        Timestamp = new DateTime(2026, 3, 27, 5, 0, 0, DateTimeKind.Unspecified),
+                        Values = new Dictionary<string, object?> { ["power_avg"] = 50.0 }
+                    }
+                ],
+                TotalCount = 1
+            });
+
+        var result = await StreamDataAggregationTools.ExecuteStreamDataQuery(
+            MockServer.Object, QueryRtId,
+            fromOverride: new DateTime(2026, 3, 27, 5, 0, 0, DateTimeKind.Utc),
+            toOverride: new DateTime(2026, 3, 27, 6, 0, 0, DateTimeKind.Utc),
+            limitOverride: 1);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.Rows.Should().NotBeNull().And.HaveCount(1);
+        System.Text.Json.JsonSerializer.Serialize(result.Rows![0]["bucketStart"])
+            .Should().Be("\"2026-03-27T05:00:00Z\"");
+        result.Rows[0]["avg_Power"].Should().Be(50.0);
+    }
+
     // AB#5346 repro shape (h24, GroupingAggregationSdQuery ec0000000000000000000a22): group by obisCode and
     // amount.unit, SUM amount.value. The engine keys group columns by storage name and the sum by
     // "{column}_sum"; the response keys them by the logical paths and the alias.
