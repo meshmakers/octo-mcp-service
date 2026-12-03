@@ -83,7 +83,10 @@ public class DefaultWriterRoleLessWriteTests : TestBase
     {
         MockSecureSessionFactory.Verify(f => f.GetSessionAsync(It.Is<RtSecurityContext>(c =>
             !c.IsSystem && c.SubjectId == "role-less-client" && c.Roles.Count == roles.Length &&
-            roles.All(r => c.Roles.Contains(r)))), Times.AtLeastOnce);
+            roles.All(r => c.Roles.Contains(r)) &&
+            // No write channel and the caller's own kind: a channel or another kind could admit the write through a
+            // writeAccess block, past the default writer rule.
+            c.WriteChannel == null && c.PrincipalKind == RtPrincipalKind.Client)), Times.AtLeastOnce);
         MockSecureSessionFactory.Verify(f => f.GetSessionAsync(It.Is<RtSecurityContext>(c => c.IsSystem)),
             Times.Never);
         MockSession.Verify(s => s.CommitTransactionAsync(), Times.Never);
