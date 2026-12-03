@@ -2,6 +2,7 @@ using FluentAssertions;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Backend.McpServices.Services.Agents;
+using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Xunit;
 
@@ -226,6 +227,43 @@ public class AgentMandateGuardTests
         _tenant.Remove(mandate);
 
         (await CheckAsync(Client(AgentClient), "query_entities")).Code.Should().Be(AgentMandateGuard.MandateUnavailable);
+    }
+
+    [Fact]
+    public async Task ArchivedMandate_IsRefusedWithMandateUnavailable()
+    {
+        // AB#10492 (Ariadne R5): MCP delete_entity archives the mandate; the agent must not keep working under it.
+        var (_, mandate) = _tenant.AddAgent("Builder", AgentClient, High, ("query_entities", High));
+        _tenant.Archive(mandate);
+
+        var decision = await CheckAsync(Client(AgentClient), "query_entities");
+
+        decision.Code.Should().Be(AgentMandateGuard.MandateUnavailable);
+        decision.Allowed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GoverningIdStoredAsAnotherType_IsRefusedWithMandateUnavailable()
+    {
+        // AB#10492: the raw read by id returns whatever type the collection holds under the id; an entity that is no
+        // Mandate never governs, even when it carries mandate-shaped attributes.
+        _tenant.RawReadById = true;
+        var agent = _tenant.AddAgentOnly("Builder", AgentClient);
+        var impostor = _tenant.AddConstrainedMandate(High, ("query_entities", High, null));
+        impostor.CkTypeId = new RtCkId<CkTypeId>("System.Communication/MqttConfiguration");
+        _tenant.Govern(agent, impostor);
+
+        (await CheckAsync(Client(AgentClient), "query_entities")).Code.Should().Be(AgentMandateGuard.MandateUnavailable);
+    }
+
+    [Fact]
+    public async Task LiveMandate_WithEngineLikeRawRead_StillGoverns()
+    {
+        // Control for the two tests above: a stored, unarchived Mandate is judged as before.
+        _tenant.RawReadById = true;
+        _tenant.AddAgent("Builder", AgentClient, Low, ("query_entities", Low));
+
+        (await CheckAsync(Client(AgentClient), "query_entities")).Allowed.Should().BeTrue();
     }
 
     [Fact]

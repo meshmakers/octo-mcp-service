@@ -71,6 +71,19 @@ equality oracle, and `update_entity` wrote `securityStamp` / `twoFactorEnabled`.
   record with a Hidden sub-attribute, a derived-type case; the cache mock resolves ids like the real cache, by runtime id
   only) and `Architecture/HiddenAttributeOutputArchitectureTests`.
 
+## An id stored as another type is not found (AB#10492)
+
+Several CK types share one MongoDB collection, so the raw read by id (`GetRtEntityByRtIdAsync`) returns an entity of a
+sibling type too. `get_entity_by_id`, `update_entity`, `delete_entity` and `navigate_associations` therefore check the
+stored type of what they read (`Services/StoredTypeCheck.cs`): it must be the named type or a type derived from it (the
+base-type case of AB#8043 stays open). Anything else, and an entity without a stored type, gets exactly the answer of an
+unknown id, `Entity with ID '<id>' not found in type '<named type>'`, and nothing is returned, written or deleted. Before,
+a sibling id passed the pre-read and was answered by the engine's different "is not existing" refusal (AB#10489), so a
+caller could tell that the id exists under another type (an existence oracle).
+
+Tests: `RuntimeEntityAccessGuardTests` (`*_IdStoredAsAnotherType_AnswersLikeAnUnknownId*` compare the whole response
+with the one for an unknown id; a base-type read stays found).
+
 ## Paging of the entity query tools
 
 The family-2/3 tools read the engine directly, so the asset-repo API guard against unbounded queries (`RuntimeQueryGuard`, MaxPageSize 1000) never sees them. They bound themselves through `Services/QueryPaging.cs`:

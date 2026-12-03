@@ -732,4 +732,73 @@ public class RuntimeEntityAccessGuardTests : TestBase
         VerifyNoSessionOpened();
         VerifyNoWrite();
     }
+
+    // ── AB#10492: an id stored as another type answers exactly like an unknown id ─────────────────────────────
+
+    // The raw read by id returns any type of the collection (here: a User read as Device). The tools must not reveal
+    // that the id exists under another type, and must neither return nor change it.
+
+    [Fact]
+    public async Task GetEntityById_IdStoredAsAnotherType_AnswersLikeAnUnknownId()
+    {
+        var user = GivenStoredUser();
+
+        var sibling = await RuntimeEntityCrudTools.GetEntityById(MockServer.Object, DeviceFullId, user.RtId.ToString());
+        GivenNothingStored();
+        var unknown = await RuntimeEntityCrudTools.GetEntityById(MockServer.Object, DeviceFullId, user.RtId.ToString());
+
+        sibling.IsSuccess.Should().BeFalse();
+        sibling.ErrorMessage.Should().Contain("not found in type").And.Be(unknown.ErrorMessage);
+        Json(sibling).Should().Be(Json(unknown));
+    }
+
+    [Fact]
+    public async Task UpdateEntity_IdStoredAsAnotherType_AnswersLikeAnUnknownId_AndWritesNothing()
+    {
+        var user = GivenStoredUser();
+
+        var sibling = await RuntimeEntityCrudTools.UpdateEntity(MockServer.Object, user.RtId.ToString(), DeviceFullId,
+            [Item("Name", "\"renamed\"")]);
+        GivenNothingStored();
+        var unknown = await RuntimeEntityCrudTools.UpdateEntity(MockServer.Object, user.RtId.ToString(), DeviceFullId,
+            [Item("Name", "\"renamed\"")]);
+
+        sibling.IsSuccess.Should().BeFalse();
+        sibling.ErrorMessage.Should().Contain("not found in type").And.Be(unknown.ErrorMessage);
+        Json(sibling).Should().Be(Json(unknown));
+        VerifyNoWrite();
+    }
+
+    [Fact]
+    public async Task DeleteEntity_IdStoredAsAnotherType_AnswersLikeAnUnknownId_AndDeletesNothing()
+    {
+        var user = GivenStoredUser();
+
+        var sibling = await RuntimeEntityCrudTools.DeleteEntity(MockServer.Object, DeviceFullId, user.RtId.ToString());
+        GivenNothingStored();
+        var unknown = await RuntimeEntityCrudTools.DeleteEntity(MockServer.Object, DeviceFullId, user.RtId.ToString());
+
+        sibling.IsSuccess.Should().BeFalse();
+        sibling.ErrorMessage.Should().Contain("not found in type").And.Be(unknown.ErrorMessage);
+        Json(sibling).Should().Be(Json(unknown));
+        MockTenantRepository.Verify(r => r.DeleteOneRtEntityByRtIdAsync(It.IsAny<IOctoSession>(),
+            It.IsAny<RtCkId<CkTypeId>>(), It.IsAny<OctoObjectId>(), It.IsAny<DeleteOptions>()), Times.Never);
+        VerifyNoWrite();
+    }
+
+    [Fact]
+    public async Task GetEntityById_ViaABaseTypeId_OfADerivedUser_StillFindsIt()
+    {
+        // Control: a derived type stays found under its base type (AB#8043); only types outside the subtree are refused.
+        var user = GivenStoredUser();
+
+        var result = await RuntimeEntityCrudTools.GetEntityById(MockServer.Object, BaseFullId, user.RtId.ToString());
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+    }
+
+    private void GivenNothingStored() =>
+        MockTenantRepository
+            .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
+            .ReturnsAsync((RtEntity?)null);
 }

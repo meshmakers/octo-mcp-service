@@ -372,7 +372,10 @@ public sealed class RuntimeEntityCrudTools
 
             var entity = await tenantRepository.GetRtEntityByRtIdAsync(session, rtEntityId);
 
-            if (entity == null)
+            // AB#10492: an entity stored as another type of the collection is not found under this one.
+            if (entity == null || !StoredTypeCheck.IsStoredAs(entity,
+                    server.Services!.GetRequiredService<ICkCacheService>(), tenantRepository.TenantId,
+                    rtEntityId.CkTypeId))
             {
                 throw new ArgumentException($"Entity with ID '{rtId}' not found in type '{ckTypeId}'");
             }
@@ -849,7 +852,9 @@ public sealed class RuntimeEntityCrudTools
             var rtEntityId = new RtEntityId(rtTypeId, OctoObjectId.Parse(rtId));
             // Get existing entity
             var existingEntity = await tenantRepository.GetRtEntityByRtIdAsync(session, rtEntityId);
-            if (existingEntity == null)
+            // AB#10492: an entity stored as another type answers exactly like an unknown id (no existence oracle).
+            if (existingEntity == null || !StoredTypeCheck.IsStoredAs(existingEntity, ckCacheService,
+                    tenantRepository.TenantId, rtEntityId.CkTypeId))
             {
                 throw new ArgumentException(
                     $"Entity with ID '{rtId}' not found in type '{ckTypeId}'");
@@ -1080,7 +1085,9 @@ public sealed class RuntimeEntityCrudTools
             // Check if entity exists
             var existingEntity = await tenantRepository.GetRtEntityByRtIdAsync(session,
                 new RtEntityId(new RtCkId<CkTypeId>(rtTypeId), new OctoObjectId(rtId)));
-            if (existingEntity == null)
+            // AB#10492: an entity stored as another type answers exactly like an unknown id (no existence oracle).
+            if (existingEntity == null || !StoredTypeCheck.IsStoredAs(existingEntity, ckCacheService,
+                    tenantRepository.TenantId, new RtCkId<CkTypeId>(rtTypeId)))
             {
                 throw new ArgumentException($"Entity with ID '{rtId}' not found in type '{ckTypeId}'");
             }
@@ -1247,7 +1254,8 @@ public sealed class RuntimeEntityCrudTools
             var sourceEntityId = new RtEntityId(new RtCkId<CkTypeId>(ckTypeId), new OctoObjectId(rtId));
             var sourceEntity = await tenantRepository.GetRtEntityByRtIdAsync(session, sourceEntityId);
 
-            if (sourceEntity == null)
+            // AB#10492: a source stored as another type answers exactly like an unknown id (no existence oracle).
+            if (sourceEntity == null || !await IsSourceStoredAsAsync(server, tenantRepository, sourceEntity, ckTypeId))
             {
                 throw new ArgumentException($"Source entity with ID '{rtId}' not found in type '{ckTypeId}'");
             }
@@ -1922,6 +1930,19 @@ public sealed class RuntimeEntityCrudTools
     ///     Resolves the <c>ckTypeId</c> the caller passed (full id from get_type_schema, runtime id, or a unique short
     ///     spelling) through <see cref="CkTypeIdResolver" />. An unknown or ambiguous id yields an error that names it.
     /// </summary>
+    /// <summary>
+    ///     navigate_associations reads its source with the caller's spelling of the type; resolve it like the other tools
+    ///     (a full id carries the model version the CK cache keys leave out) before the stored type is compared.
+    /// </summary>
+    private static async Task<bool> IsSourceStoredAsAsync(McpServer server, ITenantRepository tenantRepository,
+        RtEntity sourceEntity, string ckTypeId)
+    {
+        var ckCacheService = server.Services!.GetRequiredService<ICkCacheService>();
+        var type = await ResolveCkTypeAsync(ckCacheService, tenantRepository, ckTypeId);
+        return type.Error == null && StoredTypeCheck.IsStoredAs(sourceEntity, ckCacheService,
+            tenantRepository.TenantId, new RtCkId<CkTypeId>(type.RtCkId));
+    }
+
     internal static async Task<ResolvedCkType> ResolveCkTypeAsync(ICkCacheService ckCacheService,
         ITenantRepository tenantRepository, string ckTypeId)
     {

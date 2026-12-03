@@ -339,10 +339,25 @@ public abstract class TestBase
     {
         MockCkCacheService
             .Setup(c => c.GetRtCkType(It.IsAny<string>(), It.IsAny<RtCkId<CkTypeId>>()))
-            .Returns((string _, RtCkId<CkTypeId> typeId) => new CkTypeGraph(typeId.FullName, new CkDto.CkCompiledTypeDto()
+            .Returns((string _, RtCkId<CkTypeId> typeId) => SyntheticType(typeId));
+        // AB#10492: the generic entity tools compare the stored type with the named one through TryGetRtCkType; the
+        // default answers like GetRtCkType above (a test that sets its own type overrides it).
+        MockCkCacheService
+            .Setup(c => c.TryGetRtCkType(It.IsAny<string>(), It.IsAny<RtCkId<CkTypeId>>(),
+                out It.Ref<CkTypeGraph?>.IsAny))
+            .Returns(new TryGetRtCkTypeCallback((string _, RtCkId<CkTypeId> typeId, out CkTypeGraph? graph) =>
             {
-                TypeId = typeId.ElementId,
-                Attributes = new List<CkDto.CkTypeAttributeDto>()
+                graph = SyntheticType(typeId);
+                return true;
             }));
     }
+
+    private static CkTypeGraph SyntheticType(RtCkId<CkTypeId> typeId) =>
+        new(typeId.FullName, new CkDto.CkCompiledTypeDto
+        {
+            TypeId = typeId.ElementId,
+            Attributes = new List<CkDto.CkTypeAttributeDto>()
+        });
+
+    private delegate bool TryGetRtCkTypeCallback(string tenantId, RtCkId<CkTypeId> typeId, out CkTypeGraph? graph);
 }

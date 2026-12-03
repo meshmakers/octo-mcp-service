@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Security: lost guardrail entities fail closed; no existence oracle for sibling ids (AB#10492).** An archived
+  Mandate (what `delete_entity` does) or an entity of another type under the mandate id now counts as missing, so the
+  agent mandate guard refuses with `MandateUnavailable` instead of judging with a mandate GraphQL no longer shows.
+  `get_entity_by_id`, `update_entity`, `delete_entity` and `navigate_associations` answer an id stored as another type
+  exactly like an unknown id ("not found in type") and neither return nor change it. Tests in `AgentMandateGuardTests`
+  and `RuntimeEntityAccessGuardTests`.
+
 - **Breaking (in Enforce): `create_entity`, `update_entity`, `delete_entity` need a writer role (AB#10093).** The tools
   write with the caller's own security context, so the engine's default writer rule judges them: a principal without a
   role of the type's writer set gets the engine's refusal (message 178) for types without an enforced data policy; channel
