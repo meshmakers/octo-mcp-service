@@ -894,6 +894,25 @@ public class RuntimeEntityAccessGuardTests : TestBase
             .Should().BeFalse("a named type the cache does not resolve cannot be judged (fail closed)");
     }
 
+    [Theory]
+    [InlineData("TestModule/Device", true)]
+    [InlineData("TestModule-1.0.0/Device", true)]
+    [InlineData("TestModule-2.3.4-beta.1/Device", true)]
+    [InlineData("TestModule2/Device", false)]
+    [InlineData("TestModule.Evil-1.0.0/Device", false)]
+    [InlineData("Evil.TestModule-1.0.0/Device", false)]
+    [InlineData("TestModule-1.0.0/Device2", false)]
+    public void StoredTypeCheck_VersionedOrLookAlikeStoredId_MatchesOnlyTheSameModelAndType(string storedTypeId,
+        bool matches)
+    {
+        // Tyr (round 2): a model version on the stored id never decides the match, and a model name is read the way
+        // the engine parses a model id (CkModelId: the name ends at the first '-'), so no look-alike model collapses
+        // onto the named one.
+        var entity = new RtEntity { RtId = OctoObjectId.GenerateNewId(), CkTypeId = new RtCkId<CkTypeId>(storedTypeId) };
+
+        StoredTypeCheck.IsLiveAndExactly(entity, new RtCkId<CkTypeId>("TestModule/Device")).Should().Be(matches);
+    }
+
     private void GivenNothingStored() =>
         MockTenantRepository
             .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))

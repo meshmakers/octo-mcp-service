@@ -83,7 +83,15 @@ caller could tell that the id exists under another type (an existence oracle).
 
 The before-values of an agent's proposal (`ProposalBeforeValues`) apply the same check and skip archived entities, so a
 proposal for a sibling id shows nothing of it. The pinned entities of a constrained agent grant
-(`AgentArgumentConstraints`) must be live and stored as exactly the pinned type (`StoredTypeCheck.IsLiveAndExactly`).
+(`AgentArgumentConstraints`) and the agent's mandate (`AgentModel.GetMandateAsync`) must be live and stored as exactly
+the pinned type (`StoredTypeCheck.IsLiveAndExactly`): an archive date or the archive state each count as archived on
+their own. A model version on a stored type id (`Model-1.0.0/Type`) is ignored; the model name is read by the rule the
+engine parses a model id (`CkModelId`, the name ends at the first `-`), so no look-alike model name matches another.
+
+Known limitations: the other raw reads by id (`AgentProposalStore`, the knowledge tools and resources, the agent
+tools' own reads) do not check the stored type yet (AB#10495); writes without a pre-read (`set_entity_secrets`,
+association writes) rely on the engine's stored-type check (AB#10489). The generic get, update and delete tools do not
+check the archive state of an entity of the named type.
 
 Tests: `RuntimeEntityAccessGuardTests` (`*_IdStoredAsAnotherType_AnswersLikeAnUnknownId*` compare the whole response
 with the one for an unknown id, for get, update, delete, navigate and the proposal reader; a base-type read stays found;

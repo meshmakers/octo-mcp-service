@@ -13,8 +13,11 @@
   Name in the proposal title), and for
   the pinned entity, its linked targets and the Helm repository of a constrained agent grant, which must be live and
   stored as exactly the pinned type. `update_agent` unlinks an archived mandate when it creates the new one, so one
-  mandate governs. Tests in `AgentMandateGuardTests`, `AgentArgumentConstraintsTests`, `AgentToolsTests` and
-  `RuntimeEntityAccessGuardTests`.
+  mandate governs; the new mandate starts from the empty default (no grant, risk ceiling Low), never from the archived
+  content. The mandate read and the pinned-entity reads share one rule (`StoredTypeCheck.IsLiveAndExactly`: neither
+  archive date nor archive state, exactly the type), and a model version on a stored type id is removed the way the
+  engine parses a model id (`CkModelId`), not by a pattern. Tests in `AgentMandateGuardTests`,
+  `AgentArgumentConstraintsTests`, `AgentToolsTests` and `RuntimeEntityAccessGuardTests`.
 
 - **Breaking (in Enforce): `create_entity`, `update_entity`, `delete_entity` need a writer role (AB#10093).** The tools
   write with the caller's own security context, so the engine's default writer rule judges them: a principal without a

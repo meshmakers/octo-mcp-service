@@ -281,6 +281,51 @@ public class AgentToolsTests : ToolTestBase
         governing[0].Target.Should().NotBe(archived.RtId);
     }
 
+    [Fact]
+    public async Task UpdateAgent_GovernedByAnArchivedMandate_TheNewMandateGrantsNothing()
+    {
+        // Tyr (round 2): after an admin archived the governing mandate to stop the agent, an unrelated update_agent call
+        // creates the replacement from DefaultMandate, not from the archived content: no grant, risk ceiling Low (0),
+        // so the agent can do nothing until an admin grants tools again.
+        await CreateAsync(grants: [new AgentToolGrantDto { ToolPattern = "knowledge_upsert_page", MaxRisk = "Medium" }],
+            riskCeiling: "Medium");
+        var archived = Of(AgentModel.MandateType).Single();
+        archived.RtArchivedDateTime = DateTime.UtcNow;
+        archived.RtState = RtState.Archived;
+
+        var result = await AgentTools.UpdateAgent(MockServer.Object, "Knowledge curator", changeBudgetPerRun: 7);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        var replacement = Of(AgentModel.MandateType).Single(m => m.RtId != archived.RtId);
+        var values = AgentModel.ReadMandate(replacement);
+        values.Grants.Should().BeEmpty("nothing of the archived mandate is carried over");
+        values.RiskCeiling.Should().Be(AgentModel.DefaultMandate.RiskCeiling);
+        values.WriteMode.Should().Be(AgentModel.DefaultMandate.WriteMode);
+        values.AllowedCkTypes.Should().BeNullOrEmpty();
+        values.ChangeBudgetPerRun.Should().Be(7);
+    }
+
+    [Fact]
+    public async Task CreateOrSwitchToAnArchivedMandate_IsMandateNotFound()
+    {
+        // Hand-over AB#10492: an archived mandate counts as missing in create_agent and in the update_agent switch.
+        var first = await CreateAsync();
+        var archived = Of(AgentModel.MandateType).Single();
+        archived.RtArchivedDateTime = DateTime.UtcNow;
+        archived.RtState = RtState.Archived;
+        await CreateAsync("Second", grants: [new AgentToolGrantDto { ToolPattern = "knowledge_upsert_page", MaxRisk = "Low" }]);
+
+        var create = await CreateAsync("Third", mandateRtId: archived.RtId.ToString());
+        var update = await AgentTools.UpdateAgent(MockServer.Object, "Second", mandateRtId: archived.RtId.ToString());
+
+        first.IsSuccess.Should().BeTrue(first.ErrorMessage);
+        create.ErrorCode.Should().Be("MandateNotFound");
+        update.ErrorCode.Should().Be("MandateNotFound");
+        Of(AgentModel.AgentType).Should().HaveCount(2, "the refused create wrote nothing");
+        _associations.Where(a => a.Target == archived.RtId && a.Role == AgentModel.GovernedByRole)
+            .Should().ContainSingle("only the first agent's own link to its archived mandate remains; no new link");
+    }
+
     [Theory]
     [InlineData("agent-knowledge-curator")] // the agent's own service account, no roles
     [InlineData("some-integration")] // any other client with octo_api but without an admin role

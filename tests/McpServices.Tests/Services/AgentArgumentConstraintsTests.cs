@@ -243,6 +243,38 @@ public class AgentArgumentConstraintsTests
         ShouldBeRefused(await DeployAsync(AppId), "an archived entity no longer exists for the pin");
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task PinnedEntityArchivedByOneConditionOnly_IsRefused(bool archiveDate, bool archiveState)
+    {
+        // Tyr (round 2): IsLiveAndExactly refuses on the archive date or the archive state, each on its own.
+        GivenBuilder();
+        GivenApplication(change: a =>
+        {
+            a.RtArchivedDateTime = archiveDate ? DateTime.UtcNow : null;
+            if (archiveState)
+            {
+                a.RtState = RtState.Archived;
+            }
+        });
+
+        ShouldBeRefused(await DeployAsync(AppId), "an archived entity no longer exists for the pin");
+    }
+
+    [Fact]
+    public async Task ChannelRepositoryStoredAsAnotherType_IsRefused()
+    {
+        // Tyr (round 2): only the archived channel repository was tested. An entity of another type under the linked
+        // id (the raw read returns any type of the collection) names no channel, even when it carries the channel URL.
+        _tenant.RawReadById = true;
+        GivenBuilder(ChannelConstraint());
+        var repository = GivenChannel(DevUrl, string.Empty);
+        repository.CkTypeId = new RtCkId<CkTypeId>("System.Communication/MqttConfiguration");
+
+        ShouldBeRefused(await DeployAsync(AppId), "a linked target of another type names no channel");
+    }
+
     [Fact]
     public async Task LinkedRepositoryStoredAsAnotherType_IsRefused()
     {

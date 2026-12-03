@@ -4,6 +4,7 @@ using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Backend.McpServices.Services.Agents;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Xunit;
 
 namespace McpServices.Tests.Services;
@@ -240,6 +241,23 @@ public class AgentMandateGuardTests
 
         decision.Code.Should().Be(AgentMandateGuard.MandateUnavailable);
         decision.Allowed.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task MandateArchivedByOneConditionOnly_IsRefusedWithMandateUnavailable(bool archiveDate,
+        bool archiveState)
+    {
+        // Tyr (round 2): the archive date and the archive state each count on their own; the test above sets both.
+        var (_, mandate) = _tenant.AddAgent("Builder", AgentClient, High, ("query_entities", High));
+        mandate.RtArchivedDateTime = archiveDate ? DateTime.UtcNow : null;
+        if (archiveState)
+        {
+            mandate.RtState = RtState.Archived;
+        }
+
+        (await CheckAsync(Client(AgentClient), "query_entities")).Code.Should().Be(AgentMandateGuard.MandateUnavailable);
     }
 
     [Fact]

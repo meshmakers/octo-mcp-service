@@ -305,15 +305,10 @@ internal static class AgentModel
     public static async Task<RtEntity?> GetMandateAsync(ITenantRepository repository, IOctoSession session,
         OctoObjectId mandateRtId)
     {
+        // One rule with the pinned-entity reads: live (neither archive date nor archive state) and stored as exactly
+        // the Mandate type, model versions ignored.
         var stored = await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(MandateTypeId, mandateRtId));
-        if (stored == null || stored.RtArchivedDateTime != null || stored.RtState == RtState.Archived)
-        {
-            return null;
-        }
-
-        return string.Equals(stored.CkTypeId?.FullName, MandateTypeId.FullName, StringComparison.Ordinal)
-            ? stored
-            : null;
+        return stored != null && StoredTypeCheck.IsLiveAndExactly(stored, MandateTypeId) ? stored : null;
     }
 
     /// <summary>The runtime id of the mandate that governs <paramref name="agentRtId" />, or null.</summary>

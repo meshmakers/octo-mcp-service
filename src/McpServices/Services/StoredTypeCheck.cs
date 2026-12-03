@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
@@ -42,14 +41,31 @@ public static class StoredTypeCheck
 
     /// <summary>
     ///     The runtime spelling of a stored type id. Stored ids carry no model version; one that does
-    ///     (<c>Model-1.0.0/Type-1</c>) is compared without it, so a model version never decides the match.
+    ///     (<c>Model-1.0.0/Type-1</c>, <c>Model@1/Type-1</c>) is compared without it, so a model version never decides
+    ///     the match. The model name is taken the way the engine parses a model id (<see cref="CkModelId" />: everything
+    ///     before the first <c>-</c> or <c>@</c>), so a model name can never end in a version-like tail that collapses
+    ///     onto another model's name (Tyr, AB#10492).
     /// </summary>
-    private static string RuntimeName(RtCkId<CkTypeId> storedTypeId)
+    internal static string RuntimeName(RtCkId<CkTypeId> storedTypeId)
     {
-        var modelId = ModelVersionSuffix.Replace(storedTypeId.ModelId ?? string.Empty, string.Empty);
-        return new RtCkId<CkTypeId>(modelId, storedTypeId.ElementId).SemanticVersionedFullName;
+        return new RtCkId<CkTypeId>(ModelName(storedTypeId.ModelId ?? string.Empty), storedTypeId.ElementId)
+            .SemanticVersionedFullName;
     }
 
-    private static readonly Regex ModelVersionSuffix =
-        new(@"-\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    /// <summary>
+    ///     The model name of a model id by the rule of <see cref="CkModelId" />: the part before the first <c>-</c>
+    ///     (version) or, without one, before <c>@</c> (major qualifier). The version itself is not parsed, so a malformed
+    ///     version never throws inside the check.
+    /// </summary>
+    private static string ModelName(string modelId)
+    {
+        var versionIndex = modelId.IndexOf('-', StringComparison.Ordinal);
+        if (versionIndex > 0)
+        {
+            return modelId[..versionIndex];
+        }
+
+        var majorIndex = modelId.IndexOf(CkModelId.MajorQualifierSeparator, StringComparison.Ordinal);
+        return majorIndex > 0 ? modelId[..majorIndex] : modelId;
+    }
 }
