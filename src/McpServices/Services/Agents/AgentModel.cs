@@ -285,7 +285,9 @@ internal static class AgentModel
         if (OctoObjectId.TryParse(key, out var rtId))
         {
             var byId = await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(AgentTypeId, rtId));
-            if (byId != null)
+            // The read by id returns an entity of any type stored under that id in the shared collection: only an
+            // Agent counts, a sibling is answered like an unknown id (no existence oracle, none of its attributes).
+            if (byId != null && StoredTypeCheck.IsOfType(byId, AgentTypeId))
             {
                 return byId;
             }

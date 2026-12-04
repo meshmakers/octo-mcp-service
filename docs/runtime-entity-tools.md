@@ -88,8 +88,18 @@ the pinned type (`StoredTypeCheck.IsLiveAndExactly`): an archive date or the arc
 their own. A model version on a stored type id (`Model-1.0.0/Type`) is ignored; the model name is read by the rule the
 engine parses a model id (`CkModelId`, the name ends at the first `-`), so no look-alike model name matches another.
 
-Known limitations: the other raw reads by id (`AgentProposalStore`, the knowledge tools and resources, the agent
-tools' own reads) do not check the stored type yet (AB#10495); writes without a pre-read (`set_entity_secrets`,
+The agent and knowledge reads by id (AB#10545) apply the same rule with `StoredTypeCheck.IsOfType` (model and type
+name, versions ignored; Agent, AiKnowledgeSource and SourceArtifact are final types): finding an agent by runtime id
+(`AgentModel.FindAgentAsync`, used by `get_agent`, `update_agent`, `set_agent_enabled` and the other agent tools), the
+agent read-back of `AgentTools`, the `AiKnowledgeSource` resource and the source links of `knowledge_upsert_page`. A
+record of another type under the id is answered like a missing one: no agent data built from it, no knowledge rendering
+and no fetch of its `Path`, the source stays in `UnresolvedSources` and is not linked. Tests: `AgentToolsTests`
+(`*ByAnIdStoredAsAnotherType*`, `CreateAgent_ReadBackOfAnIdStoredAsAnotherType_ShowsNoAgentData`),
+`KnowledgeResourcesTests.GetKnowledgeSourceAsync_IdStoredAsAnotherType_AnswersLikeAMissingId_AndFetchesNothing`,
+`KnowledgeToolsTests.Upsert_SourceIdStoredAsAnotherType_IsUnresolvedLikeAMissingId_AndNotLinked`.
+
+Known limitations: the other raw reads by id (`AgentProposalStore`, the page and version reads of the knowledge tools,
+which follow association targets) do not check the stored type yet (AB#10495); writes without a pre-read (`set_entity_secrets`,
 association writes) rely on the engine's stored-type check (AB#10489). The generic get, update and delete tools do not
 check the archive state of an entity of the named type.
 

@@ -97,7 +97,9 @@ public sealed class KnowledgeResources
 
             using var session = await tenantRepository.GetSessionAsync(security.SecurityContext!);
             var entity = await tenantRepository.GetRtEntityByRtIdAsync(session, entityKey);
-            if (entity == null)
+            // AiKnowledgeSource shares its collection with every configuration type: a record stored as another type
+            // is answered like a missing one, so none of its attributes is rendered and its Path is never fetched.
+            if (entity == null || !StoredTypeCheck.IsOfType(entity, entityKey.CkTypeId))
             {
                 return RenderError($"AiKnowledgeSource '{rtId}' not found on tenant '{tenantRepository.TenantId}'.");
             }

@@ -168,6 +168,36 @@ public class KnowledgeToolsTests : TestBase
     private IEnumerable<RtEntity> Versions(string slug) => _entities.Values
         .Where(e => Equals(e.CkTypeId, KnowledgePages.VersionTypeId) && e.RtWellKnownName!.StartsWith(slug + "@"));
 
+    // SourceArtifact shares its collection with other System/Entity types and the read by id returns whatever is stored
+    // under the id: a record of another type is unresolved like a missing id and never linked.
+    [Fact]
+    public async Task Upsert_SourceIdStoredAsAnotherType_IsUnresolvedLikeAMissingId_AndNotLinked()
+    {
+        var sibling = new RtEntity
+        {
+            RtId = OctoObjectId.GenerateNewId(), CkTypeId = new RtCkId<CkTypeId>("Basic/Employee")
+        };
+        _entities[sibling.RtId] = sibling;
+        MockTenantRepository
+            .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
+            .ReturnsAsync((IOctoSession _, RtEntityId id) => _entities.TryGetValue(id.RtId, out var e) ? e : null);
+        var missing = OctoObjectId.GenerateNewId().ToString();
+
+        var withSibling = await KnowledgeTools.KnowledgeUpsertPage(MockServer.Object, "page-sibling", "Page",
+            [new KnowledgeSectionDto { Heading = "Summary", SectionContent = "text" }],
+            sourceRtIds: [sibling.RtId.ToString()], cancellationToken: Ct);
+        var withMissing = await KnowledgeTools.KnowledgeUpsertPage(MockServer.Object, "page-missing", "Page",
+            [new KnowledgeSectionDto { Heading = "Summary", SectionContent = "text" }],
+            sourceRtIds: [missing], cancellationToken: Ct);
+
+        withSibling.IsSuccess.Should().BeTrue(withSibling.ErrorMessage);
+        withSibling.UnresolvedSources.Should().Equal(sibling.RtId.ToString());
+        withSibling.LinkedSources.Should().BeEmpty();
+        withMissing.UnresolvedSources.Should().Equal(missing);
+        withMissing.LinkedSources.Should().BeEmpty();
+        _associations.Should().NotContain(a => a.Target.RtId == sibling.RtId);
+    }
+
     [Fact]
     public async Task Upsert_CreatesThePageAndVersion1_WithAuthorAndTime()
     {
