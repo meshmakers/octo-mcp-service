@@ -877,6 +877,8 @@ public class AgentToolsTests : ToolTestBase
     {
         GivenRawReadById();
         var sibling = GivenSiblingConfiguration();
+        // A client id on the sibling, so a missing type check would reach the identity call and switch that client.
+        sibling.SetAttributeValue("ServiceAccountClientId", AttributeValueTypesDto.String, "sibling-client");
         var missing = OctoObjectId.GenerateNewId().ToString();
         CkMethods.Requests.Clear();
         _writeOrder.Clear();
@@ -898,7 +900,8 @@ public class AgentToolsTests : ToolTestBase
         var agent = Of(AgentModel.AgentType).Single();
         if (enabled)
         {
-            await AgentTools.SetAgentEnabled(MockServer.Object, agent.RtId.ToString(), false);
+            var disabled = await AgentTools.SetAgentEnabled(MockServer.Object, agent.RtId.ToString(), false);
+            disabled.IsSuccess.Should().BeTrue(disabled.ErrorMessage);
         }
 
         CkMethods.Requests.Clear();
