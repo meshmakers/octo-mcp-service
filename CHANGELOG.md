@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Security
+
+- **The CRUD tools are judged by the engine's per-type writer sets (AB#10487).** `create_entity`, `update_entity` and
+  `delete_entity` on DeployableWorkload (and derived types), DeploymentSite, HelmRepositoryConfiguration and
+  ServiceAccountConfiguration need `CommunicationManagement` or `TenantManagement` once the host sets
+  `DataPermissions:DefaultWriters:TypeRolesMode=Enforce` (default `AuditOnly`); a refusal comes back as a failed tool
+  call with engine message 179. The tools pass the caller's roles unchanged (tested for a `DataModelManagement` caller).
+
 ### Changed
 
 - **Security: lost guardrail entities fail closed; no existence oracle for sibling ids (AB#10492).** An archived

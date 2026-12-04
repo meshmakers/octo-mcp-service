@@ -92,7 +92,12 @@ public class DefaultWriterRoleLessWriteTests : TestBase
         MockSession.Verify(s => s.CommitTransactionAsync(), Times.Never);
     }
 
-    public static TheoryData<string[]> Callers => new() { Array.Empty<string>(), new[] { "FileViewer", "Reader" } };
+    // DataModelManagement: a broad writer that the per-type writer set of the deploy-deciding communication types
+    // (engine DataPermissions:DefaultWriters:RolesByType) refuses on an Adapter; the tool passes the role unchanged.
+    public static TheoryData<string[]> Callers => new()
+    {
+        Array.Empty<string>(), new[] { "FileViewer", "Reader" }, new[] { "DataModelManagement" }
+    };
 
     [Theory]
     [MemberData(nameof(Callers))]
