@@ -940,15 +940,7 @@ public class AgentToolsTests : ToolTestBase
         GivenRawReadById();
         var sibling = GivenSiblingConfiguration();
         sibling.SetAttributeValue("ServiceAccountClientId", AttributeValueTypesDto.String, "sibling-client");
-        var siblingId = sibling.RtId.ToString();
-        var input = shape switch
-        {
-            "free-text" => "no such agent id",
-            "sibling-plus-one" => siblingId + "0",
-            "sibling-padded" => "  " + siblingId + "  ",
-            "sibling-upper" => siblingId.ToUpperInvariant(),
-            _ => throw new ArgumentOutOfRangeException(nameof(shape))
-        };
+        var input = Respelled(shape, sibling.RtId.ToString());
         var missing = OctoObjectId.GenerateNewId().ToString();
         var agentBefore = JsonSerializer.Serialize(Of(AgentModel.AgentType).Single().Attributes);
         CkMethods.Requests.Clear();
@@ -966,7 +958,26 @@ public class AgentToolsTests : ToolTestBase
         _entities[sibling.RtId].GetAttributeValueOrDefault("Name")?.ToString().Should().Be("sibling-broker-name");
         JsonSerializer.Serialize(Of(AgentModel.AgentType).Single().Attributes).Should().Be(agentBefore,
             "the real agent is not touched either");
+
+        if (shape is "sibling-padded" or "sibling-upper")
+        {
+            // Control: the same spelling of the real agent's id finds that agent, so these cases reach the type check
+            // and are no free-text cases in disguise.
+            var agent = Of(AgentModel.AgentType).Single();
+            var found = await AgentTools.GetAgent(MockServer.Object, Respelled(shape, agent.RtId.ToString()));
+            found.IsSuccess.Should().BeTrue(found.ErrorMessage);
+            found.Agent!.RtId.Should().Be(agent.RtId.ToString());
+        }
     }
+
+    private static string Respelled(string shape, string id) => shape switch
+    {
+        "free-text" => "no such agent id",
+        "sibling-plus-one" => id + "0",
+        "sibling-padded" => "  " + id + "  ",
+        "sibling-upper" => id.ToUpperInvariant(),
+        _ => throw new ArgumentOutOfRangeException(nameof(shape))
+    };
 
     private Task<object> Call(string tool, string id) => tool switch
     {
