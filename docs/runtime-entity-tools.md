@@ -30,13 +30,18 @@ on a `System.Identity/User` returned `passwordHash`, `securityStamp` and `userTo
 equality oracle, and `update_entity` wrote `securityStamp` / `twoFactorEnabled`.
 
 - **Output — `Services/AccessAwareRtEntityToDtoMapper`.** The only `IRtEntityToDtoMapper` (Program.cs). It maps with the
-  SDK `RtEntityToDtoMapper` and removes every attribute whose assignment is `Hidden`
-  (`AttributeAccess.IsReadableOutsideMethod`), on the entity and inside records / record arrays. The SDK mapper hands
+  SDK `RtEntityToDtoMapper` and removes every attribute the graph reports as not readable outside a method
+  (`CkTypeAttributeGraph.IsReadableOutsideMethod`): `Hidden` assignments and the withheld values of the engine's
+  `WithheldAttributeValues` (the stored client and API resource secret values `ClientSecrets[].Value` /
+  `ApiSecrets[].Value`, declared ReadWrite), on the entity and inside records / record arrays. The SDK mapper hands
   record arrays out as a lazy projection, so the wrapper materialises the list before stripping. Every tool that maps an
   entity is covered at once (CRUD, query, associations, `execute_runtime_query`, conflict payloads, knowledge resources).
   🔴 Never register or construct the bare SDK mapper — `Architecture/HiddenAttributeOutputArchitectureTests` pins it.
-- **Queries — `Services/AttributeAccessGuard.FindHiddenUsage`.** Filters (every operator, `IsNull`/`IsNotNull` too: they
-  tell whether a value is set), aggregations and group-by of `query_entities`, `query_entities_simple`,
+- **Queries — `Services/AttributeAccessGuard.FindHiddenUsage`.** A withheld value counts like a Hidden attribute:
+  on a known type through the engine's `ArchiveHiddenColumnGuard`, on an unknown type by name as the pair
+  `container.member` (`ClientSecrets.Value`, never the common name `Value` alone), and a path that ends on the whole
+  record (`clientSecrets`) is refused like any record that reaches a hidden member. Filters (every operator,
+  `IsNull`/`IsNotNull` too: they tell whether a value is set), aggregations and group-by of `query_entities`, `query_entities_simple`,
   `navigate_associations`, `get_association_tree`, `query_entities_aggregation`, `query_entities_grouping` and the extra
   filters of `execute_runtime_query` are refused with `ATTRIBUTE_NOT_QUERYABLE: Attribute '<path>' of '<type>' is hidden
   and cannot be used for <operation>.` before a session is opened. A path reaches Hidden through any segment or by ending

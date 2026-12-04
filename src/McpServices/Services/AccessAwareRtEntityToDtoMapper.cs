@@ -12,7 +12,8 @@ namespace Meshmakers.Octo.Backend.McpServices.Services;
 /// <summary>
 ///     AB#8043: the <see cref="IRtEntityToDtoMapper" /> of the MCP server. It maps with the SDK
 ///     <see cref="RtEntityToDtoMapper" /> (Secret attributes become their read state) and then removes every attribute whose
-///     CK assignment is <c>access: Hidden</c> (<see cref="AttributeAccess.IsReadableOutsideMethod" />), on the entity and
+///     CK assignment is <c>access: Hidden</c> or a withheld value (<see cref="WithheldAttributeValues" />: the stored
+///     client and API resource secret values), as <see cref="CkTypeAttributeGraph.IsReadableOutsideMethod" /> reports it, on the entity and
 ///     inside records and record arrays. Hidden values (password hashes, security stamps, authenticator tokens) therefore
 ///     never reach an MCP client, whichever tool maps the entity (CRUD, query, association, persisted query, knowledge
 ///     resources) - the same answer the asset-repo GraphQL gives, where Hidden attributes are not part of the schema.
@@ -57,7 +58,7 @@ public sealed class AccessAwareRtEntityToDtoMapper : IRtEntityToDtoMapper
         foreach (var attribute in dto.Attributes)
         {
             var ckAttribute = Find(graph, attribute.AttributeName);
-            // AB#10520: the graph's IsReadableOutsideMethod is false for Hidden and for a withheld value
+            // the graph's IsReadableOutsideMethod is false for Hidden and for a withheld value
             // (WithheldAttributeValues: the stored client and API resource secret values).
             if (ckAttribute != null && !ckAttribute.IsReadableOutsideMethod)
             {

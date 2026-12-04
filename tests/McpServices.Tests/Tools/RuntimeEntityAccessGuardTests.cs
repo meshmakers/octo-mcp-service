@@ -45,7 +45,7 @@ public class RuntimeEntityAccessGuardTests : TestBase
     private static readonly CkId<CkRecordId> ProfileRecordId = new("System.Identity-2.30.0/Profile-1");
     private static readonly CkId<CkRecordId> LoginRecordId = new("System.Identity-2.30.0/Login-1");
 
-    // AB#10520: System.Identity/Client with the record array ClientSecrets of the record Secret, whose member Value
+    // System.Identity/Client with the record array ClientSecrets of the record Secret, whose member Value
     // (System.Identity/Value, the stored secret hash) is withheld from every read path although it is ReadWrite.
     private const string ClientFullId = "System.Identity-3.10.0/Client-1";
     private const string DummySecretHash = "dummy-stored-secret-hash";
@@ -928,7 +928,7 @@ public class RuntimeEntityAccessGuardTests : TestBase
             .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
             .ReturnsAsync((RtEntity?)null);
 
-    // ── AB#10520: the stored client secret value is withheld, the metadata stays ─────────────
+    // ── The stored client secret value is withheld, the metadata stays ─────────────
 
     private static CkRecordGraph BuildSecretRecord()
     {
@@ -952,7 +952,7 @@ public class RuntimeEntityAccessGuardTests : TestBase
             CkTypeId = new RtCkId<CkTypeId>("System.Identity/Client"),
             RtVersion = 2
         };
-        client.SetAttributeValue("ClientId", AttributeValueTypesDto.String, "ab10520-client");
+        client.SetAttributeValue("ClientId", AttributeValueTypesDto.String, "withheld-client");
         client.SetAttributeValue("ClientSecrets", AttributeValueTypesDto.RecordArray, new List<object>
         {
             NewRecord(SecretRecordId, ("Value", DummySecretHash), ("Type", "SharedSecret"), ("Description", "d"))

@@ -252,7 +252,7 @@ internal static class AttributeAccessGuard
     /// <param name="Hidden">Hidden attribute names (by access).</param>
     /// <param name="RecordsReachingHidden">Record-valued attribute names whose record reaches a Hidden or withheld member.</param>
     /// <param name="WithheldPaths">
-    ///     AB#10520: <c>Container.Member</c> pairs of a withheld value (<c>ClientSecrets.Value</c>). Matched as a pair, not
+    ///     <c>Container.Member</c> pairs of a withheld value (<c>ClientSecrets.Value</c>). Matched as a pair, not
     ///     by the member name: <c>Value</c> is a common attribute name.
     /// </param>
     private sealed record HiddenNames(HashSet<string> Hidden, HashSet<string> RecordsReachingHidden,

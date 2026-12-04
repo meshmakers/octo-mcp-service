@@ -177,6 +177,40 @@ public class CkMethodToolsTests : ToolTestBase
             .Contain("{ invocationId result { bookingId token { isSet keyMissing setAt } } }");
     }
 
+    /// <summary>
+    ///     a withheld value (<c>System.Identity/Value</c>, the stored secret hash) is not in the asset-repo output
+    ///     types, so the result selection must not ask for it; the other members of the record stay selected.
+    /// </summary>
+    [Fact]
+    public async Task RecordResult_LeavesTheWithheldIdentityValueOut()
+    {
+        var recordId = new CkId<CkRecordId>("System.Identity-3.10.0/Secret-1");
+        var withType = CkGraphTestBuilder.BuildRecordWithAccess(recordId,
+            ("Type", AttributeValueTypesDto.String, null, null),
+            ("Description", AttributeValueTypesDto.String, null, null));
+        var valueId = new CkId<CkAttributeId>("System.Identity-3.10.0/Value");
+        var value = new CkTypeAttributeGraph(valueId,
+            new CkTypeAttributeDto { CkAttributeId = valueId, AttributeName = "Value" },
+            new CkAttributeGraph(valueId, new CkAttributeDto { AttributeId = "Value", ValueType = AttributeValueTypesDto.String }));
+        var record = new CkRecordGraph(recordId, false, true, withType.BaseRecords, null, withType.DerivedRecords,
+            withType.DefinedAttributes,
+            new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>(withType.AllAttributes) { [valueId] = value },
+            string.Empty);
+        CkGraphTestBuilder.SetupTryGetCkRecord(MockCkCacheService, recordId, record);
+        GivenTypes(Type("Sample.Booking-1.0.0/Desk-1", isAbstract: false,
+            ("Sample.Booking-1.0.0/Desk-1", new CkMethodDto
+            {
+                MethodId = "Rotate", Kind = CkMethodKindDto.Static,
+                Result = new CkMethodResultDto { ValueType = AttributeValueTypesDto.Record, ValueCkRecordId = recordId }
+            })));
+
+        var result = await CkMethodTools.InvokeCkMethod(MockServer.Object, "Sample.Booking/Desk-1", "Rotate");
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        CkMethods.Requests.Should().ContainSingle().Which.Query.Should()
+            .Contain("{ invocationId result { description type } }");
+    }
+
     [Fact]
     public async Task QualifiedMethodId_IsAccepted()
     {
