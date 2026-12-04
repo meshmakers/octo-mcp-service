@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The AiKnowledgeSource resource works on every System.Ai major (AB#10548).** It looked the type up by the pinned id
+  `System.Ai-3/AiKnowledgeSource-1` and answered "not found in CkCache" for every id on System.Ai 4 tenants; it now
+  uses the version-less `System.Ai/AiKnowledgeSource`. No other versioned CK id lookup exists in the service.
+
 ### Security
 
 - **Agent and knowledge reads by id judge the stored type (AB#10545).** `get_agent`, `update_agent`,

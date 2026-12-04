@@ -84,6 +84,37 @@ public class KnowledgeResourcesTests : TestBase
         fetcher.Urls.Should().BeEmpty("the Path of a record of another type is never fetched");
     }
 
+    // The resource reads by the version-less type id (any System.Ai major) and accepts a real knowledge source.
+    [Fact]
+    public async Task GetKnowledgeSourceAsync_ReadsARealSourceByTheVersionLessTypeId()
+    {
+        var fetcher = new RecordingFetcher();
+        TestServiceProvider.RegisterService<IKnowledgeUrlFetcher>(fetcher);
+        var source = new RtEntity
+        {
+            RtId = OctoObjectId.GenerateNewId(), CkTypeId = new RtCkId<CkTypeId>("System.Ai/AiKnowledgeSource")
+        };
+        source.SetAttributeValue("Title", AttributeValueTypesDto.String, "Runbook");
+        source.SetAttributeValue("Kind", AttributeValueTypesDto.String, "Url");
+        source.SetAttributeValue("Path", AttributeValueTypesDto.String, "https://docs.example.invalid/runbook");
+        var readIds = new List<RtEntityId>();
+        MockTenantRepository
+            .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
+            .ReturnsAsync((IOctoSession _, RtEntityId id) =>
+            {
+                readIds.Add(id);
+                return id.RtId == source.RtId ? source : null;
+            });
+
+        var markdown = await KnowledgeResources.GetKnowledgeSourceAsync(MockServer.Object, DefaultTestTenantId,
+            source.RtId.ToString(), TestContext.Current.CancellationToken);
+
+        readIds.Should().ContainSingle().Which.CkTypeId.SemanticVersionedFullName
+            .Should().Be("System.Ai/AiKnowledgeSource");
+        // Rendering the attributes needs the tenant's CK type graph (verified on a lane stack); here: found, not refused.
+        markdown.Should().NotContain("not found").And.NotContain("CkCache");
+    }
+
     private sealed class RecordingFetcher : IKnowledgeUrlFetcher
     {
         public List<string> Urls { get; } = [];

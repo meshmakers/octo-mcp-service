@@ -26,12 +26,11 @@ namespace Meshmakers.Octo.Backend.McpServices.Resources;
 public sealed class KnowledgeResources
 {
     /// <summary>
-    ///     CK type of an <c>AiKnowledgeSource</c> entity. The CK model id is "System.Ai-3" and the
-    ///     element id is "AiKnowledgeSource-1" — version 1 of the type. If the System.Ai model is bumped
-    ///     to AiKnowledgeSource-2 with a breaking attribute change, this constant must move with it
-    ///     (the type's version is part of the runtime entity primary key).
+    ///     CK type of an <c>AiKnowledgeSource</c> entity, version-less: the tenant may hold any major of System.Ai, and
+    ///     runtime code never looks a CK element up by a versioned id (a pinned "System.Ai-3/..." id was not found on
+    ///     System.Ai 4 tenants, so the resource answered "not found in CkCache" for every id).
     /// </summary>
-    private const string AiKnowledgeSourceCkTypeId = "System.Ai-3/AiKnowledgeSource-1";
+    internal const string AiKnowledgeSourceCkTypeId = "System.Ai/AiKnowledgeSource";
 
     /// <summary>
     ///     Returns the content of one <c>AiKnowledgeSource</c> instance as markdown.
