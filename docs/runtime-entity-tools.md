@@ -99,7 +99,8 @@ name, versions ignored; Agent, AiKnowledgeSource and SourceArtifact are final ty
 agent read-back of `AgentTools`, the `AiKnowledgeSource` resource and the source links of `knowledge_upsert_page`. A
 record of another type under the id is answered like a missing one: no agent data built from it, no knowledge rendering
 and no fetch of its `Path`, the source stays in `UnresolvedSources` and is not linked. Tests: `AgentToolsTests`
-(`*ByAnIdStoredAsAnotherType*`, `CreateAgent_ReadBackOfAnIdStoredAsAnotherType_ShowsNoAgentData`),
+(`*ByAnIdStoredAsAnotherType*` for `get_agent`, `update_agent` and `set_agent_enabled`; the two writing tools
+also check that nothing is written, `set_agent_enabled` that no client is switched; `CreateAgent_ReadBackOfAnIdStoredAsAnotherType_ShowsNoAgentData`),
 `KnowledgeResourcesTests.GetKnowledgeSourceAsync_IdStoredAsAnotherType_AnswersLikeAMissingId_AndFetchesNothing`,
 `KnowledgeToolsTests.Upsert_SourceIdStoredAsAnotherType_IsUnresolvedLikeAMissingId_AndNotLinked`.
 

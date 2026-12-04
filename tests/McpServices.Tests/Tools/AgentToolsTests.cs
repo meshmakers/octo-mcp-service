@@ -870,6 +870,49 @@ public class AgentToolsTests : ToolTestBase
         _entities[sibling.RtId].GetAttributeValueOrDefault("Name")?.ToString().Should().Be("sibling-broker-name");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SetAgentEnabled_ByAnIdStoredAsAnotherType_AnswersLikeAMissingId_AndWritesNothing(bool enabled)
+    {
+        GivenRawReadById();
+        var sibling = GivenSiblingConfiguration();
+        var missing = OctoObjectId.GenerateNewId().ToString();
+        CkMethods.Requests.Clear();
+        _writeOrder.Clear();
+
+        var siblingAnswer = await AgentTools.SetAgentEnabled(MockServer.Object, sibling.RtId.ToString(), enabled);
+        var missingAnswer = await AgentTools.SetAgentEnabled(MockServer.Object, missing, enabled);
+
+        siblingAnswer.IsSuccess.Should().BeFalse();
+        siblingAnswer.ErrorCode.Should().Be("AgentNotFound");
+        Normalized(siblingAnswer, sibling.RtId.ToString()).Should().Be(Normalized(missingAnswer, missing))
+            .And.NotContain("sibling-broker-name").And.NotContain("sibling-description");
+        _writeOrder.Should().BeEmpty("nothing is written for an id that is no agent");
+        CkMethods.Requests.Should().BeEmpty("no service account client is switched for an id that is no agent");
+        _entities[sibling.RtId].Attributes.Should().NotContainKey("Enabled");
+        _entities[sibling.RtId].GetAttributeValueOrDefault("Name")?.ToString().Should().Be("sibling-broker-name");
+
+        // Control: the same call with the id of a real agent writes, so the empty write records above mean something.
+        await CreateAsync();
+        var agent = Of(AgentModel.AgentType).Single();
+        if (enabled)
+        {
+            await AgentTools.SetAgentEnabled(MockServer.Object, agent.RtId.ToString(), false);
+        }
+
+        CkMethods.Requests.Clear();
+        _writeOrder.Clear();
+
+        var control = await AgentTools.SetAgentEnabled(MockServer.Object, agent.RtId.ToString(), enabled);
+
+        control.IsSuccess.Should().BeTrue(control.ErrorMessage);
+        control.Agent!.Enabled.Should().Be(enabled);
+        Of(AgentModel.AgentType).Single().GetAttributeValueOrDefault("Enabled").Should().Be(enabled);
+        _writeOrder.Should().Contain("engine");
+        CkMethods.Requests.Should().NotBeEmpty();
+    }
+
     [Fact]
     public async Task CreateAgent_ReadBackOfAnIdStoredAsAnotherType_ShowsNoAgentData()
     {
