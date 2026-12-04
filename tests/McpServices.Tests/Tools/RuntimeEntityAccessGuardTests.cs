@@ -45,6 +45,12 @@ public class RuntimeEntityAccessGuardTests : TestBase
     private static readonly CkId<CkRecordId> ProfileRecordId = new("System.Identity-2.30.0/Profile-1");
     private static readonly CkId<CkRecordId> LoginRecordId = new("System.Identity-2.30.0/Login-1");
 
+    // System.Identity/Client with the record array ClientSecrets of the record Secret, whose member Value
+    // (System.Identity/Value, the stored secret hash) is withheld from every read path although it is ReadWrite.
+    private const string ClientFullId = "System.Identity-3.10.0/Client-1";
+    private const string DummySecretHash = "dummy-stored-secret-hash";
+    private static readonly CkId<CkRecordId> SecretRecordId = new("System.Identity-3.10.0/Secret-1");
+
     private readonly List<CkTypeGraph> _types = [];
     private readonly List<CkRecordGraph> _records = [];
 
@@ -61,6 +67,10 @@ public class RuntimeEntityAccessGuardTests : TestBase
             ("ProviderKey", AttributeValueTypesDto.String, null, CkAttributeAccessDto.Hidden)));
 
         _types.Add(BuildUserType([]));
+        _records.Add(BuildSecretRecord());
+        _types.Add(CkGraphTestBuilder.BuildTypeWithAccess(ClientFullId, [], [], [],
+            ("ClientId", AttributeValueTypesDto.String, null, null),
+            ("ClientSecrets", AttributeValueTypesDto.RecordArray, SecretRecordId, null)));
         _types.Add(CkGraphTestBuilder.BuildTypeWithAccess(DeviceFullId, [], [], [],
             ("Name", AttributeValueTypesDto.String, null, null),
             ("SerialNumber", AttributeValueTypesDto.String, null, CkAttributeAccessDto.ReadOnly),
@@ -917,4 +927,111 @@ public class RuntimeEntityAccessGuardTests : TestBase
         MockTenantRepository
             .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
             .ReturnsAsync((RtEntity?)null);
+
+    // ── The stored client secret value is withheld, the metadata stays ─────────────
+
+    private static CkRecordGraph BuildSecretRecord()
+    {
+        var withType = CkGraphTestBuilder.BuildRecordWithAccess(SecretRecordId,
+            ("Type", AttributeValueTypesDto.String, null, null),
+            ("Description", AttributeValueTypesDto.String, null, null));
+        var valueId = new CkId<CkAttributeId>("System.Identity-3.10.0/Value");
+        var value = new CkTypeAttributeGraph(valueId,
+            new CkTypeAttributeDto { CkAttributeId = valueId, AttributeName = "Value" },
+            new CkAttributeGraph(valueId, new CkAttributeDto { AttributeId = "Value", ValueType = AttributeValueTypesDto.String }));
+        var all = new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>(withType.AllAttributes) { [valueId] = value };
+        return new CkRecordGraph(SecretRecordId, false, true, withType.BaseRecords, null, withType.DerivedRecords,
+            withType.DefinedAttributes, all, string.Empty);
+    }
+
+    private RtEntity GivenStoredClient()
+    {
+        var client = new RtEntity
+        {
+            RtId = OctoObjectId.GenerateNewId(),
+            CkTypeId = new RtCkId<CkTypeId>("System.Identity/Client"),
+            RtVersion = 2
+        };
+        client.SetAttributeValue("ClientId", AttributeValueTypesDto.String, "withheld-client");
+        client.SetAttributeValue("ClientSecrets", AttributeValueTypesDto.RecordArray, new List<object>
+        {
+            NewRecord(SecretRecordId, ("Value", DummySecretHash), ("Type", "SharedSecret"), ("Description", "d"))
+        });
+        MockTenantRepository
+            .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
+            .ReturnsAsync(client);
+        MockTenantRepository
+            .Setup(r => r.GetRtEntitiesByTypeAsync(It.IsAny<IOctoSession>(), It.IsAny<RtCkId<CkTypeId>>(),
+                It.IsAny<RtEntityQueryOptions>(), It.IsAny<int?>(), It.IsAny<int?>()))
+            .ReturnsAsync(new ResultSet<RtEntity>([client], 1, null, null));
+        return client;
+    }
+
+    [Fact]
+    public async Task GetEntityById_Client_ReturnsTheSecretMetadataButNotTheStoredValue()
+    {
+        var client = GivenStoredClient();
+
+        var result = await RuntimeEntityCrudTools.GetEntityById(MockServer.Object, ClientFullId, client.RtId.ToString());
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        var secrets = ((IEnumerable<object>)result.Entity!.Attributes!.Single(a => a.AttributeName == "clientSecrets").Value!)
+            .Cast<RtRecordDto>().ToList();
+        secrets.Should().HaveCount(1);
+        secrets[0].Attributes!.Select(a => a.AttributeName).Should().BeEquivalentTo("type", "description");
+        Json(result).Should().NotContain(DummySecretHash).And.Contain("SharedSecret");
+    }
+
+    [Fact]
+    public async Task QueryEntities_Client_ReturnsNoStoredSecretValue()
+    {
+        GivenStoredClient();
+
+        var result = await RuntimeEntityCrudTools.QueryEntities(MockServer.Object, ClientFullId);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.Entities.Should().HaveCount(1);
+        Json(result).Should().NotContain(DummySecretHash);
+    }
+
+    [Theory]
+    [InlineData("clientSecrets.value", FilterOperatorDto.Like)]
+    [InlineData("clientSecrets.value", FilterOperatorDto.IsNotNull)]
+    [InlineData("ClientSecrets[0].Value", FilterOperatorDto.Equals)]
+    [InlineData("clientSecrets", FilterOperatorDto.IsNotNull)]
+    public async Task QueryEntities_FilterOnTheStoredSecretValue_IsRefused(string path, FilterOperatorDto op)
+    {
+        var result = await RuntimeEntityCrudTools.QueryEntities(MockServer.Object, ClientFullId,
+            Filter(path, op, DummySecretHash));
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().StartWith(AttributeAccessGuard.NotQueryableCode).And.NotContain(DummySecretHash);
+        VerifyNoSessionOpened();
+    }
+
+    [Fact]
+    public async Task QueryEntities_FilterOnTheSecretType_IsAllowed()
+    {
+        GivenStoredClient();
+
+        var result = await RuntimeEntityCrudTools.QueryEntities(MockServer.Object, ClientFullId,
+            Filter("clientSecrets.type", FilterOperatorDto.Equals, "SharedSecret"));
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("clientSecrets.value", true)]
+    [InlineData("ClientSecrets[1].Value", true)]
+    [InlineData("clientSecrets", true)]
+    [InlineData("value", false)]
+    [InlineData("configuration.value", false)]
+    [InlineData("clientSecrets.type", false)]
+    public void FindHiddenUsage_UnknownType_MatchesTheWithheldValueAsContainerAndMember(string path, bool refused)
+    {
+        var message = AttributeAccessGuard.FindHiddenUsage(MockCkCacheService.Object, "tenant", null,
+            [(path, "filter")]);
+
+        (message != null).Should().Be(refused);
+    }
 }

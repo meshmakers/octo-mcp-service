@@ -277,7 +277,8 @@ internal static partial class CkMethodInvocationPlanner
                 {
                     // Same rules as the asset repository and the SDK generator: hidden attributes are not in the
                     // GraphQL types, BinaryLinked and GeospatialPoint are not mapped.
-                    if (!AttributeAccess.IsExposedInOutput(attribute.Access) ||
+                    // a withheld value is not in the output types either.
+                    if (!attribute.IsExposedInOutput ||
                         attribute.ValueType is AttributeValueTypesDto.BinaryLinked
                             or AttributeValueTypesDto.GeospatialPoint)
                     {

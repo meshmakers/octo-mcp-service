@@ -244,10 +244,19 @@ internal static class AttributeAccessGuard
     {
         var segments = Segments(path).Select(s => s.ToPascalCase()).ToList();
         return segments.Any(names.Hidden.Contains) ||
-               (segments.Count > 0 && names.RecordsReachingHidden.Contains(segments[^1]));
+               (segments.Count > 0 && names.RecordsReachingHidden.Contains(segments[^1])) ||
+               Enumerable.Range(0, Math.Max(0, segments.Count - 1))
+                   .Any(i => names.WithheldPaths.Contains($"{segments[i]}.{segments[i + 1]}"));
     }
 
-    private sealed record HiddenNames(HashSet<string> Hidden, HashSet<string> RecordsReachingHidden);
+    /// <param name="Hidden">Hidden attribute names (by access).</param>
+    /// <param name="RecordsReachingHidden">Record-valued attribute names whose record reaches a Hidden or withheld member.</param>
+    /// <param name="WithheldPaths">
+    ///     <c>Container.Member</c> pairs of a withheld value (<c>ClientSecrets.Value</c>). Matched as a pair, not
+    ///     by the member name: <c>Value</c> is a common attribute name.
+    /// </param>
+    private sealed record HiddenNames(HashSet<string> Hidden, HashSet<string> RecordsReachingHidden,
+        HashSet<string> WithheldPaths);
 
     /// <summary>
     ///     All Hidden attribute names (PascalCase) of the tenant's types and records, and the names of record-valued
@@ -277,7 +286,7 @@ internal static class AttributeAccessGuard
 
             var record = records.FirstOrDefault(r => r.CkRecordId.ToRtCkId().ToString() == key);
             var result = record != null && record.AllAttributes.Values.Any(a =>
-                !AttributeAccess.IsReadableOutsideMethod(a.Access) ||
+                !a.IsReadableOutsideMethod ||
                 (a.ValueCkRecordId != null && RecordReachesHidden(a.ValueCkRecordId, visiting)));
             reaching[key] = result;
             return result;
@@ -286,7 +295,18 @@ internal static class AttributeAccessGuard
         var recordsReachingHidden = attributes
             .Where(a => a.ValueCkRecordId != null && RecordReachesHidden(a.ValueCkRecordId, []))
             .Select(a => a.AttributeName).ToHashSet(StringComparer.Ordinal);
-        return new HiddenNames(hidden, recordsReachingHidden);
+        var withheldPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var container in attributes.Where(a => a.ValueCkRecordId != null))
+        {
+            var key = container.ValueCkRecordId!.ToRtCkId().ToString();
+            var record = records.FirstOrDefault(r => r.CkRecordId.ToRtCkId().ToString() == key);
+            foreach (var member in record?.AllAttributes.Values.Where(m => m.IsWithheldValue) ?? [])
+            {
+                withheldPaths.Add($"{container.AttributeName}.{member.AttributeName}");
+            }
+        }
+
+        return new HiddenNames(hidden, recordsReachingHidden, withheldPaths);
     }
 
     /// <summary>Removes array indexes and projections (<c>Endpoints[0].Token</c> becomes <c>Endpoints.Token</c>).</summary>
