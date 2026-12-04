@@ -885,6 +885,22 @@ public class AgentToolsTests : ToolTestBase
         JsonSerializer.Serialize(result).Should().NotContain("sibling-broker-name");
     }
 
+    [Fact]
+    public async Task GetAgent_WhenTheReadByIdFindsAnotherTypeUnderTheAgentsId_AnswersAgentNotFound()
+    {
+        // The agent is found by name (list read); the read by id that builds the answer judges the stored type as well,
+        // so a record of another type under that id (a replacement between the two reads) never fills the answer.
+        await CreateAsync();
+        var agentId = Of(AgentModel.AgentType).Single().RtId;
+        GivenRawReadById(id => id.RtId == agentId ? SiblingCopy(agentId) : null);
+
+        var result = await AgentTools.GetAgent(MockServer.Object, "Knowledge curator");
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be("AgentNotFound");
+        JsonSerializer.Serialize(result).Should().NotContain("sibling-broker-name");
+    }
+
     private static RtEntity SiblingCopy(OctoObjectId rtId)
     {
         var sibling = new RtEntity

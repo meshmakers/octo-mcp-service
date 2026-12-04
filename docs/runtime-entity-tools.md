@@ -88,7 +88,7 @@ the pinned type (`StoredTypeCheck.IsLiveAndExactly`): an archive date or the arc
 their own. A model version on a stored type id (`Model-1.0.0/Type`) is ignored; the model name is read by the rule the
 engine parses a model id (`CkModelId`, the name ends at the first `-`), so no look-alike model name matches another.
 
-The agent and knowledge reads by id (AB#10545) apply the same rule with `StoredTypeCheck.IsOfType` (model and type
+The agent and knowledge reads by id apply the same rule with `StoredTypeCheck.IsOfType` (model and type
 name, versions ignored; Agent, AiKnowledgeSource and SourceArtifact are final types): finding an agent by runtime id
 (`AgentModel.FindAgentAsync`, used by `get_agent`, `update_agent`, `set_agent_enabled` and the other agent tools), the
 agent read-back of `AgentTools`, the `AiKnowledgeSource` resource and the source links of `knowledge_upsert_page`. A

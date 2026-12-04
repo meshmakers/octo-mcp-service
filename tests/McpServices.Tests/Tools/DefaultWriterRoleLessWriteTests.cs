@@ -19,8 +19,9 @@ namespace McpServices.Tests.Tools;
 ///     <c>create_entity</c>, <c>update_entity</c> or <c>delete_entity</c> on a configuration type no data policy and no
 ///     <c>writeAccess</c> governs reaches the engine only with its own security context - not a system session, its
 ///     roles as they are - so the engine's default writer rule judges it; the engine's refusal (message 178) comes back
-///     as a failed tool call and nothing is committed. The engine side of the rule is tested in the engine
-///     (<c>DefaultWriteRepositoryTests</c>).
+///     as a failed tool call and nothing is committed. A broad writer (DataModelManagement) on a deploy-deciding
+///     communication type is refused by the engine's per-type writer set instead (message 179). The engine side of both
+///     rules is tested in the engine (<c>DefaultWriteRepositoryTests</c>, <c>DefaultWriteTypeWriterSetRepositoryTests</c>).
 /// </summary>
 public class DefaultWriterRoleLessWriteTests : TestBase
 {
@@ -92,12 +93,49 @@ public class DefaultWriterRoleLessWriteTests : TestBase
         MockSession.Verify(s => s.CommitTransactionAsync(), Times.Never);
     }
 
-    // DataModelManagement: a broad writer that the per-type writer set of the deploy-deciding communication types
-    // (engine DataPermissions:DefaultWriters:RolesByType) refuses on an Adapter; the tool passes the role unchanged.
-    public static TheoryData<string[]> Callers => new()
+    public static TheoryData<string[]> Callers => new() { Array.Empty<string>(), new[] { "FileViewer", "Reader" } };
+
+    /// <summary>
+    ///     The engine's refusal of a broad writer (DataModelManagement) on a deploy-deciding communication type: the
+    ///     per-type writer set (message 179) needs CommunicationManagement or TenantManagement.
+    /// </summary>
+    private void GivenTheTypeWriterSetRefusal()
     {
-        Array.Empty<string>(), new[] { "FileViewer", "Reader" }, new[] { "DataModelManagement" }
-    };
+        var refusal = new InvalidOperationException(
+            "Operation result contains errors.\n179: Write refused: the update of entity 'x' of type " +
+            "'System.Communication/Adapter' needs one of the roles [CommunicationManagement, TenantManagement].");
+        MockTenantRepository.Setup(r => r.InsertOneRtEntityAsync(It.IsAny<IOctoSession>(),
+            It.IsAny<RtCkId<CkTypeId>>(), It.IsAny<RtEntity>())).ThrowsAsync(refusal);
+        MockTenantRepository.Setup(r => r.UpdateOneRtEntityByIdAsync(It.IsAny<IOctoSession>(),
+            It.IsAny<RtCkId<CkTypeId>>(), It.IsAny<OctoObjectId>(), It.IsAny<RtEntity>())).ThrowsAsync(refusal);
+        MockTenantRepository.Setup(r => r.DeleteOneRtEntityByRtIdAsync(It.IsAny<IOctoSession>(),
+            It.IsAny<RtCkId<CkTypeId>>(), It.IsAny<OctoObjectId>(), It.IsAny<DeleteOptions>())).ThrowsAsync(refusal);
+    }
+
+    // A broad writer (DataModelManagement) reaches the engine with its own roles; the engine's per-type writer set of
+    // the deploy-deciding communication types refuses it (179) and the refusal comes back, nothing is committed.
+    [Fact]
+    public async Task BroadWriter_OnAnAdapter_ReachesTheEngineAsTheCaller_AndTheTypeWriterSetRefusalIsReturned()
+    {
+        GivenServicePrincipalCaller("role-less-client", DefaultTestTenantId, "DataModelManagement");
+        GivenTheTypeWriterSetRefusal();
+        var stored = GivenStoredAdapter();
+
+        var create = await RuntimeEntityCrudTools.CreateEntity(MockServer.Object, AdapterFullId,
+            [Item("Name", "\"rogue-adapter\"")]);
+        var update = await RuntimeEntityCrudTools.UpdateEntity(MockServer.Object, stored.RtId.ToString(),
+            AdapterFullId, [Item("Name", "\"rerouted\"")]);
+        var delete = await RuntimeEntityCrudTools.DeleteEntity(MockServer.Object, AdapterFullId,
+            stored.RtId.ToString());
+
+        create.IsSuccess.Should().BeFalse();
+        create.ErrorMessage.Should().Contain("179");
+        update.IsSuccess.Should().BeFalse();
+        update.ErrorMessage.Should().Contain("179");
+        delete.IsSuccess.Should().BeFalse();
+        delete.ErrorMessage.Should().Contain("179");
+        VerifyCallerContextWithItsOwnRoles("DataModelManagement");
+    }
 
     [Theory]
     [MemberData(nameof(Callers))]
