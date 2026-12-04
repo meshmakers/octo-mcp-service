@@ -916,6 +916,68 @@ public class AgentToolsTests : ToolTestBase
         CkMethods.Requests.Should().NotBeEmpty();
     }
 
+    /// <summary>
+    ///     Ids that are no well-formed agent id: free text, an id with a character too many, and the sibling's id in
+    ///     another spelling (padded with blanks, upper-case hex). Each must get exactly the answer of a missing id from the
+    ///     tools that find an agent by id, and nothing may be written or switched.
+    /// </summary>
+    [Theory]
+    [InlineData("get_agent", "free-text")]
+    [InlineData("get_agent", "sibling-plus-one")]
+    [InlineData("get_agent", "sibling-padded")]
+    [InlineData("get_agent", "sibling-upper")]
+    [InlineData("update_agent", "free-text")]
+    [InlineData("update_agent", "sibling-plus-one")]
+    [InlineData("update_agent", "sibling-padded")]
+    [InlineData("update_agent", "sibling-upper")]
+    [InlineData("set_agent_enabled", "free-text")]
+    [InlineData("set_agent_enabled", "sibling-plus-one")]
+    [InlineData("set_agent_enabled", "sibling-padded")]
+    [InlineData("set_agent_enabled", "sibling-upper")]
+    public async Task AgentTools_ByAMalformedOrRespelledId_AnswerLikeAMissingId_AndWriteNothing(string tool, string shape)
+    {
+        await CreateAsync();
+        GivenRawReadById();
+        var sibling = GivenSiblingConfiguration();
+        sibling.SetAttributeValue("ServiceAccountClientId", AttributeValueTypesDto.String, "sibling-client");
+        var siblingId = sibling.RtId.ToString();
+        var input = shape switch
+        {
+            "free-text" => "no such agent id",
+            "sibling-plus-one" => siblingId + "0",
+            "sibling-padded" => "  " + siblingId + "  ",
+            "sibling-upper" => siblingId.ToUpperInvariant(),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
+        };
+        var missing = OctoObjectId.GenerateNewId().ToString();
+        var agentBefore = JsonSerializer.Serialize(Of(AgentModel.AgentType).Single().Attributes);
+        CkMethods.Requests.Clear();
+        _writeOrder.Clear();
+
+        var answer = await Call(tool, input);
+        var missingAnswer = await Call(tool, missing);
+
+        JsonSerializer.Serialize(answer).Should().Contain("AgentNotFound");
+        Normalized(answer, input).Should().Be(Normalized(missingAnswer, missing))
+            .And.NotContain("sibling-broker-name").And.NotContain("sibling-description").And.NotContain("sibling-client");
+        _writeOrder.Should().BeEmpty("nothing is written for an id that names no agent");
+        CkMethods.Requests.Should().BeEmpty("no client is switched for an id that names no agent");
+        _entities[sibling.RtId].Attributes.Should().NotContainKey("Enabled");
+        _entities[sibling.RtId].GetAttributeValueOrDefault("Name")?.ToString().Should().Be("sibling-broker-name");
+        JsonSerializer.Serialize(Of(AgentModel.AgentType).Single().Attributes).Should().Be(agentBefore,
+            "the real agent is not touched either");
+    }
+
+    private Task<object> Call(string tool, string id) => tool switch
+    {
+        "get_agent" => Box(AgentTools.GetAgent(MockServer.Object, id)),
+        "update_agent" => Box(AgentTools.UpdateAgent(MockServer.Object, id, instructions: "x")),
+        "set_agent_enabled" => Box(AgentTools.SetAgentEnabled(MockServer.Object, id, false)),
+        _ => throw new ArgumentOutOfRangeException(nameof(tool))
+    };
+
+    private static async Task<object> Box<T>(Task<T> call) where T : notnull => await call;
+
     [Fact]
     public async Task CreateAgent_ReadBackOfAnIdStoredAsAnotherType_ShowsNoAgentData()
     {
