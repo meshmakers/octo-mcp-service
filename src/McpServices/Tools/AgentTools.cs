@@ -257,7 +257,7 @@ public static class AgentTools
 
             using var readSession = await engine.Repo.GetSessionAsync(engine.Security!);
             var stored = await engine.Repo.GetRtEntityByRtIdAsync(readSession, new RtEntityId(AgentModel.AgentTypeId, agentRtId));
-            var dto = stored == null
+            var dto = stored == null || !StoredTypeCheck.IsOfType(stored, AgentModel.AgentTypeId)
                 ? null
                 : AgentModel.ToAgentDto(stored, await AgentModel.MandateOfAsync(engine.Repo, readSession, stored));
             if (dto != null)
@@ -1049,7 +1049,8 @@ public static class AgentTools
     {
         using var session = await engine.Repo.GetSessionAsync(engine.Security!);
         var agent = await engine.Repo.GetRtEntityByRtIdAsync(session, new RtEntityId(AgentModel.AgentTypeId, agentRtId));
-        return agent == null
+        // A record stored as another type under this id is no agent: answered like a missing one.
+        return agent == null || !StoredTypeCheck.IsOfType(agent, AgentModel.AgentTypeId)
             ? Refuse("AgentNotFound", $"No agent '{agentRtId}'.", engine.TenantId)
             : new AgentResponse
             {

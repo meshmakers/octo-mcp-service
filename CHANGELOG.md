@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The AiKnowledgeSource resource works on every System.Ai major (AB#10548).** It looked the type up by the pinned id
+  `System.Ai-3/AiKnowledgeSource-1` and answered "not found in CkCache" for every id on System.Ai 4 tenants; it now
+  uses the version-less `System.Ai/AiKnowledgeSource`. No other versioned CK id lookup exists in the service.
+
+### Security
+
+- **Agent and knowledge reads by id judge the stored type (AB#10545).** `get_agent`, `update_agent`,
+  `set_agent_enabled` and the other tools that find an agent by runtime id (`AgentModel.FindAgentAsync`), the
+  create_agent read-back, the `AiKnowledgeSource` resource and the source links of `knowledge_upsert_page` accept a
+  record only when it is stored as Agent, AiKnowledgeSource or SourceArtifact. These types share their collection with
+  other types and the read by id returns whatever is stored under the id; a record of another type is now answered
+  exactly like a missing id: none of its attributes is rendered, the knowledge resource never fetches its `Path`, and
+  a source link stays unresolved (`StoredTypeCheck.IsOfType`).
+- **The CRUD tools are judged by the engine's per-type writer sets (AB#10487).** `create_entity`, `update_entity` and
+  `delete_entity` on DeployableWorkload (and derived types), DeploymentSite, HelmRepositoryConfiguration and
+  ServiceAccountConfiguration need `CommunicationManagement` or `TenantManagement` once the host sets
+  `DataPermissions:DefaultWriters:TypeRolesMode=Enforce` (default `AuditOnly`); a refusal comes back as a failed tool
+  call with engine message 179. The tools pass the caller's roles unchanged (tested for a `DataModelManagement` caller).
+
 ### Changed
 
 - **Security: lost guardrail entities fail closed; no existence oracle for sibling ids (AB#10492).** An archived

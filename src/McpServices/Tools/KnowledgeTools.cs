@@ -953,7 +953,8 @@ public static class KnowledgeTools
             var source = OctoObjectId.TryParse(rtId, out var id)
                 ? await repository.GetRtEntityByRtIdAsync(session, new RtEntityId(sourceTypeId, id))
                 : null;
-            if (source == null)
+            // A record stored as another type under this id is no source: unresolved, like a missing id, and not linked.
+            if (source == null || !StoredTypeCheck.IsOfType(source, sourceTypeId))
             {
                 response.UnresolvedSources.Add(rtId);
                 continue;

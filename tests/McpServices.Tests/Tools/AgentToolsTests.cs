@@ -814,6 +814,103 @@ public class AgentToolsTests : ToolTestBase
         registry.GetAll().Keys.Should().Contain(["create_agent", "update_agent", "set_agent_enabled", "list_agents", "get_agent"]);
     }
 
+    // ---- an id stored as another type of the shared configuration collection is no agent ----
+
+    /// <summary>The engine's raw read by id: it returns whatever is stored under the id, whatever type the caller named.</summary>
+    private void GivenRawReadById(Func<RtEntityId, RtEntity?>? overrideRead = null) =>
+        MockTenantRepository
+            .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
+            .ReturnsAsync((IOctoSession _, RtEntityId id) =>
+                overrideRead?.Invoke(id) ?? (_entities.TryGetValue(id.RtId, out var e) ? e : null));
+
+    /// <summary>A configuration of another type in the agents' collection, with attributes an agent also has.</summary>
+    private RtEntity GivenSiblingConfiguration()
+    {
+        var sibling = new RtEntity
+        {
+            RtId = OctoObjectId.GenerateNewId(), CkTypeId = new RtCkId<CkTypeId>("System.Communication/MqttConfiguration")
+        };
+        sibling.SetAttributeValue("Name", AttributeValueTypesDto.String, "sibling-broker-name");
+        sibling.SetAttributeValue("Description", AttributeValueTypesDto.String, "sibling-description");
+        _entities[sibling.RtId] = sibling;
+        return sibling;
+    }
+
+    private static string Normalized(object response, string id) =>
+        JsonSerializer.Serialize(response).Replace(id, "<id>");
+
+    [Fact]
+    public async Task GetAgent_ByAnIdStoredAsAnotherType_AnswersLikeAMissingId()
+    {
+        GivenRawReadById();
+        var sibling = GivenSiblingConfiguration();
+        var missing = OctoObjectId.GenerateNewId().ToString();
+
+        var siblingAnswer = await AgentTools.GetAgent(MockServer.Object, sibling.RtId.ToString());
+        var missingAnswer = await AgentTools.GetAgent(MockServer.Object, missing);
+
+        siblingAnswer.IsSuccess.Should().BeFalse();
+        Normalized(siblingAnswer, sibling.RtId.ToString()).Should().Be(Normalized(missingAnswer, missing))
+            .And.NotContain("sibling-broker-name").And.NotContain("sibling-description");
+    }
+
+    [Fact]
+    public async Task UpdateAgent_ByAnIdStoredAsAnotherType_AnswersLikeAMissingId_AndWritesNothing()
+    {
+        GivenRawReadById();
+        var sibling = GivenSiblingConfiguration();
+        var missing = OctoObjectId.GenerateNewId().ToString();
+
+        var siblingAnswer = await AgentTools.UpdateAgent(MockServer.Object, sibling.RtId.ToString(), instructions: "x");
+        var missingAnswer = await AgentTools.UpdateAgent(MockServer.Object, missing, instructions: "x");
+
+        siblingAnswer.IsSuccess.Should().BeFalse();
+        Normalized(siblingAnswer, sibling.RtId.ToString()).Should().Be(Normalized(missingAnswer, missing));
+        _writeOrder.Should().BeEmpty("nothing is written for an id that is no agent");
+        _entities[sibling.RtId].GetAttributeValueOrDefault("Name")?.ToString().Should().Be("sibling-broker-name");
+    }
+
+    [Fact]
+    public async Task CreateAgent_ReadBackOfAnIdStoredAsAnotherType_ShowsNoAgentData()
+    {
+        // The read-back after create_agent judges the stored type too: a record of another type under the new id
+        // (not reachable today, the id is the one the call just created) never fills the returned agent.
+        GivenRawReadById(id => Equals(id.CkTypeId, AgentModel.AgentTypeId) && _entities.ContainsKey(id.RtId)
+            ? SiblingCopy(id.RtId)
+            : null);
+
+        var result = await CreateAsync();
+
+        result.Agent.Should().BeNull();
+        JsonSerializer.Serialize(result).Should().NotContain("sibling-broker-name");
+    }
+
+    [Fact]
+    public async Task GetAgent_WhenTheReadByIdFindsAnotherTypeUnderTheAgentsId_AnswersAgentNotFound()
+    {
+        // The agent is found by name (list read); the read by id that builds the answer judges the stored type as well,
+        // so a record of another type under that id (a replacement between the two reads) never fills the answer.
+        await CreateAsync();
+        var agentId = Of(AgentModel.AgentType).Single().RtId;
+        GivenRawReadById(id => id.RtId == agentId ? SiblingCopy(agentId) : null);
+
+        var result = await AgentTools.GetAgent(MockServer.Object, "Knowledge curator");
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be("AgentNotFound");
+        JsonSerializer.Serialize(result).Should().NotContain("sibling-broker-name");
+    }
+
+    private static RtEntity SiblingCopy(OctoObjectId rtId)
+    {
+        var sibling = new RtEntity
+        {
+            RtId = rtId, CkTypeId = new RtCkId<CkTypeId>("System.Communication/MqttConfiguration")
+        };
+        sibling.SetAttributeValue("Name", AttributeValueTypesDto.String, "sibling-broker-name");
+        return sibling;
+    }
+
     [Theory]
     [InlineData("Knowledge curator", "agent-knowledge-curator")]
     [InlineData("  Ärger & Co. 2 ", "agent-rger-co-2")]
