@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **Security: the MCP read tools no longer return stored client or API resource secret values (AB#10520).** The entity
+  mapper of every CRUD, query, association and stored-query tool removes `ClientSecrets[].Value` and `ApiSecrets[].Value`
+  (`WithheldAttributeValues` of the engine) like a Hidden attribute, for every caller and role; type, description and
+  expiration stay. A filter, aggregation or stored query path that reaches the value (`clientSecrets.value`, or the whole
+  `clientSecrets` record) is refused with `ATTRIBUTE_NOT_QUERYABLE`; by name the value is matched as `container.value`,
+  so other `value` attributes stay queryable. The CK method planner leaves the value out of result selections, as the
+  asset repository schema does. Not changed: `get_client_secrets` / `get_api_resource_secrets` read the identity REST API
+  (`apiSecrets`), which still lists the stored value as the reference for update and delete (open point of AB#10520).
 - **Security: lost guardrail entities fail closed; no existence oracle for sibling ids (AB#10492).** An archived
   Mandate (what `delete_entity` does) or an entity of another type under the mandate id now counts as missing, so the
   agent mandate guard refuses with `MandateUnavailable` instead of judging with a mandate GraphQL no longer shows.

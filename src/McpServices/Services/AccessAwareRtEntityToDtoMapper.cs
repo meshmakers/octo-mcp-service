@@ -57,7 +57,9 @@ public sealed class AccessAwareRtEntityToDtoMapper : IRtEntityToDtoMapper
         foreach (var attribute in dto.Attributes)
         {
             var ckAttribute = Find(graph, attribute.AttributeName);
-            if (ckAttribute != null && !AttributeAccess.IsReadableOutsideMethod(ckAttribute.Access))
+            // AB#10520: the graph's IsReadableOutsideMethod is false for Hidden and for a withheld value
+            // (WithheldAttributeValues: the stored client and API resource secret values).
+            if (ckAttribute != null && !ckAttribute.IsReadableOutsideMethod)
             {
                 continue;
             }
