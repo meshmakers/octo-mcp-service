@@ -126,8 +126,9 @@ are unchanged.
 - **Secrets.** `create_client_secret` / `create_api_resource_secret` require `confirm=true` (as `reset_user_password`;
   without it the tool refuses before any call) and run `AddSecret`, which generates the secret on the server: the clear
   text appears only in `clearTextSecret`; `secretValue` stays null (the stored value is never returned).
-  `get_client_secrets` / `get_api_resource_secrets` return each secret's `handle` (valid one hour) and `type`, never the
-  stored value. `clientSecret` (client and identity provider tools) and `valueEncrypted`
+  `get_client_secrets` / `get_api_resource_secrets` return each secret's `handle` (valid one hour), `type`, description
+  and expiration and drop the stored value and any clear text (`ApiSecretTools.Listed`), also when an identity service
+  without handles still sends the stored value. `clientSecret` (client and identity provider tools) and `valueEncrypted`
   (update and delete secret tools) are marked `SENSITIVE:`; they go into the method call and are scrubbed from every
   error and message. The update and delete secret tools take the handle (or the clear text) in `valueEncrypted` and
   echo it in `secretValue` only when it is a handle, never the clear text. `McpPayloadLogFilter` keeps the tool

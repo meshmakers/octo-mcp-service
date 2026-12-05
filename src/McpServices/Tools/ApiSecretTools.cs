@@ -41,7 +41,7 @@ public sealed class ApiSecretTools
 
         try
         {
-            var secrets = (await ctx.Client!.GetApiSecretsForClient(clientId)).ToList();
+            var secrets = (await ctx.Client!.GetApiSecretsForClient(clientId)).Select(Listed).ToList();
             return new GetApiSecretsResponse
             {
                 IsSuccess = true,
@@ -66,7 +66,8 @@ public sealed class ApiSecretTools
     [Description(
         "Create a new API secret on a client. Requires confirm=true. Equivalent to octo-cli CreateApiSecretClient. The server generates " +
         "the secret (256 bit); the response carries the clear text ONCE in clearTextSecret - capture it, it cannot " +
-        "be retrieved again. secretValue is the stored hash that identifies the secret for update/delete. " +
+        "be retrieved again. secretValue is null; to update or delete the secret, pass its clear text or its handle from " +
+        "get_client_secrets. " +
         "Needs the tenant role SecretManagement (TenantManagement/UserManagement only while the cluster runs SecretManagementRoleEnforcement=Warn); a refused call returns METHOD_FORBIDDEN with the reason the identity service sends (e.g. requiredRole=SecretManagement).")]
     public static async Task<ApiSecretResponse> CreateClientSecret(
         McpServer server,
@@ -291,7 +292,7 @@ public sealed class ApiSecretTools
 
         try
         {
-            var secrets = (await ctx.Client!.GetApiSecretsForApiResource(apiResourceName)).ToList();
+            var secrets = (await ctx.Client!.GetApiSecretsForApiResource(apiResourceName)).Select(Listed).ToList();
             return new GetApiSecretsResponse
             {
                 IsSuccess = true,
@@ -313,8 +314,8 @@ public sealed class ApiSecretTools
     [Description(
         "Create a new API secret on an API resource. Requires confirm=true. Equivalent to octo-cli CreateApiSecretApiResource. The " +
         "server generates the secret (256 bit); the response carries the clear text ONCE in clearTextSecret - " +
-        "capture it, it cannot be retrieved again. secretValue is the stored hash that identifies the secret " +
-        "for update/delete. " +
+        "capture it, it cannot be retrieved again. secretValue is null; to update or delete the secret, pass its clear " +
+        "text or its handle from get_api_resource_secrets. " +
         "Needs the tenant role SecretManagement (TenantManagement/UserManagement only while the cluster runs SecretManagementRoleEnforcement=Warn); a refused call returns METHOD_FORBIDDEN with the reason the identity service sends (e.g. requiredRole=SecretManagement).")]
     public static async Task<ApiSecretResponse> CreateApiResourceSecret(
         McpServer server,
@@ -531,6 +532,18 @@ public sealed class ApiSecretTools
     /// </summary>
     internal static string? HandleOrNull(string? reference) =>
         reference != null && reference.StartsWith(SecretHandlePrefix, StringComparison.Ordinal) ? reference : null;
+
+    /// <summary>
+    ///     A listed secret as the list tools return it: handle, type, description and expiration. The stored value and a
+    ///     clear text are dropped here, also when an identity service without handles still sends them.
+    /// </summary>
+    internal static ApiSecretDto Listed(ApiSecretDto secret) => new()
+    {
+        Handle = secret.Handle,
+        Type = secret.Type,
+        Description = secret.Description,
+        ExpirationDate = secret.ExpirationDate
+    };
 
     /// <summary>The prefix of the secret handles the identity service issues.</summary>
     internal const string SecretHandlePrefix = "osh1.";

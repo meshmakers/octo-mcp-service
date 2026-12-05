@@ -171,6 +171,23 @@ public class ApiSecretToolsTests : ToolTestBase
     // ── API-resource secrets ────────────────────────────────────────────────
 
     [Fact]
+    public async Task ListTools_NeverPassOnAStoredValueOrClearText_EvenFromAnIdentityWithoutHandles()
+    {
+        MockIdentityClient.Setup(c => c.GetApiSecretsForClient(ClientId))
+            .ReturnsAsync([new ApiSecretDto { ValueEncrypted = Canary, ValueClearText = Canary + "-clear", Description = "d" }]);
+        MockIdentityClient.Setup(c => c.GetApiSecretsForApiResource(ResourceName))
+            .ReturnsAsync([new ApiSecretDto { ValueEncrypted = Canary, Handle = "osh1.h2" }]);
+
+        var client = await ApiSecretTools.GetClientSecrets(MockServer.Object, ClientId);
+        var resource = await ApiSecretTools.GetApiResourceSecrets(MockServer.Object, ResourceName);
+
+        client.ApiSecrets.Should().ContainSingle().Which.Description.Should().Be("d");
+        resource.ApiSecrets.Should().ContainSingle().Which.Handle.Should().Be("osh1.h2");
+        JsonSerializer.Serialize(client).Should().NotContain(Canary);
+        JsonSerializer.Serialize(resource).Should().NotContain(Canary);
+    }
+
+    [Fact]
     public async Task GetApiResourceSecrets_HappyPath_ReturnsList()
     {
         MockIdentityClient.Setup(c => c.GetApiSecretsForApiResource(ResourceName))
