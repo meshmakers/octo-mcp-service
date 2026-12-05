@@ -134,6 +134,44 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
         ToolRan(true);
     }
 
+    /// <summary>
+    ///     The filter order of the real server: the mandate check runs before the argument validation, so an agent whose
+    ///     mandate does not grant a tool learns nothing about it - a call without its required argument gets the mandate
+    ///     refusal, never MISSING_ARGUMENT with the tool's argument names.
+    /// </summary>
+    [Fact]
+    public async Task AgentClient_UngrantedTool_WithoutItsRequiredArgument_GetsTheMandateRefusal_NotTheArgumentNames()
+    {
+        _tenant.AddAgent("Builder", AgentClient, 0, ("query_entities", 0));
+        await using var client = await ConnectAsync(Principal(null, AgentClient, "TenantManagement"));
+
+        var result = await client.CallToolAsync("Echo", new Dictionary<string, object?>(),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        var refusal = RefusalOf(result);
+        refusal.GetProperty("errorCode").GetString().Should().Be(AgentMandateGuard.ToolNotGranted);
+        refusal.TryGetProperty("missingArguments", out _).Should().BeFalse();
+        result.Content.OfType<TextContentBlock>().Single().Text.Should()
+            .NotContain(ToolArgumentValidationFilter.MissingArgumentCode);
+        ToolRan(false);
+    }
+
+    /// <summary>The same server: a granted tool called without its required argument gets MISSING_ARGUMENT and does not run.</summary>
+    [Fact]
+    public async Task AgentClient_GrantedTool_WithoutItsRequiredArgument_GetsMissingArgument_AndTheToolDoesNotRun()
+    {
+        _tenant.AddAgent("Builder", AgentClient, 0, ("Echo", 0));
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        var refusal = RefusalOf(await client.CallToolAsync("Echo", new Dictionary<string, object?>(),
+            cancellationToken: TestContext.Current.CancellationToken));
+
+        refusal.GetProperty("errorCode").GetString().Should().Be(ToolArgumentValidationFilter.MissingArgumentCode);
+        refusal.GetProperty("missingArguments").EnumerateArray().Select(a => a.GetString()).Should()
+            .BeEquivalentTo("message");
+        ToolRan(false);
+    }
+
     [Fact]
     public async Task DisabledAgent_GetsAgentDisabled_AndTheToolDoesNotRun()
     {

@@ -151,7 +151,8 @@ public sealed class TenantManagementTools
         "remaining steps and skips the finished ones; an existing tenant is only resumed when an earlier starter call can " +
         "have left it so (the caller reaches it, and System.Ai.Starter is installed with no parked site, or it has no " +
         "blueprint installation besides the platform's five base blueprints and no deployment site), any other existing " +
-        "tenant fails with 'exists'; after a failure at provision_admin run provision_current_user_as_admin, then call " +
+        "tenant fails with 'exists'; after a failure at provision_admin run provision_current_user_as_admin with targetTenantId = the " +
+        "child tenant, then call " +
         "again. A session token that would expire within 2 minutes is refreshed first; a request token the server " +
         "cannot refresh is refused before anything is created (re-authenticate). verify_ready " +
         "also reports the default site and adapter state and the LLM cap; without a cap the message says the tenant is " +
