@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Backend.McpServices.Services.Agents;
 using Meshmakers.Octo.Backend.McpServices.Services.Knowledge;
 using ModelContextProtocol.Server;
@@ -26,7 +27,8 @@ internal static class McpServerSetup
     ///     mandate grants. The same check runs in front of every <c>resources/read</c>
     ///     (<see cref="AgentMandateFilter.ReadResourceFilter" />): agents read no resources. In front of every
     ///     <c>tools/list</c> (<see cref="AgentMandateFilter.ListToolsFilter" />) an agent's client sees only the tools its
-    ///     mandate grants.
+    ///     mandate grants. After the mandate check, <see cref="ToolArgumentValidationFilter" /> refuses a call without a
+    ///     required argument with a structured error naming it (AB#10573).
     /// </summary>
     public static IMcpServerBuilder WithOctoCapabilities(this IMcpServerBuilder builder) =>
         builder
@@ -35,6 +37,7 @@ internal static class McpServerSetup
             .WithPromptsFromAssembly(typeof(McpServerSetup).Assembly)
             .WithRequestFilters(filters => filters
                 .AddCallToolFilter(AgentMandateFilter.Filter)
+                .AddCallToolFilter(ToolArgumentValidationFilter.Filter)
                 .AddListToolsFilter(AgentMandateFilter.ListToolsFilter)
                 .AddReadResourceFilter(AgentMandateFilter.ReadResourceFilter));
 }
