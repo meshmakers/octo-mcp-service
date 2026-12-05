@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Security
+
+- **Secret tools name a secret by its handle.** `get_client_secrets` / `get_api_resource_secrets` return each secret's
+  `handle` and `type`; the identity service no longer returns the stored value. `update_*_secret` / `delete_*_secret` take
+  the handle (or the clear text) in `valueEncrypted` and echo only a handle in `secretValue`, never the clear text.
+  `create_*_secret` no longer returns a computed stored value in `secretValue`.
+
 ### Fixed
 
 - **The AiKnowledgeSource resource works on every System.Ai major (AB#10548).** It looked the type up by the pinned id

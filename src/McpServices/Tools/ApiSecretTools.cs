@@ -1,6 +1,4 @@
 using System.ComponentModel;
-using System.Security.Cryptography;
-using System.Text;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
@@ -127,10 +125,11 @@ public sealed class ApiSecretTools
                 IsSuccess = true,
                 TenantId = ctx.TenantId,
                 OwnerId = clientId,
-                SecretValue = result.ValueEncrypted,
+                SecretValue = null,
                 ClearTextSecret = result.ValueClearText,
                 Message = $"Secret created on client '{clientId}'. The clear text is in clearTextSecret and is " +
-                          "not shown again."
+                          "not shown again. To update or delete the secret, pass its clear text or its handle from " +
+                          "get_client_secrets."
             };
         }
         catch (Exception ex)
@@ -148,7 +147,7 @@ public sealed class ApiSecretTools
     public static async Task<ApiSecretResponse> UpdateClientSecret(
         McpServer server,
         [Description("Client ID.")] string clientId,
-        [Description("SENSITIVE: sent only in the CK method call, never echoed in an error or message and never logged. Stored value of the secret (identifies it; the clear text is accepted too).")] string valueEncrypted,
+        [Description("SENSITIVE: sent only in the CK method call, never echoed in an error or message and never logged. The handle of the secret as the secret list returns it (field handle, valid for one hour; list again for a fresh one). The clear text of the secret is accepted too.")] string valueEncrypted,
         [Description("Optional new expiration date (UTC).")] DateTime? expirationDate = null,
         [Description("Optional new description.")] string? description = null,
         [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null)
@@ -189,7 +188,7 @@ public sealed class ApiSecretTools
                 IsSuccess = true,
                 TenantId = ctx.TenantId,
                 OwnerId = clientId,
-                SecretValue = valueEncrypted,
+                SecretValue = HandleOrNull(valueEncrypted),
                 Message = $"Secret on client '{clientId}' updated."
             };
         }
@@ -209,7 +208,7 @@ public sealed class ApiSecretTools
     public static async Task<ApiSecretResponse> DeleteClientSecret(
         McpServer server,
         [Description("Client ID.")] string clientId,
-        [Description("SENSITIVE: sent only in the CK method call, never echoed in an error or message and never logged. Stored value of the secret (identifies it; the clear text is accepted too).")] string valueEncrypted,
+        [Description("SENSITIVE: sent only in the CK method call, never echoed in an error or message and never logged. The handle of the secret as the secret list returns it (field handle, valid for one hour; list again for a fresh one). The clear text of the secret is accepted too.")] string valueEncrypted,
         [Description("Must be true to actually delete.")] bool confirm = false,
         [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null)
     {
@@ -258,7 +257,7 @@ public sealed class ApiSecretTools
                 IsSuccess = true,
                 TenantId = ctx.TenantId,
                 OwnerId = clientId,
-                SecretValue = valueEncrypted,
+                SecretValue = HandleOrNull(valueEncrypted),
                 Message = $"Secret on client '{clientId}' deleted."
             };
         }
@@ -374,10 +373,11 @@ public sealed class ApiSecretTools
                 IsSuccess = true,
                 TenantId = ctx.TenantId,
                 OwnerId = apiResourceName,
-                SecretValue = result.ValueEncrypted,
+                SecretValue = null,
                 ClearTextSecret = result.ValueClearText,
                 Message = $"Secret created on API resource '{apiResourceName}'. The clear text is in clearTextSecret and is " +
-                          "not shown again."
+                          "not shown again. To update or delete the secret, pass its clear text or its handle from " +
+                          "get_api_resource_secrets."
             };
         }
         catch (Exception ex)
@@ -395,7 +395,7 @@ public sealed class ApiSecretTools
     public static async Task<ApiSecretResponse> UpdateApiResourceSecret(
         McpServer server,
         [Description("API resource name.")] string apiResourceName,
-        [Description("SENSITIVE: sent only in the CK method call, never echoed in an error or message and never logged. Stored value of the secret (identifies it; the clear text is accepted too).")] string valueEncrypted,
+        [Description("SENSITIVE: sent only in the CK method call, never echoed in an error or message and never logged. The handle of the secret as the secret list returns it (field handle, valid for one hour; list again for a fresh one). The clear text of the secret is accepted too.")] string valueEncrypted,
         [Description("Optional new expiration date (UTC).")] DateTime? expirationDate = null,
         [Description("Optional new description.")] string? description = null,
         [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null)
@@ -436,7 +436,7 @@ public sealed class ApiSecretTools
                 IsSuccess = true,
                 TenantId = ctx.TenantId,
                 OwnerId = apiResourceName,
-                SecretValue = valueEncrypted,
+                SecretValue = HandleOrNull(valueEncrypted),
                 Message = $"Secret on API resource '{apiResourceName}' updated."
             };
         }
@@ -456,7 +456,7 @@ public sealed class ApiSecretTools
     public static async Task<ApiSecretResponse> DeleteApiResourceSecret(
         McpServer server,
         [Description("API resource name.")] string apiResourceName,
-        [Description("SENSITIVE: sent only in the CK method call, never echoed in an error or message and never logged. Stored value of the secret (identifies it; the clear text is accepted too).")] string valueEncrypted,
+        [Description("SENSITIVE: sent only in the CK method call, never echoed in an error or message and never logged. The handle of the secret as the secret list returns it (field handle, valid for one hour; list again for a fresh one). The clear text of the secret is accepted too.")] string valueEncrypted,
         [Description("Must be true to actually delete.")] bool confirm = false,
         [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null)
     {
@@ -506,7 +506,7 @@ public sealed class ApiSecretTools
                 IsSuccess = true,
                 TenantId = ctx.TenantId,
                 OwnerId = apiResourceName,
-                SecretValue = valueEncrypted,
+                SecretValue = HandleOrNull(valueEncrypted),
                 Message = $"Secret on API resource '{apiResourceName}' deleted."
             };
         }
@@ -517,15 +517,21 @@ public sealed class ApiSecretTools
     }
 
     /// <summary>
-    ///     The generated secret of <c>AddSecret</c> in the shape the tool returned before: the clear text (shown once) and the
-    ///     stored value that identifies the secret for update and delete. The identity service stores the Base64 SHA-256 of
-    ///     the UTF-8 clear text and lists that value in the secrets of the owner.
+    ///     The generated secret of <c>AddSecret</c>: the clear text, shown once. The stored value (a hash of the clear text)
+    ///     is not returned; the secret lists name a secret by an opaque handle instead.
     /// </summary>
     internal static ApiSecretDto GeneratedSecret(string? clearText) => new()
     {
-        ValueClearText = clearText,
-        ValueEncrypted = string.IsNullOrEmpty(clearText)
-            ? string.Empty
-            : Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(clearText)))
+        ValueClearText = clearText
     };
+
+    /// <summary>
+    ///     The reference a write tool echoes as <c>secretValue</c>: a handle (opaque, it names the secret only towards the
+    ///     identity service), never the clear text a caller may have passed instead.
+    /// </summary>
+    internal static string? HandleOrNull(string? reference) =>
+        reference != null && reference.StartsWith(SecretHandlePrefix, StringComparison.Ordinal) ? reference : null;
+
+    /// <summary>The prefix of the secret handles the identity service issues.</summary>
+    internal const string SecretHandlePrefix = "osh1.";
 }

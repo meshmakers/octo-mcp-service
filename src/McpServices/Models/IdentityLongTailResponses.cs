@@ -72,8 +72,8 @@ public class ApiSecretResponse : IdentityLongTailResponse
     public string? OwnerId { get; set; }
 
     /// <summary>
-    ///     The stored (hashed) secret value the operation targeted - the identifier for update and delete.
-    ///     Never the clear text.
+    ///     The handle of the secret the operation targeted, when the call named it by a handle. Never the clear text and
+    ///     never the stored value.
     /// </summary>
     public string? SecretValue { get; set; }
 

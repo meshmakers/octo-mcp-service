@@ -45,13 +45,43 @@ public class ApiSecretToolsTests : ToolTestBase
     public async Task GetClientSecrets_HappyPath_ReturnsList()
     {
         MockIdentityClient.Setup(c => c.GetApiSecretsForClient(ClientId))
-            .ReturnsAsync([new ApiSecretDto { ValueEncrypted = "v1" }]);
+            .ReturnsAsync([new ApiSecretDto { Handle = "osh1.h1", Type = "SharedSecret", Description = "d" }]);
 
         var result = await ApiSecretTools.GetClientSecrets(MockServer.Object, ClientId);
 
         result.IsSuccess.Should().BeTrue();
         result.ApiSecrets.Should().HaveCount(1);
+        result.ApiSecrets[0].Handle.Should().Be("osh1.h1", "the handle is the identifier of the secret for update and delete");
+        result.ApiSecrets[0].Type.Should().Be("SharedSecret");
         result.OwnerId.Should().Be(ClientId);
+    }
+
+    [Fact]
+    public async Task UpdateClientSecret_ByHandle_PassesTheHandle_AndEchoesOnlyTheHandle()
+    {
+        CkMethods.Succeeds();
+
+        var result = await ApiSecretTools.UpdateClientSecret(MockServer.Object, ClientId, "osh1.h1", description: "u");
+
+        result.IsSuccess.Should().BeTrue();
+        CkMethodFake.Str(CkMethods.InputOf("SystemIdentityClientUpdateSecret"), "secretValue").Should().Be("osh1.h1");
+        result.SecretValue.Should().Be("osh1.h1");
+    }
+
+    [Fact]
+    public async Task WriteTools_GivenTheClearText_NeverEchoIt()
+    {
+        CkMethods.Succeeds();
+
+        var update = await ApiSecretTools.UpdateClientSecret(MockServer.Object, ClientId, Canary, description: "u");
+        var delete = await ApiSecretTools.DeleteApiResourceSecret(MockServer.Object, ResourceName, Canary, confirm: true);
+
+        foreach (var result in new[] { update, delete })
+        {
+            result.IsSuccess.Should().BeTrue();
+            result.SecretValue.Should().BeNull();
+            JsonSerializer.Serialize(result).Should().NotContain(Canary);
+        }
     }
 
     [Fact]
@@ -71,7 +101,7 @@ public class ApiSecretToolsTests : ToolTestBase
 
         result.IsSuccess.Should().BeTrue();
         result.ClearTextSecret.Should().Be("clear-1");
-        result.SecretValue.Should().Be(StoredValueOf("clear-1"), "the hash identifies the secret for update and delete");
+        result.SecretValue.Should().BeNull("the stored value (a hash of the secret) is never returned");
         result.Message.Should().NotContain("clear-1").And.NotContain(StoredValueOf("clear-1"));
         CkMethods.RtIdOf("SystemIdentityClientAddSecret").Should().Be(ClientRtId);
         var input = CkMethods.InputOf("SystemIdentityClientAddSecret");
@@ -162,7 +192,7 @@ public class ApiSecretToolsTests : ToolTestBase
 
         result.IsSuccess.Should().BeTrue();
         result.ClearTextSecret.Should().Be("clear-2");
-        result.SecretValue.Should().Be(StoredValueOf("clear-2"));
+        result.SecretValue.Should().BeNull("the stored value (a hash of the secret) is never returned");
         result.Message.Should().NotContain("clear-2").And.NotContain(StoredValueOf("clear-2"));
         CkMethods.RtIdOf("SystemIdentityApiResourceAddSecret").Should().Be(ResourceRtId);
     }
