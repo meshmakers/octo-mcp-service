@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **A tool call without a required argument is a structured error, not an unhandled exception (AB#10573).** E.g.
+  `provision_current_user_as_admin` called with `tenantId` instead of `targetTenantId`: a `tools/call` filter
+  (`ToolArgumentValidationFilter`, after the agent mandate check) compares the arguments with the tool's input schema
+  and answers `isError` with `errorCode` `MISSING_ARGUMENT`, `missingArguments` and the given arguments the tool does
+  not know; the tool does not run. The `create_tenant` starter hints now name `provision_current_user_as_admin` with
+  `targetTenantId`.
 - **The AiKnowledgeSource resource works on every System.Ai major (AB#10548).** It looked the type up by the pinned id
   `System.Ai-3/AiKnowledgeSource-1` and answered "not found in CkCache" for every id on System.Ai 4 tenants; it now
   uses the version-less `System.Ai/AiKnowledgeSource`. No other versioned CK id lookup exists in the service.

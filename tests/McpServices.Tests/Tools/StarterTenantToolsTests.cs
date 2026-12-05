@@ -589,7 +589,7 @@ public class StarterTenantToolsTests : ToolTestBase
         var result = await CreateStarter();
 
         result.FailedStep.Should().Be("create_tenant");
-        result.ErrorMessage.Should().Contain("no access").And.Contain("provision_current_user_as_admin",
+        result.ErrorMessage.Should().Contain("no access").And.Contain("provision_current_user_as_admin with targetTenantId",
             "a first call that failed at provision_admin leaves a tenant only the caller's provisioning can resume");
         CkMethods.OperationNames.Should().NotContain(n => n != null && n.Contains("ProvisionCurrentUser"));
         AssertNothingChanged();
@@ -975,7 +975,7 @@ public class StarterTenantToolsTests : ToolTestBase
         var result = await CreateStarter();
 
         result.FailedStep.Should().Be("create_tenant");
-        result.ErrorMessage.Should().Contain("timed out").And.Contain("provision_current_user_as_admin")
+        result.ErrorMessage.Should().Contain("timed out").And.Contain("provision_current_user_as_admin with targetTenantId=")
             .And.NotContain("again for the same tenant to complete the remaining steps");
     }
 
@@ -1821,7 +1821,7 @@ public class StarterTenantToolsTests : ToolTestBase
         var result = await CreateStarter();
 
         result.FailedStep.Should().Be("provision_admin");
-        result.ErrorMessage.Should().Contain("1 attempts").And.Contain("provision_current_user_as_admin");
+        result.ErrorMessage.Should().Contain("1 attempts").And.Contain("provision_current_user_as_admin with targetTenantId=");
         ProvisionCalls.Should().Be(1);
     }
 

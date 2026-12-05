@@ -74,8 +74,8 @@ than one call's budget - in a few calls (see *Call budget* below):
    window; a tenant parked within the window is not told apart and its starter setup continues) or one with any further
    blueprint, fails here with "exists" (naming the blueprints) and nothing is changed; this refusal promises no resume. Any read error
    refuses too. Installations recorded only as a dependency (e.g. System.Ai.Builder of a failed starter install) count as none. When a
-   first call created the tenant but failed at `provision_admin`, the caller has no access yet - run `provision_current_user_as_admin` for
-   the tenant, then call again: the call resumes from `install_blueprint` (the error text of the failed call and the refusal say so);
+   first call created the tenant but failed at `provision_admin`, the caller has no access yet - run `provision_current_user_as_admin` with
+   `targetTenantId` set to the tenant, then call again: the call resumes from `install_blueprint` (the error text of the failed call and the refusal say so);
 2. `provision_admin` - provision the calling user as the child's administrator, unless the session's token exchange for the child already works
    (identity sets a new tenant up asynchronously, so the provisioning and the exchange are retried). The session token (AB#10080): before
    anything is created and again before this step, the caller's tokens (the session token and the token for the parent) must stay valid for
@@ -143,8 +143,8 @@ would come next is reported as failed ("cancelled").
 `starterSteps` lists every step with `done`, `skipped`, `failed`, `notRun` or `pending`; on a failure `failedStep` names the step and the steps
 after it are `notRun`. Calling the tool again with the same `childTenantId` completes the remaining steps and skips the finished ones (each step detects
 by the tenant's state whether it is done: the caller's access, the installed starter, the enabled capabilities, the deployed site and adapter);
-the error text says so only where the resume guard allows it: nothing after a refused `create_tenant`, "run `provision_current_user_as_admin`,
-then call again" after `provision_admin` and after a `create_tenant` that was cancelled or timed out (the tenant may exist), "call again"
+the error text says so only where the resume guard allows it: nothing after a refused `create_tenant`, "run `provision_current_user_as_admin`
+with targetTenantId, then call again" after `provision_admin` and after a `create_tenant` that was cancelled or timed out (the tenant may exist), "call again"
 after every later step. A tenant token that runs out within the margin is first exchanged again from the home token; the home token is
 refreshed only when that does not help. When `deploy_defaults` itself failed, a repeated call takes the platform path on the resumed
 starter tenant and deploys what is still `Undeployed` once the controller's time is over (AB#10080; before, it left them alone and

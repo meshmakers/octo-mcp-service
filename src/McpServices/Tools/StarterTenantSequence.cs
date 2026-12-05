@@ -305,10 +305,10 @@ internal static class StarterTenantSequence
         failedStep switch
         {
             CreateStep when interrupted =>
-                $" If the tenant was created, run provision_current_user_as_admin for '{childTenantId}', then call " +
+                $" If the tenant was created, run provision_current_user_as_admin with targetTenantId='{childTenantId}', then call " +
                 "create_tenant with starter=true again for the same tenant: it resumes from install_blueprint.",
             CreateStep => "",
-            ProvisionStep => $" Run provision_current_user_as_admin for '{childTenantId}' (re-authenticate first when the " +
+            ProvisionStep => $" Run provision_current_user_as_admin with targetTenantId='{childTenantId}' (re-authenticate first when the " +
                              "token expired), then call create_tenant with starter=true again for the same tenant: it " +
                              "resumes from install_blueprint and skips the finished steps.",
             _ => " Call create_tenant with starter=true again for the same tenant to complete the remaining steps; " +
@@ -610,7 +610,7 @@ internal static class StarterTenantSequence
         if (access.AccessToken == null)
         {
             return "the caller has no access to it. If an earlier create_tenant starter=true of yours created it and " +
-                   "failed at provision_admin, run provision_current_user_as_admin for this tenant and call again";
+                   "failed at provision_admin, run provision_current_user_as_admin with targetTenantId set to this tenant and call again";
         }
 
         try
