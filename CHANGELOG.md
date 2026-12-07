@@ -11,7 +11,11 @@
   (`targetCkTypeId` + `skip`, `take`, `maxTake`, `returnedCount`, `hasMore`, `nextSkip`, `hint`); the hint names the
   `navigate_associations` call (with the resolved tenant) for the next page of that node's children. `maxDepth` is bounded by the new option
   `DynamicTools:MaxAssociationTreeDepth` (default 5); a larger or negative value is refused. Behaviour change: a node
-  with more children than the page returns the first page and a paging block instead of all children.
+  with more children than the page returns the first page and a paging block instead of all children. The whole tree
+  is bounded by a node budget (new option `DynamicTools:MaxAssociationTreeNodes`, default 5000, valid 1..100000, new
+  argument `maxNodes` can only lower it): when it is used up the tool reads no more children and returns
+  `truncated: true` with `nodeBudget`, `nodeCount` and a `truncationHint`; every node it did not expand carries
+  `childrenNotLoaded: true` and a `childPaging` hint (`navigate_associations`, `skip=0`).
 - **`get_association_tree` with `direction: Inbound` finds the children again, and `get_type_schema` names the type at
   the other end of an inbound association (AB#9101).** The engine stores an inbound association on its target type
   (`TargetCkTypeId` = that type itself, the child type is the origin). The tree read the children of the parent's own

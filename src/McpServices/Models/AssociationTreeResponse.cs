@@ -32,6 +32,28 @@ public sealed class AssociationTreeResponse : ErrorResponse
     ///     next page (AB#8904).
     /// </summary>
     public QueryPagingInfo? Paging { get; init; }
+
+    /// <summary>
+    ///     The node budget of this call (AB#9101): most nodes (roots and children of every depth) it returns, the
+    ///     configured <c>DynamicTools:MaxAssociationTreeNodes</c> or the caller's lower <c>maxNodes</c>.
+    /// </summary>
+    public int NodeBudget { get; init; }
+
+    /// <summary>
+    ///     Nodes in this result (roots and children of every depth).
+    /// </summary>
+    public int NodeCount { get; init; }
+
+    /// <summary>
+    ///     True when the node budget cut the tree: a child page was shortened or children were not read. Nodes with
+    ///     <c>childrenNotLoaded</c> true, and child pages with <c>hasMore</c> true, carry the continuation hint.
+    /// </summary>
+    public bool Truncated { get; init; }
+
+    /// <summary>
+    ///     How to continue a truncated tree; null when the tree is complete within the budget.
+    /// </summary>
+    public string? TruncationHint { get; init; }
 }
 
 /// <summary>
@@ -67,6 +89,13 @@ public sealed class AssociationTreeNode
     ///     or the role has no target type.
     /// </summary>
     public IList<AssociationChildPaging>? ChildPaging { get; init; }
+
+    /// <summary>
+    ///     True when the node budget was used up before the children of this node were read (AB#9101): its
+    ///     <c>childPaging</c> then has one block per target type with <c>returnedCount</c> 0, <c>nextSkip</c> 0 and the
+    ///     <c>navigate_associations</c> call that reads them.
+    /// </summary>
+    public bool? ChildrenNotLoaded { get; init; }
 }
 
 /// <summary>

@@ -142,7 +142,12 @@ The family-2/3 tools read the engine directly, so the asset-repo API guard again
   `QueryPagingInfo`) per target type; its hint is built by `QueryPaging.ToChildInfo` and names the
   `navigate_associations` call (node type and id, role, direction, target type, `skip = nextSkip`, the resolved `tenantId`) that returns the next
   page of exactly those children. `maxDepth` is between 0 and `DynamicTools:MaxAssociationTreeDepth` (default 5;
-  `GetEffectiveMaxAssociationTreeDepth`), refused otherwise before any engine query. Tests:
+  `GetEffectiveMaxAssociationTreeDepth`), refused otherwise before any engine query. A node budget bounds the whole
+  tree (`DynamicTools:MaxAssociationTreeNodes`, default 5000, valid 1..100000, `GetEffectiveMaxAssociationTreeNodes`;
+  the caller's `maxNodes` can only lower it, `TreeNodeBudget`): roots and children of every depth count, a child
+  query takes at most the remaining budget, and once it is used up no further engine query runs - the node gets
+  `childrenNotLoaded: true` and one `QueryPaging.ToNotLoadedChildInfo` block per target type (`nextSkip` 0 and the
+  `navigate_associations` call), the response `truncated: true`, `nodeBudget`, `nodeCount` and a `truncationHint`. Tests:
   `Tools/AssociationTreeChildPagingTests`.
 - **Aggregation and grouping** (AB#10356): the engine still aggregates in memory over every matching entity document
   (`SingleOriginRtQuery.CalculateAggregations`) and needs `skip`/`take` = null (AB#4562), so paging is no bound there.

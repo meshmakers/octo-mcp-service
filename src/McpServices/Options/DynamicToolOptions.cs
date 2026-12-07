@@ -73,6 +73,39 @@ public class DynamicToolOptions
         MaxAssociationTreeDepth > 0 ? MaxAssociationTreeDepth : DefaultMaxAssociationTreeDepth;
 
     /// <summary>
+    ///     Default of <see cref="MaxAssociationTreeNodes" /> (AB#9101).
+    /// </summary>
+    public const int DefaultMaxAssociationTreeNodes = 5000;
+
+    /// <summary>
+    ///     Largest value <see cref="MaxAssociationTreeNodes" /> may take; a larger configured value is ignored (the default
+    ///     applies, a warning is logged at startup).
+    /// </summary>
+    public const int MaxAssociationTreeNodesCeiling = 100_000;
+
+    /// <summary>
+    ///     Most nodes (roots and children of every depth) one <c>get_association_tree</c> call returns (AB#9101). The child
+    ///     pages are bounded per node; this budget bounds the whole tree. When it is used up the tool stops reading
+    ///     children, marks the result as truncated and leaves a continuation hint on every node it did not expand. A caller
+    ///     can lower the budget with <c>maxNodes</c>, never raise it. A value of 0 or less, or above
+    ///     <see cref="MaxAssociationTreeNodesCeiling" />, falls back to <see cref="DefaultMaxAssociationTreeNodes" />.
+    /// </summary>
+    public int MaxAssociationTreeNodes { get; set; } = DefaultMaxAssociationTreeNodes;
+
+    /// <summary>
+    ///     True when <see cref="MaxAssociationTreeNodes" /> is within 1 and <see cref="MaxAssociationTreeNodesCeiling" />.
+    /// </summary>
+    public bool IsMaxAssociationTreeNodesValid() =>
+        MaxAssociationTreeNodes is > 0 and <= MaxAssociationTreeNodesCeiling;
+
+    /// <summary>
+    ///     The node budget <c>get_association_tree</c> enforces: <see cref="MaxAssociationTreeNodes" /> when valid, else
+    ///     <see cref="DefaultMaxAssociationTreeNodes" />.
+    /// </summary>
+    public int GetEffectiveMaxAssociationTreeNodes() =>
+        IsMaxAssociationTreeNodesValid() ? MaxAssociationTreeNodes : DefaultMaxAssociationTreeNodes;
+
+    /// <summary>
     ///     Most entities an aggregation or grouping tool (<c>query_entities_aggregation</c>,
     ///     <c>query_entities_grouping</c>, the aggregation subtypes of <c>execute_runtime_query</c>) may aggregate in one
     ///     call (AB#10356). The engine still aggregates in memory over every matching entity document (until AB#8917), so

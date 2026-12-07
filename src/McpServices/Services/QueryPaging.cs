@@ -131,6 +131,29 @@ internal sealed class QueryPaging
     }
 
     /// <summary>
+    ///     The paging block of children that were not read because the node budget of <c>get_association_tree</c> was
+    ///     used up (AB#9101): nothing returned, <c>hasMore</c> true (children may exist), <c>nextSkip</c> 0 and the
+    ///     <c>navigate_associations</c> call that reads the first page.
+    /// </summary>
+    public QueryPagingInfo ToNotLoadedChildInfo(string parentCkTypeId, string parentRtId, string ckRoleId,
+        string direction, string targetCkTypeId, string tenantId) =>
+        new()
+        {
+            Skip = 0,
+            Take = Take,
+            DefaultTakeApplied = DefaultTakeApplied,
+            MaxTake = MaxTake,
+            ReturnedCount = 0,
+            HasMore = true,
+            NextSkip = 0,
+            Hint = "Children not read: the node budget of this call was used up. Fetch them with " +
+                   $"navigate_associations(ckTypeId='{parentCkTypeId}', rtId='{parentRtId}', ckRoleId='{ckRoleId}', " +
+                   $"direction='{direction}', targetTypeId='{targetCkTypeId}', skip=0, take={Take}, " +
+                   $"tenantId='{tenantId}') (maximum take {MaxTake}), or call get_association_tree again with " +
+                   $"rootCkTypeId='{parentCkTypeId}' for a subtree."
+        };
+
+    /// <summary>
     ///     A page of an in-memory list (the groups of a grouping aggregation, AB#10356): the items of this page and the
     ///     paging block with the list's count as total.
     /// </summary>

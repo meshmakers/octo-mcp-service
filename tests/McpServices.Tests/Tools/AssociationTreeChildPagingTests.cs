@@ -125,9 +125,12 @@ public class AssociationTreeChildPagingTests : TestBase
         return new ResultSet<RtEntity>(page.ToList(), all.Count, null, null);
     }
 
-    private Task<AssociationTreeResponse> Tree(int maxDepth = 2, int? childTake = null) =>
+    private Task<AssociationTreeResponse> Tree(int maxDepth = 2, int? childTake = null, int? maxNodes = null) =>
         RuntimeEntityCrudTools.GetAssociationTree(MockServer.Object, MachineFullId, Role,
-            CkTypeAssociationDirectionDto.Inbound, maxDepth: maxDepth, childTake: childTake);
+            CkTypeAssociationDirectionDto.Inbound, maxDepth: maxDepth, childTake: childTake, maxNodes: maxNodes);
+
+    private void GivenNodeBudget(int maxNodes) =>
+        TestServiceProvider.RegisterService(Options.Create(new DynamicToolOptions { MaxAssociationTreeNodes = maxNodes }));
 
     [Fact]
     public async Task NoChildTake_EveryChildQuery_RunsWithTake100_AtDepth1And2()
@@ -347,6 +350,100 @@ public class AssociationTreeChildPagingTests : TestBase
         result.Nodes.Should().HaveCount(2).And.OnlyContain(n => n.Children == null && n.ChildPaging == null);
         _targetCalls.Should().BeEmpty();
         result.Paging.Should().NotBeNull("the root paging block of AB#8904 is unchanged");
+    }
+
+    [Fact]
+    public async Task NodeBudget_ExactlyHit_ReturnsTheCompleteTree_NotTruncated()
+    {
+        // 2 roots + 2 x 100 children = 202 nodes.
+        GivenNodeBudget(202);
+
+        var result = await Tree(maxDepth: 1);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.NodeBudget.Should().Be(202);
+        result.NodeCount.Should().Be(202);
+        result.Truncated.Should().BeFalse();
+        result.TruncationHint.Should().BeNull();
+        _targetCalls.Should().HaveCount(2).And.OnlyContain(c => c.Take == 100);
+        result.Nodes!.Should().OnlyContain(n => n.ChildrenNotLoaded == null && n.Children!.Count == 100);
+    }
+
+    [Fact]
+    public async Task NodeBudget_ExceededMidLevel_ShortensThePage_AndTheHintContinuesThere()
+    {
+        // 2 roots, the first root's 100 children, then only 48 of the second root's.
+        GivenNodeBudget(150);
+
+        var result = await Tree(maxDepth: 1);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.NodeCount.Should().Be(150);
+        result.Truncated.Should().BeTrue();
+        result.TruncationHint.Should().Contain("150");
+        _targetCalls.Select(c => c.Take).Should().Equal(100, 48);
+        var second = result.Nodes![1];
+        second.Children.Should().HaveCount(48);
+        var block = second.ChildPaging!.Single().Paging;
+        block.ReturnedCount.Should().Be(48);
+        block.HasMore.Should().BeTrue();
+        block.NextSkip.Should().Be(48);
+        block.Hint.Should().Contain("navigate_associations").And.Contain($"rtId='{second.RtId}'").And.Contain("skip=48");
+    }
+
+    [Fact]
+    public async Task NodeBudget_ExhaustedBeforeALevel_RunsNoFurtherChildQueries_AndLeavesAHintPerNode()
+    {
+        // 2 roots + the first root's 100 children use the budget up before depth 2 and the second root.
+        GivenNodeBudget(102);
+
+        var result = await Tree(maxDepth: 2);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.NodeCount.Should().Be(102);
+        result.Truncated.Should().BeTrue();
+        _targetCalls.Should().ContainSingle("only the first root's children were read");
+        var first = result.Nodes![0];
+        first.ChildrenNotLoaded.Should().BeNull();
+        first.Children.Should().HaveCount(100).And.OnlyContain(c => c.ChildrenNotLoaded == true);
+        var second = result.Nodes[1];
+        second.ChildrenNotLoaded.Should().BeTrue();
+        second.Children.Should().BeNull();
+        var block = second.ChildPaging!.Single().Paging;
+        block.ReturnedCount.Should().Be(0);
+        block.HasMore.Should().BeTrue();
+        block.NextSkip.Should().Be(0);
+        block.Hint.Should().Contain("navigate_associations").And.Contain($"rtId='{second.RtId}'")
+            .And.Contain("skip=0").And.Contain($"tenantId='{DefaultTestTenantId}'");
+    }
+
+    [Fact]
+    public async Task MaxNodes_CanOnlyLowerTheConfiguredBudget()
+    {
+        GivenNodeBudget(150);
+
+        var raised = await Tree(maxDepth: 1, maxNodes: 100_000);
+        var lowered = await Tree(maxDepth: 1, maxNodes: 120);
+        var refused = await Tree(maxDepth: 1, maxNodes: 0);
+
+        raised.IsSuccess.Should().BeTrue(raised.ErrorMessage);
+        raised.NodeBudget.Should().Be(150, "a caller value above the configured budget is clamped to it");
+        raised.NodeCount.Should().Be(150);
+        lowered.IsSuccess.Should().BeTrue(lowered.ErrorMessage);
+        lowered.NodeBudget.Should().Be(120);
+        lowered.NodeCount.Should().Be(120);
+        refused.IsSuccess.Should().BeFalse();
+        refused.ErrorMessage.Should().Contain("maxNodes 0");
+    }
+
+    [Fact]
+    public void EffectiveNodeBudget_FallsBackTo5000_ForAnInvalidConfiguration()
+    {
+        new DynamicToolOptions().GetEffectiveMaxAssociationTreeNodes().Should().Be(5000);
+        new DynamicToolOptions { MaxAssociationTreeNodes = 0 }.GetEffectiveMaxAssociationTreeNodes().Should().Be(5000);
+        new DynamicToolOptions { MaxAssociationTreeNodes = 200_000 }.IsMaxAssociationTreeNodesValid().Should().BeFalse();
+        new DynamicToolOptions { MaxAssociationTreeNodes = 200_000 }.GetEffectiveMaxAssociationTreeNodes().Should().Be(5000);
+        new DynamicToolOptions { MaxAssociationTreeNodes = 20_000 }.GetEffectiveMaxAssociationTreeNodes().Should().Be(20_000);
     }
 
     [Fact]
