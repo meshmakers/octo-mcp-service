@@ -361,6 +361,14 @@ try
         logger.Warn("DynamicTools:MaxQueryResultLimit {Configured} exceeds the platform maximum of {Max} and is ignored",
             dynamicToolOptions.MaxQueryResultLimit, DynamicToolOptions.MaxPageSize);
     }
+    logger.Info("- Association tree: max depth {Depth}, node budget {Nodes}",
+        dynamicToolOptions.GetEffectiveMaxAssociationTreeDepth(), dynamicToolOptions.GetEffectiveMaxAssociationTreeNodes());
+    if (!dynamicToolOptions.IsMaxAssociationTreeNodesValid())
+    {
+        logger.Warn("DynamicTools:MaxAssociationTreeNodes {Configured} is outside 1..{Ceiling} and is ignored; " +
+                    "the default of {Default} applies", dynamicToolOptions.MaxAssociationTreeNodes,
+            DynamicToolOptions.MaxAssociationTreeNodesCeiling, DynamicToolOptions.DefaultMaxAssociationTreeNodes);
+    }
     logger.Info("- Preload models: {Models}", string.Join(", ", dynamicToolOptions.PreloadModels));
 
     app.MapControllerRoute(

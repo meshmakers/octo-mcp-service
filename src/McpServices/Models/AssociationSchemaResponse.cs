@@ -11,7 +11,8 @@ public sealed class AssociationSchemaResponse
     public required string AssociationRoleId { get; init; }
 
     /// <summary>
-    ///     Type of the associated entity
+    ///     Type of the associated entity at the other end of the association: the target type of an outbound
+    ///     association, the origin type of an inbound one
     /// </summary>
     public required string TargetCkTypeId { get; init; }
 

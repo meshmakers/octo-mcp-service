@@ -355,7 +355,8 @@ Every MCP client connected to OctoMesh is told to consult the knowledge base fir
 - Without a page size the default is **100** (`DynamicTools:DefaultQueryLimit`). The maximum is **1000** (`DynamicTools:MaxQueryResultLimit`, can be lowered, never raised above 1000). A larger page size is **refused** before any query runs, never silently capped: `limit 5000 exceeds the maximum of 1000; page with offset (...)`.
 - Page with the tool's skip argument: `offset` (`query_entities*`), `skip` (`navigate_associations`, `execute_runtime_query`), `rootSkip` (`get_association_tree`); the page size is `limit`, `take` or `rootTake`.
 - Every result carries a `paging` block: `skip`, `take`, `defaultTakeApplied`, `maxTake`, `returnedCount`, `hasMore`, `nextSkip` and a `hint`. Call again with `nextSkip` until `hasMore` is false.
-- Not paged: the aggregation and grouping tools (they return aggregates, not entities) and the children per level of `get_association_tree`.
+- `get_association_tree` also pages the children of every node (AB#9101): per node and target type of the role at most `childTake` children (default 100, maximum 1000, larger refused). Each node whose children were loaded carries `childPaging` (one block per target type); fetch further children of a node with `navigate_associations` as its hint says (`skip = nextSkip`). `maxDepth` is at most 5 (`DynamicTools:MaxAssociationTreeDepth`), larger is refused. The whole tree is bounded by a node budget (`DynamicTools:MaxAssociationTreeNodes`, default 5000; `maxNodes` can only lower it): once it is used up, `truncated` is true and every node not expanded has `childrenNotLoaded: true` and a `childPaging` hint with `skip=0`.
+- The aggregation tools (`query_entities_aggregation`, `query_entities_grouping`, aggregation subtypes of `execute_runtime_query`) count the matching entities first and refuse a call over more than `DynamicTools:MaxAggregationEntityCount` (default: the query maximum, 1000) entities, naming the CK type, the count and the limit (AB#10356; interim until the engine aggregates in the database, AB#8917). The groups of a grouping are paged with `take`/`skip` and the `paging` block.
 
 <sup>‡</sup> Destructive — requires `confirm: true`.
 <sup>📁</sup> Uses file-transfer endpoints (see Section *File I/O Flow* below).
@@ -582,6 +583,9 @@ failure gets 401). The key is a secret too. An upload takes one PUT
 | `EnableDynamicToolGeneration` | `true` | Enable automatic tool generation |
 | `MaxQueryResultLimit` | `1000` | Maximum page size of the entity query tools; a larger requested page is refused. Can be lowered; values above 1000 are ignored (the health check reports them) |
 | `DefaultQueryLimit` | `100` | Page size when a query tool call passes none (lowered to the maximum if larger) |
+| `MaxAssociationTreeDepth` | `5` | Largest `maxDepth` of `get_association_tree`; a larger value is refused (0 or less = 5) |
+| `MaxAssociationTreeNodes` | `5000` | Node budget of one `get_association_tree` call (roots and children of every depth); when used up the tree is returned truncated with continuation hints. The caller's `maxNodes` can only lower it. Valid 1..100000; outside, the default applies and a warning is logged at startup |
+| `MaxAggregationEntityCount` | `0` | Most matching entities an aggregation or grouping may read; more is refused (0 or less = `MaxQueryResultLimit`) |
 | `AnalyticsTimeoutSeconds` | `300` | Timeout for long operations |
 | `EnableToolStatistics` | `true` | Collect usage statistics |
 | `CkTypeGraphCacheDurationMinutes` | `30` | Cache duration for schemas |

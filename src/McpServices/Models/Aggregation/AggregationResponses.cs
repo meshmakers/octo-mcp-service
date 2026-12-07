@@ -31,6 +31,12 @@ public class AggregationResultResponse : AggregationResponse
 
     /// <summary>Total number of rows.</summary>
     public int RowCount { get; set; }
+
+    /// <summary>
+    ///     Paging state of the groups of <c>query_entities_grouping</c> (applied skip/take, whether more groups exist,
+    ///     next skip; AB#10356). Null for the scalar aggregation, which returns one row.
+    /// </summary>
+    public QueryPagingInfo? Paging { get; set; }
 }
 
 /// <summary>Response of the simple stream-data query tool.</summary>
@@ -138,8 +144,8 @@ public class PersistedRuntimeQueryResponse : AggregationResponse
     public long? TotalCount { get; set; }
 
     /// <summary>
-    ///     Paging state of a simple query result (applied skip/take, whether more items may exist, next skip).
-    ///     Null for aggregation subtypes (AB#8904).
+    ///     Paging state of a simple query result (applied skip/take, whether more items may exist, next skip; AB#8904)
+    ///     or of the groups of a grouping aggregation (AB#10356). Null for the scalar aggregation subtype.
     /// </summary>
     public QueryPagingInfo? Paging { get; set; }
 }

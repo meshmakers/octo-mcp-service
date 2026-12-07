@@ -299,10 +299,12 @@ public sealed class SchemaDiscoveryTools
                             new CkTypeQueryColumnOptions { IgnoreNavigationProperties = true })
                         .Select(c =>
                             new AttributeSchemaResponse { AttributePath = c.Path, ValueType = c.ValueType, Description = c.Description }),
+                // The engine stores an inbound association on its target type (TargetCkTypeId = this type): the
+                // entity at the other end is of the origin type (AB#9101).
                 InboundAssociations = typeGraph.Associations.In.All.Select(a => new AssociationSchemaResponse
                 {
                     AssociationRoleId = a.CkRoleId.FullName,
-                    TargetCkTypeId = a.TargetCkTypeId.FullName,
+                    TargetCkTypeId = a.OriginCkTypeId.FullName,
                     Cardinality = (CkTypeAssociationCardinalityDto)a.Multiplicity,
                     Direction = CkTypeAssociationDirectionDto.Inbound
                 }),

@@ -121,8 +121,9 @@ pinned entity, linked repository and channel repository).
 The family-2/3 tools read the engine directly, so the asset-repo API guard against unbounded queries (`RuntimeQueryGuard`, MaxPageSize 1000) never sees them. They bound themselves through `Services/QueryPaging.cs`:
 
 - **Tools**: `query_entities`, `query_entities_simple` (`limit`/`offset`), `navigate_associations` (`take`/`skip`),
-  `get_association_tree` (`rootTake`/`rootSkip`, root entities only) and `execute_runtime_query` (`take`/`skip`,
-  applied to `RtSimpleRtQuery`).
+  `get_association_tree` (`rootTake`/`rootSkip` for the roots, `childTake` for the children of every node, AB#9101),
+  `execute_runtime_query` (`take`/`skip`, applied to `RtSimpleRtQuery` entities and `RtGroupingAggregationRtQuery`
+  groups) and `query_entities_grouping` (`take`/`skip` of the groups, AB#10356).
 - **Rules**: no page size = `DynamicToolOptions.GetEffectiveDefaultQueryLimit()` (100); a page size above
   `GetEffectiveMaxQueryResultLimit()` (1000) is **refused, never capped** , with the message
   `<arg> <n> exceeds the maximum of <max>; page with <skipArg> (...)`; a page size below 1, a negative skip and a
@@ -134,8 +135,32 @@ The family-2/3 tools read the engine directly, so the asset-repo API guard again
   no override flag on purpose.
 - **Response**: every result carries `Paging` (`QueryPagingInfo`: `skip`, `take`, `defaultTakeApplied`, `maxTake`,
   `returnedCount`, `hasMore`, `nextSkip`, `hint`). `hasMore` comes from the engine's `TotalCount`.
-- **Not paged**: `query_entities_aggregation` / `query_entities_grouping` (no entities; their tests pin `null` skip/take)
-  and the children per level of `get_association_tree` (open follow-up).
+- **Children of `get_association_tree`** (AB#9101): every association-target query (each node, each target type of the
+  role, every depth) runs with `childTake` (`QueryPaging.ResolveChildren`: default 100, maximum 1000, refused above
+  with `childTake <n> exceeds the maximum of <max>; fetch further children of a node with navigate_associations ...`).
+  Every node whose children were loaded carries `childPaging`, one `AssociationChildPaging` (`targetCkTypeId` +
+  `QueryPagingInfo`) per target type; its hint is built by `QueryPaging.ToChildInfo` and names the
+  `navigate_associations` call (node type and id, role, direction, target type, `skip = nextSkip`, the resolved `tenantId`) that returns the next
+  page of exactly those children. `maxDepth` is between 0 and `DynamicTools:MaxAssociationTreeDepth` (default 5;
+  `GetEffectiveMaxAssociationTreeDepth`), refused otherwise before any engine query. A node budget bounds the whole
+  tree (`DynamicTools:MaxAssociationTreeNodes`, default 5000, valid 1..100000, `GetEffectiveMaxAssociationTreeNodes`;
+  the caller's `maxNodes` can only lower it, `TreeNodeBudget`): roots and children of every depth count, a child
+  query takes at most the remaining budget, and once it is used up no further engine query runs - the node gets
+  `childrenNotLoaded: true` and one `QueryPaging.ToNotLoadedChildInfo` block per target type (`nextSkip` 0 and the
+  `navigate_associations` call), the response `truncated: true`, `nodeBudget`, `nodeCount` and a `truncationHint`. Tests:
+  `Tools/AssociationTreeChildPagingTests`.
+- **Aggregation and grouping** (AB#10356): the engine still aggregates in memory over every matching entity document
+  (`SingleOriginRtQuery.CalculateAggregations`) and needs `skip`/`take` = null (AB#4562), so paging is no bound there.
+  Until AB#8917 pushes the aggregation into MongoDB, `query_entities_aggregation`, `query_entities_grouping` and the
+  aggregation subtypes of `execute_runtime_query` first call `ITenantRepository.CountRtEntitiesByTypeAsync` with the
+  same `RtEntityQueryOptions` in the caller's session (one query construction with the item query, AB#8895; no document
+  loaded) and refuse above `DynamicTools:MaxAggregationEntityCount` (0 = the effective `MaxQueryResultLimit`, 1000):
+  `The filter matches <n> entities of CK type '<type>', more than the aggregation limit of <limit> ...`. For the
+  transient tools (`RunQuery`) the Hidden and Secret checks run before the count; for the persisted subtypes of
+  `execute_runtime_query` only the Hidden check runs before the count, the Secret check of the columns and group-by
+  paths runs in the engine when the aggregation is added (no value is returned either way). The groups are paged in memory (`QueryPaging.Apply`, engine order) with the
+  `paging` block; the scalar aggregation returns one row and no paging block. The pre-count goes once AB#8917 is
+  merged (that acceptance criterion moved to AB#8917). Tests: `Tools/RuntimeAggregationLimitTests`.
 - A new tool that returns runtime entities must use `QueryPaging` and append `RuntimeEntityCrudTools.PagingDescription`
   (or an equivalent sentence) to its description. Tests: `Tools/RuntimeQueryPagingTests` (one theory per rule over all
   five tools).

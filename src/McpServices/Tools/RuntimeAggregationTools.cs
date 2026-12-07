@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Models.Aggregation;
 using Meshmakers.Octo.Backend.McpServices.Models.Filters;
 using Meshmakers.Octo.Backend.McpServices.Services;
@@ -34,17 +35,22 @@ public sealed class RuntimeAggregationTools
         "RtSimpleRtQuery results are paged: without take the default page size is 100, the maximum is 1000 (lower " +
         "if configured; see paging.maxTake) and a " +
         "larger take is refused (never silently capped). The result's paging block says whether more entities may " +
-        "exist (hasMore) and gives nextSkip; pass it as skip to fetch the next page.")]
+        "exist (hasMore) and gives nextSkip; pass it as skip to fetch the next page. RtGroupingAggregationRtQuery " +
+        "results page their groups the same way (skip/take, paging block). The aggregation subtypes count the matching " +
+        "entities first and refuse the query above the aggregation limit (default 1000, configurable; see " +
+        "DynamicTools:MaxAggregationEntityCount): the error names the CK type, the count and the limit; narrow the " +
+        "query with extraFilters.")]
     public static async Task<PersistedRuntimeQueryResponse> ExecuteRuntimeQuery(
         McpServer server,
         [Description("Runtime id of the persisted RtPersistentQuery entity to execute.")] string queryRtId,
         [Description("Optional additional field filters AND-combined with the persisted query's filters.")]
         FieldFilterCriteriaDto? extraFilters = null,
-        [Description("Number of entities to skip (default 0; paging, RtSimpleRtQuery only). Use nextSkip of the " +
-                     "previous result's paging block.")]
+        [Description("Number of entities (RtSimpleRtQuery) or groups (RtGroupingAggregationRtQuery) to skip " +
+                     "(default 0). Use nextSkip of the previous result's paging block.")]
         int? skip = null,
         [Description("Page size (default 100, maximum 1000 unless configured lower; a larger value is refused for every subtype). Applies to " +
-                     "RtSimpleRtQuery; aggregation subtypes ignore it.")]
+                     "RtSimpleRtQuery (entities) and RtGroupingAggregationRtQuery (groups); RtAggregationRtQuery " +
+                     "returns one row and ignores it.")]
         int? take = null,
         [Description("Tenant id. Falls back to URL route.")] string? tenantId = null)
     {
@@ -130,9 +136,11 @@ public sealed class RuntimeAggregationTools
                     simple, tenantRepository, session, rtEntityToDtoMapper,
                     extraFilters, paging, queryRtId, resolvedTenantId),
                 RtAggregationRtQuery aggregation => await ExecutePersistedAggregationAsync(
-                    aggregation, tenantRepository, session, extraFilters, queryRtId, resolvedTenantId),
+                    aggregation, tenantRepository, session, extraFilters, queryRtId, resolvedTenantId,
+                    AggregationLimitOf(server)),
                 RtGroupingAggregationRtQuery grouping => await ExecutePersistedGroupingAsync(
-                    grouping, tenantRepository, session, extraFilters, queryRtId, resolvedTenantId),
+                    grouping, tenantRepository, session, extraFilters, paging, queryRtId, resolvedTenantId,
+                    AggregationLimitOf(server)),
                 _ => new PersistedRuntimeQueryResponse
                 {
                     IsSuccess = false,
@@ -160,7 +168,10 @@ public sealed class RuntimeAggregationTools
     [Description(
         "Execute a transient aggregation query over runtime entities of the given CK type. Returns a single " +
         "row with the requested aggregations under their aliases (or default names like 'sum_Power'). Use " +
-        "query_entities_grouping if you want groups. Equivalent to GraphQL Runtime.TransientQuery.Aggregation.")]
+        "query_entities_grouping if you want groups. Equivalent to GraphQL Runtime.TransientQuery.Aggregation. " +
+        "The tool counts the matching entities first and refuses the call when the filter matches more than the " +
+        "aggregation limit (default 1000, configurable; see DynamicTools:MaxAggregationEntityCount): the error names " +
+        "the CK type, the count and the limit; narrow the filter.")]
     public static async Task<AggregationResultResponse> QueryEntitiesAggregation(
         McpServer server,
         [Description("CK type id, preferably the full id from search_types, e.g. 'EnergyCommunity-1.0.0/Sensor-1'.")] string ckTypeId,
@@ -168,14 +179,20 @@ public sealed class RuntimeAggregationTools
         List<AggregationColumnDto> aggregations,
         [Description("Optional filter (And/Or with nested support).")] FieldFilterCriteriaDto? filters = null,
         [Description("Tenant id. Falls back to URL route.")] string? tenantId = null)
-        => await RunQuery(server, ckTypeId, aggregations, filters, groupByAttributePaths: null, tenantId);
+        => await RunQuery(server, ckTypeId, aggregations, filters, groupByAttributePaths: null, groupPaging: null,
+            tenantId);
 
     /// <summary>Execute a transient grouped aggregation query.</summary>
     [McpServerTool(Name = "query_entities_grouping")]
     [Description(
         "Execute a transient grouped-aggregation query. Returns one row per distinct combination of " +
         "groupByAttributePaths values; each row carries the group-key columns plus the aggregation aliases. " +
-        "Equivalent to GraphQL Runtime.TransientQuery.GroupingAggregation.")]
+        "Equivalent to GraphQL Runtime.TransientQuery.GroupingAggregation. The groups are paged: without take the " +
+        "default page size is 100, the maximum is 1000 (lower if configured; see paging.maxTake) and a larger take is " +
+        "refused (never silently capped). The result's paging block says whether more groups exist (hasMore) and " +
+        "gives nextSkip; pass it as skip to fetch the next page. Like query_entities_aggregation the tool counts the " +
+        "matching entities first and refuses the call above the aggregation limit (default 1000, configurable); " +
+        "narrow the filter.")]
     public static async Task<AggregationResultResponse> QueryEntitiesGrouping(
         McpServer server,
         [Description("CK type id.")] string ckTypeId,
@@ -184,8 +201,22 @@ public sealed class RuntimeAggregationTools
         [Description("Aggregation columns to compute. At least one required.")]
         List<AggregationColumnDto> aggregations,
         [Description("Optional filter (And/Or with nested support).")] FieldFilterCriteriaDto? filters = null,
+        [Description("Number of groups to skip (default 0). Use nextSkip of the previous result's paging block.")]
+        int? skip = null,
+        [Description("Page size: maximum number of groups to return (default 100, maximum 1000 unless configured " +
+                     "lower; a larger value is refused).")]
+        int? take = null,
         [Description("Tenant id. Falls back to URL route.")] string? tenantId = null)
-        => await RunQuery(server, ckTypeId, aggregations, filters, groupByAttributePaths, tenantId);
+    {
+        // AB#10356: the groups are paged like entity queries (default 100, maximum 1000, refused above).
+        var (paging, pagingError) = QueryPaging.Resolve(server, take, skip, "take", "skip");
+        if (paging == null)
+        {
+            return new AggregationResultResponse { IsSuccess = false, ErrorMessage = pagingError };
+        }
+
+        return await RunQuery(server, ckTypeId, aggregations, filters, groupByAttributePaths, paging, tenantId);
+    }
 
     private static async Task<AggregationResultResponse> RunQuery(
         McpServer server,
@@ -193,6 +224,7 @@ public sealed class RuntimeAggregationTools
         List<AggregationColumnDto>? aggregations,
         FieldFilterCriteriaDto? filters,
         List<string>? groupByAttributePaths,
+        QueryPaging? groupPaging,
         string? tenantId)
     {
         if (string.IsNullOrWhiteSpace(ckTypeId))
@@ -268,6 +300,15 @@ public sealed class RuntimeAggregationTools
                 BuildTypedFilters(filters, queryOperation);
             }
 
+            // AB#10356 (interim until AB#8917): the engine aggregates in memory over every matching entity document,
+            // so count first (no document is loaded) and refuse above the limit.
+            var tooMany = await CheckAggregationSizeAsync(tenantRepository, session, new RtCkId<CkTypeId>(ckTypeId),
+                queryOperation, AggregationLimitOf(server));
+            if (tooMany != null)
+            {
+                return new AggregationResultResponse { IsSuccess = false, ErrorMessage = tooMany, TenantId = resolvedTenantId };
+            }
+
             // Either grouped (Field aggregation) or scalar (Result aggregation), exclusive.
             AggregationInput aggregationInput = groupByAttributePaths != null
                 ? queryOperation.AggregateFieldGroupBy(groupByAttributePaths.ToArray())
@@ -293,12 +334,20 @@ public sealed class RuntimeAggregationTools
                 ? ProjectGroupedResults(results.FieldAggregationResult, aggregations!)
                 : ProjectScalarResult(results.AggregationResult, aggregations!);
 
+            // AB#10356: one page of groups.
+            QueryPagingInfo? pagingInfo = null;
+            if (groupPaging != null)
+            {
+                (rows, pagingInfo) = groupPaging.Apply(rows);
+            }
+
             return new AggregationResultResponse
             {
                 IsSuccess = true,
                 TenantId = resolvedTenantId,
                 Rows = rows,
                 RowCount = rows.Count,
+                Paging = pagingInfo,
                 Message = rows.Count == 0
                     ? "No rows produced (possibly no entities matched the filters)."
                     : $"{rows.Count} row(s) produced."
@@ -445,7 +494,8 @@ public sealed class RuntimeAggregationTools
         IOctoSession session,
         FieldFilterCriteriaDto? extraFilters,
         string queryRtId,
-        string resolvedTenantId)
+        string resolvedTenantId,
+        int aggregationLimit)
     {
         var ckTypeId = query.QueryCkTypeId;
         var columns = MapPersistedAggregationColumns(query.Columns);
@@ -455,6 +505,22 @@ public sealed class RuntimeAggregationTools
         if (extraFilters != null)
         {
             BuildTypedFilters(extraFilters, queryOptions);
+        }
+
+        // AB#10356: count first, refuse above the limit (see RunQuery).
+        var tooMany = await CheckAggregationSizeAsync(tenantRepository, session, ckTypeId, queryOptions,
+            aggregationLimit);
+        if (tooMany != null)
+        {
+            return new PersistedRuntimeQueryResponse
+            {
+                IsSuccess = false,
+                ErrorMessage = tooMany,
+                TenantId = resolvedTenantId,
+                QueryRtId = queryRtId,
+                QuerySubtype = nameof(RtAggregationRtQuery),
+                CkTypeId = ckTypeId.ToString()
+            };
         }
 
         var aggregationInput = queryOptions.AggregateResult();
@@ -483,8 +549,10 @@ public sealed class RuntimeAggregationTools
         ITenantRepository tenantRepository,
         IOctoSession session,
         FieldFilterCriteriaDto? extraFilters,
+        QueryPaging paging,
         string queryRtId,
-        string resolvedTenantId)
+        string resolvedTenantId,
+        int aggregationLimit)
     {
         var ckTypeId = query.QueryCkTypeId;
         var groupBy = query.GroupingColumns?.ToArray() ?? [];
@@ -510,6 +578,22 @@ public sealed class RuntimeAggregationTools
             BuildTypedFilters(extraFilters, queryOptions);
         }
 
+        // AB#10356: count first, refuse above the limit (see RunQuery).
+        var tooMany = await CheckAggregationSizeAsync(tenantRepository, session, ckTypeId, queryOptions,
+            aggregationLimit);
+        if (tooMany != null)
+        {
+            return new PersistedRuntimeQueryResponse
+            {
+                IsSuccess = false,
+                ErrorMessage = tooMany,
+                TenantId = resolvedTenantId,
+                QueryRtId = queryRtId,
+                QuerySubtype = nameof(RtGroupingAggregationRtQuery),
+                CkTypeId = ckTypeId.ToString()
+            };
+        }
+
         var aggregationInput = queryOptions.AggregateFieldGroupBy(groupBy);
         AggregationMapper.ApplyToAggregationInput(aggregationInput, columns);
 
@@ -517,7 +601,8 @@ public sealed class RuntimeAggregationTools
         var results = await tenantRepository.GetRtEntitiesByTypeAsync(
             session, ckTypeId, queryOptions, skip: null, take: null);
 
-        var rows = ProjectGroupedResults(results.FieldAggregationResult, columns);
+        // AB#10356: one page of groups.
+        var (rows, pagingInfo) = paging.Apply(ProjectGroupedResults(results.FieldAggregationResult, columns));
 
         return new PersistedRuntimeQueryResponse
         {
@@ -527,8 +612,30 @@ public sealed class RuntimeAggregationTools
             QuerySubtype = nameof(RtGroupingAggregationRtQuery),
             CkTypeId = ckTypeId.ToString(),
             Rows = rows,
-            RowCount = rows.Count
+            RowCount = rows.Count,
+            Paging = pagingInfo
         };
+    }
+
+    /// <summary>The aggregation limit of AB#10356 (<see cref="Options.DynamicToolOptions.GetEffectiveMaxAggregationEntityCount" />).</summary>
+    private static int AggregationLimitOf(McpServer server) =>
+        QueryPaging.OptionsOf(server).GetEffectiveMaxAggregationEntityCount();
+
+    /// <summary>
+    ///     AB#10356, interim until AB#8917 pushes the aggregation into MongoDB: counts the entities the aggregation would
+    ///     load (<see cref="ITenantRepository.CountRtEntitiesByTypeAsync" /> builds the same query with the same security,
+    ///     type and field filters and loads no document, AB#8895) and returns the error when there are more than
+    ///     <paramref name="limit" />, else null. Call it before the aggregation is added to <paramref name="queryOptions" />.
+    /// </summary>
+    private static async Task<string?> CheckAggregationSizeAsync(ITenantRepository tenantRepository,
+        IOctoSession session, RtCkId<CkTypeId> ckTypeId, RtEntityQueryOptions queryOptions, int limit)
+    {
+        var matching = await tenantRepository.CountRtEntitiesByTypeAsync(session, ckTypeId, queryOptions);
+        return matching > limit
+            ? $"The filter matches {matching} entities of CK type '{ckTypeId}', more than the aggregation limit of " +
+              $"{limit}: an aggregation still reads every matching entity (AB#8917). Narrow the filter so that at most " +
+              $"{limit} entities match."
+            : null;
     }
 
     /// <summary>Maps the persisted AggregationQueryColumn list to the MCP-side DTO shape.</summary>
