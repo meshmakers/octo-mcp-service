@@ -889,7 +889,7 @@ public class AgentToolsTests : ToolTestBase
         siblingAnswer.IsSuccess.Should().BeFalse();
         siblingAnswer.ErrorCode.Should().Be("AgentNotFound");
         Normalized(siblingAnswer, sibling.RtId.ToString()).Should().Be(Normalized(missingAnswer, missing))
-            .And.NotContain("sibling-broker-name").And.NotContain("sibling-description");
+            .And.NotContain("sibling-broker-name").And.NotContain("sibling-description").And.NotContain("sibling-client");
         _writeOrder.Should().BeEmpty("nothing is written for an id that is no agent");
         CkMethods.Requests.Should().BeEmpty("no service account client is switched for an id that is no agent");
         _entities[sibling.RtId].Attributes.Should().NotContainKey("Enabled");
@@ -934,6 +934,10 @@ public class AgentToolsTests : ToolTestBase
     [InlineData("set_agent_enabled", "sibling-plus-one")]
     [InlineData("set_agent_enabled", "sibling-padded")]
     [InlineData("set_agent_enabled", "sibling-upper")]
+    [InlineData("set_agent_enabled_true", "free-text")]
+    [InlineData("set_agent_enabled_true", "sibling-plus-one")]
+    [InlineData("set_agent_enabled_true", "sibling-padded")]
+    [InlineData("set_agent_enabled_true", "sibling-upper")]
     public async Task AgentTools_ByAMalformedOrRespelledId_AnswerLikeAMissingId_AndWriteNothing(string tool, string shape)
     {
         await CreateAsync();
@@ -961,12 +965,39 @@ public class AgentToolsTests : ToolTestBase
 
         if (shape is "sibling-padded" or "sibling-upper")
         {
-            // Control: the same spelling of the real agent's id finds that agent, so these cases reach the type check
-            // and are no free-text cases in disguise.
+            // Control: the tool under test, called with the same spelling of the real agent's id, finds that agent and
+            // (for the writing tools) writes, so these cases reach the type check and are no free-text cases in disguise.
             var agent = Of(AgentModel.AgentType).Single();
-            var found = await AgentTools.GetAgent(MockServer.Object, Respelled(shape, agent.RtId.ToString()));
+            if (tool == "set_agent_enabled_true")
+            {
+                var disabled = await AgentTools.SetAgentEnabled(MockServer.Object, agent.RtId.ToString(), false);
+                disabled.IsSuccess.Should().BeTrue(disabled.ErrorMessage);
+            }
+
+            CkMethods.Requests.Clear();
+            _writeOrder.Clear();
+
+            var found = (AgentResponse)await Call(tool, Respelled(shape, agent.RtId.ToString()));
+
             found.IsSuccess.Should().BeTrue(found.ErrorMessage);
             found.Agent!.RtId.Should().Be(agent.RtId.ToString());
+            switch (tool)
+            {
+                case "get_agent":
+                    _writeOrder.Should().BeEmpty("reading an agent writes nothing");
+                    break;
+                case "update_agent":
+                    found.Agent.Instructions.Should().Be("x");
+                    _writeOrder.Should().Contain("engine");
+                    break;
+                default:
+                    var enabled = tool == "set_agent_enabled_true";
+                    found.Agent.Enabled.Should().Be(enabled);
+                    Of(AgentModel.AgentType).Single().GetAttributeValueOrDefault("Enabled").Should().Be(enabled);
+                    _writeOrder.Should().Contain("engine");
+                    CkMethods.Requests.Should().NotBeEmpty();
+                    break;
+            }
         }
     }
 
@@ -984,6 +1015,7 @@ public class AgentToolsTests : ToolTestBase
         "get_agent" => Box(AgentTools.GetAgent(MockServer.Object, id)),
         "update_agent" => Box(AgentTools.UpdateAgent(MockServer.Object, id, instructions: "x")),
         "set_agent_enabled" => Box(AgentTools.SetAgentEnabled(MockServer.Object, id, false)),
+        "set_agent_enabled_true" => Box(AgentTools.SetAgentEnabled(MockServer.Object, id, true)),
         _ => throw new ArgumentOutOfRangeException(nameof(tool))
     };
 
