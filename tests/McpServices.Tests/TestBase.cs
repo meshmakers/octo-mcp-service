@@ -291,11 +291,18 @@ public abstract class TestBase
     protected void GivenSuccessfulTenantExchange(
         string targetTenantId, string shadowSubjectId, params string[] shadowRoles)
     {
+        GivenSuccessfulTenantExchangeWithClient(targetTenantId, shadowSubjectId, null, shadowRoles);
+    }
+
+    /// <summary>As <see cref="GivenSuccessfulTenantExchange" />, with the exchanged token's <c>client_id</c>.</summary>
+    protected void GivenSuccessfulTenantExchangeWithClient(
+        string targetTenantId, string shadowSubjectId, string? exchangedClientId, params string[] shadowRoles)
+    {
         MockTenantResolution.Setup(t => t.ResolveTenantId(targetTenantId)).Returns(targetTenantId);
         GivenAuthenticatedCaller();
 
         var exchangedToken = TestJwt.CreateFull(
-            targetTenantId, shadowSubjectId, clientId: null, shadowRoles);
+            targetTenantId, shadowSubjectId, clientId: exchangedClientId, shadowRoles);
         GivenTokenExchange(_ => exchangedToken);
     }
 

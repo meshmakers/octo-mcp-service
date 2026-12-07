@@ -59,10 +59,13 @@ session opened. Same for a host that never registered `IHttpContextAccessor` (re
 
 1. **Service (client-credentials) principal** — no subject at all, only `client_id`. Needs the exact
    tenant match (`tenant_id` == resolved tenant) like a user; the only exception is the configured AI
-   service client with a token of the system tenant. Context is `ForUser(client_id, roles)`; never the
-   cross-tenant exchange. See *Client-credentials tokens are tenant-bound* below.
+   service client with a token of the system tenant. Context is `ForUser(client_id, roles)` with the token's client
+   id for the write-guard log lines (`WithClientId`); never the cross-tenant exchange. Every context names the client
+   only by the engine's shared rule (`RtLoggableCaller.ClientIdFrom`: the exact `client_id` claim, one value,
+   allow-listed characters, at most 128), never the `sub`; the client id grants nothing. See *Client-credentials tokens are tenant-bound* below.
 2. **User principal, `tenant_id` == resolved tenant** (the normal case) — context is
-   `ForUser(sub, roles)` straight from the validated principal. **The token store is not read at
+   `ForUser(sub, roles)` straight from the validated principal, with the token's client id (the application the user
+   signed in with) for the write-guard log lines. **The token store is not read at
    all** on this path (pinned by `ResolveAsync_SameTenant_DoesNotConsultTheSessionTokenStore`).
 3. **User principal, `tenant_id` != resolved tenant** — the cross-tenant path, below.
 
@@ -126,7 +129,7 @@ things happen in order, and each one can deny:
    server over TLS as the answer to our own exchange request and never passed through the caller.
 
 On success the context is built from the **exchanged** token — `ForUser(shadow sub ?? client_id,
-shadow roles)`. The identity in B is the B-shadow user, so reusing the A principal here would leak
+shadow roles)`, with the exchanged token's `client_id` as the client the write-guard log lines name. The identity in B is the B-shadow user, so reusing the A principal here would leak
 A's roles into B.
 
 ### Client-credentials tokens are tenant-bound

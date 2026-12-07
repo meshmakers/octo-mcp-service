@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- **AB#10592** (security) — the sessions the tools open for a caller carry the token's client id
+  (`RtSecurityContext.WithClientId`; for the cross-tenant exchange the exchanged token's), so the engine's write-guard
+  log lines name the client, never the `sub`.
+
 - **`get_association_tree` reads the children of every node in bounded pages (AB#9101).** Per node and target type of
   the role at most `childTake` children (new argument; default `DynamicTools:DefaultQueryLimit` 100, maximum
   `MaxQueryResultLimit` 1000; a larger value is refused before any engine query: `childTake 5000 exceeds the maximum of
