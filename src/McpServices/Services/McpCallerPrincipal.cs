@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Runtime.Contracts;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
 using Meshmakers.Octo.Services.Infrastructure;
@@ -55,6 +56,14 @@ internal sealed record McpCallerPrincipal(
     int RunClaimCount = 0,
     int ProposalClaimCount = 0)
 {
+    /// <summary>
+    ///     The client id the sessions of this caller name in the engine's write-guard log lines: the engine's shared rule
+    ///     <see cref="RtLoggableCaller.ClientIdFrom" /> (only the claim named exactly <c>client_id</c>, authenticated
+    ///     identities, one value, the allow-list), else null. Set only by <see cref="FromHttpContext" />; grants nothing.
+    ///     <see cref="ClientId" /> stays as it is, because the agent mandate and the AI trust pair decide by it.
+    /// </summary>
+    public string? LoggableClientId { get; private init; }
+
     /// <summary>AB#8480: the token carries both <c>octo_run</c> and <c>octo_proposal</c>, or one of them repeated.</summary>
     public bool BindingClaimsInvalid =>
         RunClaimCount > 1 || ProposalClaimCount > 1 || (RunClaimCount > 0 && ProposalClaimCount > 0);
@@ -164,6 +173,9 @@ internal sealed record McpCallerPrincipal(
 
         return new McpCallerPrincipal(userSubjectId, clientId, tenantId, roles, scopes, actors, actMalformed,
             runClaims.Count == 1 ? runClaims[0] : null, proposalClaims.Count == 1 ? proposalClaims[0] : null,
-            runClaims.Count, proposalClaims.Count);
+            runClaims.Count, proposalClaims.Count)
+        {
+            LoggableClientId = RtLoggableCaller.ClientIdFrom(user)
+        };
     }
 }

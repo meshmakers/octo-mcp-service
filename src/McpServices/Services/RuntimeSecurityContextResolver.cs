@@ -118,9 +118,9 @@ internal static class RuntimeSecurityContextResolver
             //
             // NEVER RtSecurityContext.System here — the whole point of AB#5030 is that these tools act
             // as the caller.
-            // AB#10592: the token's client id names the caller in the engine's write-guard log lines (never the sub).
+            // The token's client id names the caller in the engine's write-guard log lines (never the sub).
             return new RuntimeSecurityContextResult(
-                RtSecurityContext.ForUser(subjectId, roles, principalKind).WithClientId(caller.ClientId),
+                RtSecurityContext.ForUser(subjectId, roles, principalKind).WithClientId(caller.LoggableClientId),
                 resolvedTenantId, null);
         }
 
@@ -200,7 +200,8 @@ internal static class RuntimeSecurityContextResolver
         // NEVER RtSecurityContext.System here: the tools act as the calling client with its own roles.
         return allowed
             ? new RuntimeSecurityContextResult(
-                RtSecurityContext.ForUser(caller.SubjectId, caller.Roles, sessionKind).WithClientId(caller.ClientId),
+                RtSecurityContext.ForUser(caller.SubjectId, caller.Roles, sessionKind)
+                    .WithClientId(caller.LoggableClientId),
                 resolvedTenantId, null)
             : new RuntimeSecurityContextResult(null, resolvedTenantId, error);
     }
@@ -332,7 +333,7 @@ internal static class RuntimeSecurityContextResolver
 
         return new RuntimeSecurityContextResult(
             // The shadow user is the same person (or the same delegated actor) in the target tenant: same kind. Its
-            // client id is the exchanged token's (AB#10592), the client the session acts through in the target tenant.
+            // client id is the exchanged token's, the client the session acts through in the target tenant.
             RtSecurityContext.ForUser(shadowSubjectId, shadowRoles, principalKind)
                 .WithClientId(JwtClaimReader.TryReadClientId(exchangedToken)), resolvedTenantId, null);
     }

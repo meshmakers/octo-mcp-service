@@ -6,7 +6,7 @@ using Xunit;
 namespace McpServices.Tests.Services;
 
 /// <summary>
-///     AB#10592 — the sessions the MCP tools open for a caller name the token's <c>client_id</c>
+///     The sessions the MCP tools open for a caller name the token's <c>client_id</c>
 ///     (<c>RtSecurityContext.ClientId</c>), so the engine's write-guard log lines name the client, never the
 ///     <c>sub</c>. A value that could forge a log line is dropped by the engine's shared rule.
 /// </summary>
@@ -64,6 +64,55 @@ public class RuntimeSecurityContextClientIdTests : TestBase
             MockServer.Object, MockTenantResolution.Object, DefaultTestTenantId, TestContext.Current.CancellationToken);
 
         result.SecurityContext!.ClientId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TwoDifferentClientIds_OrACaseVariant_NameNoClient()
+    {
+        GivenRequestPrincipal(new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim("sub", UserSub), new Claim("tenant_id", DefaultTestTenantId),
+            new Claim("client_id", "real-client"), new Claim("client_id", "injected-client")
+        ], "Bearer")));
+        var twoValues = await RuntimeSecurityContextResolver.ResolveAsync(
+            MockServer.Object, MockTenantResolution.Object, DefaultTestTenantId, TestContext.Current.CancellationToken);
+
+        GivenRequestPrincipal(new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim("sub", UserSub), new Claim("tenant_id", DefaultTestTenantId), new Claim("Client_Id", "spoofed")
+        ], "Bearer")));
+        var caseVariant = await RuntimeSecurityContextResolver.ResolveAsync(
+            MockServer.Object, MockTenantResolution.Object, DefaultTestTenantId, TestContext.Current.CancellationToken);
+
+        twoValues.SecurityContext!.ClientId.Should().BeNull("an ambiguous token names no client");
+        caseVariant.SecurityContext!.ClientId.Should().BeNull("only the exact claim name counts");
+    }
+
+    [Fact]
+    public async Task OversizedClientId_IsDropped()
+    {
+        GivenUser(new string('a', 129));
+
+        var result = await RuntimeSecurityContextResolver.ResolveAsync(
+            MockServer.Object, MockTenantResolution.Object, DefaultTestTenantId, TestContext.Current.CancellationToken);
+
+        result.SecurityContext!.ClientId.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("octo-mcp-exchange", "octo-mcp-exchange")]
+    [InlineData(null, null)]
+    public async Task CrossTenant_SessionNamesTheExchangedTokensClient_NeverTheShadowSub(string? exchangedClient,
+        string? expected)
+    {
+        GivenSuccessfulTenantExchangeWithClient(ForeignTenantId, "shadow-user-in-b", exchangedClient, "BReader");
+
+        var result = await RuntimeSecurityContextResolver.ResolveAsync(
+            MockServer.Object, MockTenantResolution.Object, ForeignTenantId, TestContext.Current.CancellationToken);
+
+        result.Error.Should().BeNull();
+        result.SecurityContext!.ClientId.Should().Be(expected);
+        result.SecurityContext.SubjectId.Should().Be("shadow-user-in-b");
     }
 
     [Fact]
