@@ -86,6 +86,14 @@ internal sealed record McpCallerPrincipal(
     public bool IsUserPrincipal => UserSubjectId != null;
 
     /// <summary>
+    ///     The caller as a service log line names it (AB#10636): the token kind and the client id through the engine's
+    ///     shared rule (<see cref="RtLoggableCaller.ClientName" />, <c>none</c> when unknown) - never the
+    ///     <see cref="UserSubjectId" /> (<c>sub</c>).
+    /// </summary>
+    public string LogName =>
+        $"{(IsUserPrincipal ? "user" : "service")} token of client '{RtLoggableCaller.ClientName(LoggableClientId ?? ClientId)}'";
+
+    /// <summary>
     ///     Identity a runtime session acts as: the end user when there is one, else the calling client.
     /// </summary>
     public string? SubjectId => UserSubjectId ?? ClientId;

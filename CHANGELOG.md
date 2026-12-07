@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- AB#10636 Fix (security): the agent mandate lines and the confirmed-proposal line say whether the call is on behalf of a
+  user instead of naming the user's subject (`sub`), and name the agent and presenting clients through the engine's
+  `RtLoggableCaller` (sanitized, `none` when missing). The content guard's lines name the caller as
+  `McpCallerPrincipal.LogName` (`user|service token of client '<id>'`), never the knowledge author's `user:<sub>`.
+  Tests: `NoSubjectLogLineTests`.
 - **AB#10592** (security) — the sessions the tools open for a caller carry the token's client id
   (`RtSecurityContext.WithClientId`; for the cross-tenant exchange the exchanged token's), so the engine's write-guard
   log lines name the client, never the `sub`.

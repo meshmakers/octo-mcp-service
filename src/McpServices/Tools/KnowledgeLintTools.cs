@@ -358,7 +358,9 @@ public static class KnowledgeLintTools
         }
 
         var protector = server.Services!.GetService<ISecretAttributeProtector>();
-        var context = new ContentGuardContext(ctx.TenantId!, ctx.Author!, "knowledge_write_lint_report",
+        // AB#10636: the guard's log lines name the caller's client, never the author's sub.
+        var context = new ContentGuardContext(ctx.TenantId!,
+            McpCallerPrincipal.FromServer(server)?.LogName ?? "unknown caller", "knowledge_write_lint_report",
             token => TenantSecretFingerprints.ReadAsync(ctx.Repo, session, ckCache, protector, token));
         var fields = new List<ContentGuardField> { new("name", name), new("runRef", runRef) };
         for (var i = 0; i < findings.Count; i++)
