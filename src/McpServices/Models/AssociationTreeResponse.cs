@@ -58,4 +58,30 @@ public sealed class AssociationTreeNode
     ///     Child nodes at the next depth level
     /// </summary>
     public IList<AssociationTreeNode>? Children { get; init; }
+
+    /// <summary>
+    ///     Paging state of the children of this node, one entry per target type of the role (AB#9101): every node whose
+    ///     children were loaded carries it. Each target type is read with at most one page (default 100, maximum
+    ///     1000); <c>hasMore</c> says whether more children of that type exist and the hint names the
+    ///     <c>navigate_associations</c> call for the next page. Null when the children were not loaded (depth reached)
+    ///     or the role has no target type.
+    /// </summary>
+    public IList<AssociationChildPaging>? ChildPaging { get; init; }
+}
+
+/// <summary>
+///     Paging state of the children of one tree node for one target type of the role (AB#9101).
+/// </summary>
+public sealed class AssociationChildPaging
+{
+    /// <summary>
+    ///     Target CK type id whose children this block describes (pass it as <c>targetTypeId</c> to
+    ///     <c>navigate_associations</c>).
+    /// </summary>
+    public required string TargetCkTypeId { get; init; }
+
+    /// <summary>
+    ///     The paging block (AB#8904 shape): skip, take, maxTake, returnedCount, hasMore, nextSkip and hint.
+    /// </summary>
+    public required QueryPagingInfo Paging { get; init; }
 }

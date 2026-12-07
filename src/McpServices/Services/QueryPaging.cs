@@ -50,7 +50,7 @@ internal sealed class QueryPaging
     public static (QueryPaging? Paging, string? Error) Resolve(McpServer server, int? requestedTake,
         int? requestedSkip, string takeArgument, string skipArgument)
     {
-        var options = server.Services?.GetService<IOptions<DynamicToolOptions>>()?.Value ?? new DynamicToolOptions();
+        var options = OptionsOf(server);
         var max = options.GetEffectiveMaxQueryResultLimit();
 
         if (requestedSkip is < 0)
@@ -79,6 +79,63 @@ internal sealed class QueryPaging
 
         var take = requestedTake ?? options.GetEffectiveDefaultQueryLimit();
         return (new QueryPaging(requestedSkip ?? 0, take, requestedTake == null, max, skipArgument), null);
+    }
+
+    /// <summary>
+    ///     Validates the page size of the children per node of <c>get_association_tree</c> (AB#9101): the same default and
+    ///     maximum as every other entity query; the children of one node beyond the first page are fetched with
+    ///     <c>navigate_associations</c>, so the error and the hint name that tool instead of a skip argument.
+    /// </summary>
+    public static (QueryPaging? Paging, string? Error) ResolveChildren(McpServer server, int? childTake)
+    {
+        var max = OptionsOf(server).GetEffectiveMaxQueryResultLimit();
+        if (childTake > max)
+        {
+            return (null,
+                $"childTake {childTake} exceeds the maximum of {max}; fetch further children of a node with " +
+                $"navigate_associations (take <= {max}, skip = nextSkip of the node's childPaging).");
+        }
+
+        return Resolve(server, childTake, null, "childTake", "skip");
+    }
+
+    /// <summary>The <see cref="DynamicToolOptions" /> of <paramref name="server" />, defaults when not registered.</summary>
+    public static DynamicToolOptions OptionsOf(McpServer server) =>
+        server.Services?.GetService<IOptions<DynamicToolOptions>>()?.Value ?? new DynamicToolOptions();
+
+    /// <summary>
+    ///     The paging block of the children of one node of <c>get_association_tree</c> for one target type (AB#9101). Its
+    ///     hint names the <c>navigate_associations</c> call that returns the next page of exactly these children.
+    /// </summary>
+    public QueryPagingInfo ToChildInfo(int returnedCount, long? totalCount, string parentCkTypeId, string parentRtId,
+        string ckRoleId, string direction, string targetCkTypeId)
+    {
+        var info = ToInfo(returnedCount, totalCount);
+        return new QueryPagingInfo
+        {
+            Skip = info.Skip,
+            Take = info.Take,
+            DefaultTakeApplied = info.DefaultTakeApplied,
+            MaxTake = info.MaxTake,
+            ReturnedCount = info.ReturnedCount,
+            HasMore = info.HasMore,
+            NextSkip = info.NextSkip,
+            Hint = info.HasMore
+                ? $"More children of this node may exist. Fetch them with navigate_associations(ckTypeId='{parentCkTypeId}', " +
+                  $"rtId='{parentRtId}', ckRoleId='{ckRoleId}', direction='{direction}', " +
+                  $"targetTypeId='{targetCkTypeId}', skip={info.NextSkip}, take={Take}) (maximum take {MaxTake})."
+                : null
+        };
+    }
+
+    /// <summary>
+    ///     A page of an in-memory list (the groups of a grouping aggregation, AB#10356): the items of this page and the
+    ///     paging block with the list's count as total.
+    /// </summary>
+    public (List<T> Items, QueryPagingInfo Info) Apply<T>(IReadOnlyList<T> all)
+    {
+        var items = all.Skip(Skip).Take(Take).ToList();
+        return (items, ToInfo(items.Count, all.Count));
     }
 
     /// <summary>

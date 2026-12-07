@@ -55,6 +55,40 @@ public class DynamicToolOptions
     }
 
     /// <summary>
+    ///     Default of <see cref="MaxAssociationTreeDepth" /> (AB#9101).
+    /// </summary>
+    public const int DefaultMaxAssociationTreeDepth = 5;
+
+    /// <summary>
+    ///     Largest <c>maxDepth</c> that <c>get_association_tree</c> accepts (AB#9101); a larger value is refused before any
+    ///     engine query runs. A value of 0 or less falls back to <see cref="DefaultMaxAssociationTreeDepth" /> (5).
+    /// </summary>
+    public int MaxAssociationTreeDepth { get; set; } = DefaultMaxAssociationTreeDepth;
+
+    /// <summary>
+    ///     The depth limit <c>get_association_tree</c> enforces: <see cref="MaxAssociationTreeDepth" />, or
+    ///     <see cref="DefaultMaxAssociationTreeDepth" /> when it is 0 or less.
+    /// </summary>
+    public int GetEffectiveMaxAssociationTreeDepth() =>
+        MaxAssociationTreeDepth > 0 ? MaxAssociationTreeDepth : DefaultMaxAssociationTreeDepth;
+
+    /// <summary>
+    ///     Most entities an aggregation or grouping tool (<c>query_entities_aggregation</c>,
+    ///     <c>query_entities_grouping</c>, the aggregation subtypes of <c>execute_runtime_query</c>) may aggregate in one
+    ///     call (AB#10356). The engine still aggregates in memory over every matching entity document (until AB#8917), so
+    ///     the tools count the matching entities first and refuse the call above this limit. A value of 0 or less falls
+    ///     back to <see cref="GetEffectiveMaxQueryResultLimit" /> (1000).
+    /// </summary>
+    public int MaxAggregationEntityCount { get; set; }
+
+    /// <summary>
+    ///     The limit the aggregation tools enforce: <see cref="MaxAggregationEntityCount" />, or
+    ///     <see cref="GetEffectiveMaxQueryResultLimit" /> when it is 0 or less.
+    /// </summary>
+    public int GetEffectiveMaxAggregationEntityCount() =>
+        MaxAggregationEntityCount > 0 ? MaxAggregationEntityCount : GetEffectiveMaxQueryResultLimit();
+
+    /// <summary>
     ///     Enable detailed error responses for debugging
     /// </summary>
     public bool EnableDetailedErrors { get; set; } = false;

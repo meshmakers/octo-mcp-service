@@ -4,6 +4,22 @@
 
 ### Fixed
 
+- **`get_association_tree` reads the children of every node in bounded pages (AB#9101).** Per node and target type of
+  the role at most `childTake` children (new argument; default `DynamicTools:DefaultQueryLimit` 100, maximum
+  `MaxQueryResultLimit` 1000; a larger value is refused before any engine query: `childTake 5000 exceeds the maximum of
+  1000; ...`). Every node whose children were loaded carries `childPaging`, one paging block per target type
+  (`targetCkTypeId` + `skip`, `take`, `maxTake`, `returnedCount`, `hasMore`, `nextSkip`, `hint`); the hint names the
+  `navigate_associations` call for the next page of that node's children. `maxDepth` is bounded by the new option
+  `DynamicTools:MaxAssociationTreeDepth` (default 5); a larger or negative value is refused. Behaviour change: a node
+  with more children than the page returns the first page and a paging block instead of all children.
+- **AI agents cannot load an unbounded entity set through the aggregation tools (AB#10356).** `query_entities_aggregation`,
+  `query_entities_grouping` and the aggregation subtypes of `execute_runtime_query` count the matching entities first
+  (`CountRtEntitiesByTypeAsync`, same filters and data permissions, no document loaded) and refuse the call when more
+  than `DynamicTools:MaxAggregationEntityCount` entities match (new option; default the query maximum, 1000), naming the
+  CK type, the count and the limit. Interim until the engine aggregates in MongoDB (AB#8917). The groups of
+  `query_entities_grouping` (new `skip`/`take`) and of a persisted grouping query (the tool's `skip`/`take`) are paged
+  with the AB#8904 paging block (default 100, maximum 1000, larger refused). Results below the limits are unchanged.
+
 - **A tool call without a required argument is a structured error, not an unhandled exception (AB#10573).** E.g.
   `provision_current_user_as_admin` called with `tenantId` instead of `targetTenantId`: a `tools/call` filter
   (`ToolArgumentValidationFilter`, after the agent mandate check) compares the arguments with the tool's input schema

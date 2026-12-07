@@ -1334,6 +1334,7 @@ public sealed class RuntimeEntityCrudTools
     /// <param name="rootFilters">Optional filters for root entities</param>
     /// <param name="rootTake">Page size of the root entities (default 100, maximum 1000 unless configured lower; larger is refused)</param>
     /// <param name="rootSkip">Number of root entities to skip (paging)</param>
+    /// <param name="childTake">Page size of the children per node and target type (default 100, maximum 1000 unless configured lower; larger is refused)</param>
     /// <param name="tenantId">Optional tenant ID. If not specified, the tenant is resolved from the URL route.</param>
     /// <returns>Tree structure with root entities and their nested children</returns>
     [McpServerTool(Name = "get_association_tree")]
@@ -1344,12 +1345,19 @@ public sealed class RuntimeEntityCrudTools
         "page size is 100, the maximum is 1000 (lower if configured; see paging.maxTake) and a larger rootTake is " +
         "refused (never silently capped). The " +
         "result's paging block says whether more roots may exist (hasMore) and gives nextSkip; pass it as rootSkip " +
-        "to fetch the next page of roots.")]
+        "to fetch the next page of roots. The children of every node are paged too: per node and target type of the " +
+        "role at most childTake children (default 100, maximum 1000 unless configured lower; a larger childTake is " +
+        "refused). Every node whose children were loaded carries childPaging, one block per target type; when its " +
+        "hasMore is true, fetch the remaining children of that node with navigate_associations (the hint names the " +
+        "call: the node's ckTypeId and rtId, this ckRoleId and direction, the targetTypeId, skip = nextSkip). maxDepth " +
+        "is at most 5 (configurable); a larger value is refused; maxDepth 0 returns the roots only.")]
     public static async Task<AssociationTreeResponse> GetAssociationTree(
         McpServer server,
         string rootCkTypeId,
         string ckRoleId,
         CkTypeAssociationDirectionDto direction,
+        [Description("Maximum depth to traverse (0 = roots only, 1 = direct children, 2 = children and grandchildren; " +
+                     "default 2, maximum 5 unless configured otherwise; a larger value is refused).")]
         int maxDepth = 2,
         List<string>? attributePaths = null,
         List<SimpleFilterDto>? rootFilters = null,
@@ -1358,16 +1366,23 @@ public sealed class RuntimeEntityCrudTools
         [Description("Number of root entities to skip (default 0). Use the nextSkip value of the previous " +
                      "result's paging block to fetch the next page of roots.")]
         int? rootSkip = null,
+        [Description("Page size for the children of each node, per target type of the role (default 100, maximum " +
+                     "1000 unless configured lower; a larger value is refused). Fetch further children of one node " +
+                     "with navigate_associations as its childPaging hint says.")]
+        int? childTake = null,
         string? tenantId = null)
     {
         // AB#8904: the root query is paged (default 100, maximum 1000, refused above) before any engine query runs.
         var (paging, pagingError) = QueryPaging.Resolve(server, rootTake, rootSkip, "rootTake", "rootSkip");
-        if (paging == null)
+        // AB#9101: so are the children of every node, and the depth is bounded.
+        var (childPaging, childPagingError) = QueryPaging.ResolveChildren(server, childTake);
+        var depthError = ValidateTreeDepth(server, maxDepth);
+        if (paging == null || childPaging == null || depthError != null)
         {
             return new AssociationTreeResponse
             {
                 IsSuccess = false,
-                ErrorMessage = pagingError,
+                ErrorMessage = pagingError ?? childPagingError ?? depthError,
                 CkRoleId = ckRoleId,
                 Direction = direction.ToString(),
                 MaxDepth = maxDepth
@@ -1453,7 +1468,7 @@ public sealed class RuntimeEntityCrudTools
                 var children = maxDepth > 0
                     ? await GetChildrenRecursiveAsync(session, tenantRepository, rtEntityToDtoMapper,
                         resolvedTenantId, rootEntity.RtId, rootEntity.CkTypeId!,
-                        resolvedRoleId, direction, maxDepth - 1, pathSet)
+                        resolvedRoleId, ckRoleId, direction, maxDepth - 1, pathSet, childPaging)
                     : null;
 
                 rootNodes.Add(new AssociationTreeNode
@@ -1461,7 +1476,8 @@ public sealed class RuntimeEntityCrudTools
                     RtId = rootEntity.RtId.ToString(),
                     CkTypeId = rootEntity.CkTypeId?.ToString() ?? rootCkTypeId,
                     Attributes = dto.Attributes,
-                    Children = children
+                    Children = children?.Children,
+                    ChildPaging = children?.Paging
                 });
             }
 
@@ -1488,7 +1504,31 @@ public sealed class RuntimeEntityCrudTools
         }
     }
 
-    private static async Task<IList<AssociationTreeNode>?> GetChildrenRecursiveAsync(
+    /// <summary>
+    ///     AB#9101: <c>maxDepth</c> of <c>get_association_tree</c> is between 0 and
+    ///     <see cref="Options.DynamicToolOptions.GetEffectiveMaxAssociationTreeDepth" /> (5 by default). Returns the error, or
+    ///     null when the depth is allowed.
+    /// </summary>
+    private static string? ValidateTreeDepth(McpServer server, int maxDepth)
+    {
+        var maxAllowed = QueryPaging.OptionsOf(server).GetEffectiveMaxAssociationTreeDepth();
+        if (maxDepth < 0)
+        {
+            return $"maxDepth {maxDepth} is negative; maxDepth must be between 0 and {maxAllowed}.";
+        }
+
+        return maxDepth > maxAllowed
+            ? $"maxDepth {maxDepth} exceeds the maximum of {maxAllowed}; traverse deeper levels with a further " +
+              $"get_association_tree call on the nodes of the last level (rootCkTypeId = their type)."
+            : null;
+    }
+
+    /// <summary>
+    ///     The children of one node, at most one page per target type of the role (AB#9101), and the paging block of
+    ///     every target type that was read. Null when the role has no target type for the parent's type.
+    /// </summary>
+    private static async Task<(IList<AssociationTreeNode>? Children, IList<AssociationChildPaging> Paging)?>
+        GetChildrenRecursiveAsync(
         IOctoSession session,
         ITenantRepository tenantRepository,
         IRtEntityToDtoMapper rtEntityToDtoMapper,
@@ -1496,9 +1536,11 @@ public sealed class RuntimeEntityCrudTools
         OctoObjectId parentRtId,
         RtCkId<CkTypeId> parentCkTypeId,
         RtCkId<CkAssociationRoleId> roleId,
+        string ckRoleId,
         CkTypeAssociationDirectionDto direction,
         int remainingDepth,
-        HashSet<string>? pathSet)
+        HashSet<string>? pathSet,
+        QueryPaging childPaging)
     {
         // Find target types from the type graph's associations
         var parentTypeGraph = await tenantRepository.GetCkTypeGraphAsync(parentCkTypeId);
@@ -1519,41 +1561,53 @@ public sealed class RuntimeEntityCrudTools
             return null;
         }
 
-        // Query children for each target type
+        // Query children for each target type: one page each (AB#9101), with its own paging block.
         var children = new List<AssociationTreeNode>();
+        var paging = new List<AssociationChildPaging>();
         foreach (var targetTypeId in targetTypeIds)
         {
+            var targetRtCkTypeId = targetTypeId.ToRtCkId();
             var childResults = await tenantRepository.GetRtAssociationTargetsAsync(
                 session, parentRtId, parentCkTypeId, roleId,
-                targetTypeId.ToRtCkId(),
-                (GraphDirections)direction, null, RtEntityQueryOptions.Create());
+                targetRtCkTypeId,
+                (GraphDirections)direction, null, RtEntityQueryOptions.Create(), childPaging.Skip, childPaging.Take);
 
+            var returned = 0;
             foreach (var childEntity in childResults.Items)
-        {
-            var dto = rtEntityToDtoMapper.ConvertToDto(tenantId, childEntity,
-                AttributeValueResolveFlags.ResolveEnumsToNames);
-            if (pathSet != null)
             {
-                FilterAttributes(dto, pathSet);
+                returned++;
+                var dto = rtEntityToDtoMapper.ConvertToDto(tenantId, childEntity,
+                    AttributeValueResolveFlags.ResolveEnumsToNames);
+                if (pathSet != null)
+                {
+                    FilterAttributes(dto, pathSet);
+                }
+
+                var grandChildren = remainingDepth > 0
+                    ? await GetChildrenRecursiveAsync(session, tenantRepository, rtEntityToDtoMapper,
+                        tenantId, childEntity.RtId, childEntity.CkTypeId!,
+                        roleId, ckRoleId, direction, remainingDepth - 1, pathSet, childPaging)
+                    : null;
+
+                children.Add(new AssociationTreeNode
+                {
+                    RtId = childEntity.RtId.ToString(),
+                    CkTypeId = childEntity.CkTypeId?.ToString() ?? "",
+                    Attributes = dto.Attributes,
+                    Children = grandChildren?.Children,
+                    ChildPaging = grandChildren?.Paging
+                });
             }
 
-            var grandChildren = remainingDepth > 0
-                ? await GetChildrenRecursiveAsync(session, tenantRepository, rtEntityToDtoMapper,
-                    tenantId, childEntity.RtId, childEntity.CkTypeId!,
-                    roleId, direction, remainingDepth - 1, pathSet)
-                : null;
-
-            children.Add(new AssociationTreeNode
+            paging.Add(new AssociationChildPaging
             {
-                RtId = childEntity.RtId.ToString(),
-                CkTypeId = childEntity.CkTypeId?.ToString() ?? "",
-                Attributes = dto.Attributes,
-                Children = grandChildren
+                TargetCkTypeId = targetRtCkTypeId.ToString(),
+                Paging = childPaging.ToChildInfo(returned, childResults.TotalCount, parentCkTypeId.ToString(),
+                    parentRtId.ToString(), ckRoleId, direction.ToString(), targetRtCkTypeId.ToString())
             });
-            }
         }
 
-        return children.Count > 0 ? children : null;
+        return (children.Count > 0 ? children : null, paging);
     }
 
     #region Helper Methods
