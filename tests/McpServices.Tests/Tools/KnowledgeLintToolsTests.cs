@@ -263,6 +263,20 @@ public class KnowledgeLintToolsTests : TestBase
     }
 
     [Fact]
+    public async Task ContentGuard_CallerOfTheReportWrite_IsTheClient_NeverTheSubject()
+    {
+        // AB#10636: the guard logs ContentGuardContext.Caller on a refusal; it never carries the author's sub.
+        var guard = new CapturingContentGuard(new ContentGuard(NullLogger<ContentGuard>.Instance));
+        TestServiceProvider.RegisterService<IContentGuard>(guard);
+
+        await WriteAsync([Finding("Orphan")]);
+
+        guard.Contexts.Should().NotBeEmpty();
+        guard.Contexts.Should().OnlyContain(c => !c.Caller.Contains(DefaultCallerSubjectId, StringComparison.Ordinal)
+                                                 && c.Caller.Contains("client 'none'", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task WithoutAContentGuard_TheWriteIsRefused()
     {
         TestServiceProvider.RegisterService<IContentGuard>(null!);

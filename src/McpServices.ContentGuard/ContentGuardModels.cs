@@ -45,7 +45,10 @@ public sealed record ContentGuardField(string Name, string? Text);
 
 /// <summary>Who writes what, for the log line of a refusal, and where the tenant's secret values come from.</summary>
 /// <param name="TenantId">Tenant the write goes to.</param>
-/// <param name="Caller">User name or client id of the caller.</param>
+/// <param name="Caller">
+///     The caller as a log line names it: token kind and OAuth client id (<c>McpCallerPrincipal.LogName</c>); never the
+///     user's <c>sub</c> or name.
+/// </param>
 /// <param name="Operation">The write, e.g. <c>knowledge_upsert_page</c>.</param>
 /// <param name="SecretFingerprints">
 ///     Supplies the SHA-256 fingerprints (<see cref="SecretFingerprint.Compute" />) of the Secret attribute values the

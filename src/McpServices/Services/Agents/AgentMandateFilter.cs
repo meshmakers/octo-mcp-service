@@ -152,7 +152,7 @@ internal static class AgentMandateFilter
             result.Tools = result.Tools.Where(t => visible.Contains(t.Name)).ToList();
             services?.GetService<ILoggerFactory>()?.CreateLogger(typeof(AgentMandateFilter).FullName!).LogInformation(
                 "Agent tool list: {Listed} of {Total} tools listed for the agent caller (client {ClientId}, run {RunId}, tenant {TenantId})",
-                result.Tools.Count, total, caller?.ClientId, caller?.RunId, caller?.TenantId);
+                result.Tools.Count, total, RtLoggableCaller.ClientName(caller?.ClientId), caller?.RunId, caller?.TenantId);
             return result;
         };
 
