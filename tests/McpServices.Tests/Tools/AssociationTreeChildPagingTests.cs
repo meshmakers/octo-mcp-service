@@ -54,7 +54,7 @@ public class AssociationTreeChildPagingTests : TestBase
         MockCkCacheService.Setup(c => c.GetCkTypes(It.IsAny<string>())).Returns([_machine, sensor]);
 
         // Machines have Machine children through System/ParentChild (inbound).
-        AddInboundTarget(MachineFullId);
+        AddInboundChildType(MachineFullId);
 
         MockTenantRepository
             .Setup(r => r.GetCkTypeGraphAsync(It.IsAny<RtCkId<CkTypeId>>()))
@@ -81,10 +81,20 @@ public class AssociationTreeChildPagingTests : TestBase
                 int? skip, int? take) => Targets(origin.ToString(), target.ToString(), skip, take));
     }
 
-    private void AddInboundTarget(string targetFullId) =>
+    /// <summary>
+    ///     Adds an inbound System/ParentChild association to the Machine whose children are of type
+    ///     <paramref name="childFullId" />, in the shape the engine builds it: the association is declared on the child
+    ///     type and pointing to the Machine, and its inbound graph lands on the Machine with OriginCkTypeId = the child
+    ///     type and TargetCkTypeId = the Machine itself (InheritanceResolver, same constructor).
+    /// </summary>
+    private void AddInboundChildType(string childFullId) =>
         _machine.Associations.In.Owned.Add(new CkTypeAssociationGraph("Children", MultiplicitiesDto.N,
-            new CkId<CkAssociationRoleId>("System-2.0.0/ParentChild-1"), _machine.CkTypeId,
-            new CkId<CkTypeId>(targetFullId), null));
+            new CkId<CkTypeId>(childFullId),
+            new CkTypeAssociationDto
+            {
+                CkRoleId = new CkId<CkAssociationRoleId>("System-2.0.0/ParentChild-1"),
+                TargetCkTypeId = _machine.CkTypeId
+            }));
 
     private static RtEntity Entity(string rtCkTypeId) =>
         new() { RtId = OctoObjectId.GenerateNewId(), CkTypeId = new RtCkId<CkTypeId>(rtCkTypeId) };
@@ -222,7 +232,7 @@ public class AssociationTreeChildPagingTests : TestBase
     [Fact]
     public async Task EveryTargetTypeOfTheRole_IsPagedSeparately_WithItsOwnBlock()
     {
-        AddInboundTarget(SensorFullId);
+        AddInboundChildType(SensorFullId);
 
         var result = await Tree(maxDepth: 1);
 
@@ -234,6 +244,25 @@ public class AssociationTreeChildPagingTests : TestBase
         _targetCalls.Where(c => c.Origin == root.RtId).Select(c => c.Target)
             .Should().BeEquivalentTo([MachineRtCkId, SensorRtCkId]);
         _targetCalls.Should().OnlyContain(c => c.Take == 100);
+    }
+
+    [Fact]
+    public async Task InboundChildren_AreQueriedByTheirOriginType_NotByTheParentsOwnType()
+    {
+        // Regression (found on the lane stack): the engine stores an inbound association on the parent's type with
+        // TargetCkTypeId = the parent's own type. Reading the children of that type returned none for every role whose
+        // children are of another type; the children are of the association's origin type.
+        _machine.Associations.In.Owned.Clear();
+        AddInboundChildType(SensorFullId);
+
+        var result = await Tree(maxDepth: 1);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        var root = result.Nodes![0];
+        _targetCalls.Where(c => c.Origin == root.RtId).Select(c => c.Target).Should().Equal(SensorRtCkId);
+        root.ChildPaging!.Select(p => p.TargetCkTypeId).Should().Equal(SensorRtCkId);
+        root.Children.Should().HaveCount(100).And.OnlyContain(c => c.CkTypeId == SensorRtCkId);
+        root.ChildPaging![0].Paging.Hint.Should().Contain(SensorRtCkId);
     }
 
     [Fact]

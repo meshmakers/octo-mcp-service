@@ -1550,9 +1550,11 @@ public sealed class RuntimeEntityCrudTools
 
         // Get distinct target type IDs for the matching role
         // Compare using RtCkId (unversioned model + major version only)
+        // The engine stores an inbound association on its target type (TargetCkTypeId = the parent's own type), so
+        // the children of an inbound role are of its origin type; an outbound association points to its target type.
         var targetTypeIds = associations
             .Where(a => a.CkRoleId.ToRtCkId().Equals(roleId))
-            .Select(a => a.TargetCkTypeId)
+            .Select(a => direction == CkTypeAssociationDirectionDto.Inbound ? a.OriginCkTypeId : a.TargetCkTypeId)
             .Distinct()
             .ToList();
 

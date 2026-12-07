@@ -4,6 +4,7 @@ using Meshmakers.Octo.Backend.McpServices.Models.Aggregation;
 using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Backend.McpServices.Tools;
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
@@ -88,6 +89,28 @@ public class CkTypeIdRoundTripTests : TestBase
 
         schema.IsSuccess.Should().BeTrue(schema.ErrorMessage ?? "");
         schema.CkTypeId.Should().Be(FullMachine);
+    }
+
+    [Fact]
+    public async Task GetTypeSchema_InboundAssociation_NamesTheTypeAtTheOtherEnd()
+    {
+        // AB#9101 (found on the lane stack): the engine stores an inbound association on the target type with
+        // TargetCkTypeId = that type itself; the entity at the other end is of the origin type. Engine shape: the
+        // association is declared on the Sensor, pointing to the Machine.
+        var role = new CkId<CkAssociationRoleId>("System-2.0.0/ParentChild-1");
+        var declaredOnSensor = new CkTypeAssociationDto { CkRoleId = role, TargetCkTypeId = _machine.CkTypeId };
+        _machine.Associations.In.Owned.Add(
+            new CkTypeAssociationGraph("Children", MultiplicitiesDto.N, _sensor.CkTypeId, declaredOnSensor));
+        _sensor.Associations.Out.Owned.Add(
+            new CkTypeAssociationGraph("Parent", MultiplicitiesDto.ZeroOrOne, _sensor.CkTypeId, declaredOnSensor));
+        GivenInstalled(_machine, _sensor);
+
+        var machine = await SchemaDiscoveryTools.GetTypeSchema(MockServer.Object, FullMachine);
+        var sensor = await SchemaDiscoveryTools.GetTypeSchema(MockServer.Object, "Industry.Basic-2.6.0/Sensor-1");
+
+        machine.IsSuccess.Should().BeTrue(machine.ErrorMessage ?? "");
+        machine.InboundAssociations!.Single().TargetCkTypeId.Should().Be(_sensor.CkTypeId.FullName);
+        sensor.OutboundAssociations!.Single().TargetCkTypeId.Should().Be(_machine.CkTypeId.FullName);
     }
 
     [Fact]

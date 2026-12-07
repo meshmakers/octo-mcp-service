@@ -12,6 +12,11 @@
   `navigate_associations` call for the next page of that node's children. `maxDepth` is bounded by the new option
   `DynamicTools:MaxAssociationTreeDepth` (default 5); a larger or negative value is refused. Behaviour change: a node
   with more children than the page returns the first page and a paging block instead of all children.
+- **`get_association_tree` with `direction: Inbound` finds the children again, and `get_type_schema` names the type at
+  the other end of an inbound association (AB#9101).** The engine stores an inbound association on its target type
+  (`TargetCkTypeId` = that type itself, the child type is the origin). The tree read the children of the parent's own
+  type and returned none whenever the children are of another type; `get_type_schema` listed the type itself as
+  `targetCkTypeId` of every inbound association. Both now use the origin type.
 - **AI agents cannot load an unbounded entity set through the aggregation tools (AB#10356).** `query_entities_aggregation`,
   `query_entities_grouping` and the aggregation subtypes of `execute_runtime_query` count the matching entities first
   (`CountRtEntitiesByTypeAsync`, same filters and data permissions, no document loaded) and refuse the call when more
