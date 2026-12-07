@@ -1514,10 +1514,12 @@ public sealed class RuntimeEntityCrudTools
                 NodeCount = budget.Used,
                 Truncated = budget.Truncated,
                 TruncationHint = budget.Truncated
-                    ? $"The node budget of {budget.Limit} nodes was reached, the tree is incomplete. Nodes with " +
+                    ? $"The node budget of {budget.Limit} nodes was reached, the tree may be incomplete. Nodes with " +
                       "childrenNotLoaded=true were not expanded and child pages with hasMore=true were shortened: " +
                       "follow the hint in their childPaging (navigate_associations with skip = nextSkip), or call " +
-                      "get_association_tree again on a subtree (rootCkTypeId and rootFilters of that node)."
+                      "get_association_tree again on a subtree (rootCkTypeId and a rootFilters entry on the node's " +
+                      "rtId). When the root paging block has hasMore=true, the remaining roots follow with " +
+                      "rootSkip = its nextSkip."
                     : null
             };
         }

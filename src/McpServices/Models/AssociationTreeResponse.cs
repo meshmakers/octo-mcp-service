@@ -45,7 +45,8 @@ public sealed class AssociationTreeResponse : ErrorResponse
     public int NodeCount { get; init; }
 
     /// <summary>
-    ///     True when the node budget cut the tree: a child page was shortened or children were not read. Nodes with
+    ///     True when the node budget cut the tree, so children (or roots) may be missing: a page was shortened or children
+    ///     were not read (the tool cannot know without a query whether an unread node has children). Nodes with
     ///     <c>childrenNotLoaded</c> true, and child pages with <c>hasMore</c> true, carry the continuation hint.
     /// </summary>
     public bool Truncated { get; init; }
@@ -91,9 +92,9 @@ public sealed class AssociationTreeNode
     public IList<AssociationChildPaging>? ChildPaging { get; init; }
 
     /// <summary>
-    ///     True when the node budget was used up before the children of this node were read (AB#9101): its
-    ///     <c>childPaging</c> then has one block per target type with <c>returnedCount</c> 0, <c>nextSkip</c> 0 and the
-    ///     <c>navigate_associations</c> call that reads them.
+    ///     True when the node budget was used up before the children of at least one target type of this node were read
+    ///     (AB#9101): <c>childPaging</c> then has, for each such target type, a block with <c>returnedCount</c> 0,
+    ///     <c>nextSkip</c> 0 and the <c>navigate_associations</c> call that reads them.
     /// </summary>
     public bool? ChildrenNotLoaded { get; init; }
 }

@@ -150,7 +150,7 @@ internal sealed class QueryPaging
                    $"navigate_associations(ckTypeId='{parentCkTypeId}', rtId='{parentRtId}', ckRoleId='{ckRoleId}', " +
                    $"direction='{direction}', targetTypeId='{targetCkTypeId}', skip=0, take={Take}, " +
                    $"tenantId='{tenantId}') (maximum take {MaxTake}), or call get_association_tree again with " +
-                   $"rootCkTypeId='{parentCkTypeId}' for a subtree."
+                   $"rootCkTypeId='{parentCkTypeId}' and a rootFilters entry on rtId='{parentRtId}' for its subtree."
         };
 
     /// <summary>
