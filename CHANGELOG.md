@@ -9,7 +9,7 @@
   `MaxQueryResultLimit` 1000; a larger value is refused before any engine query: `childTake 5000 exceeds the maximum of
   1000; ...`). Every node whose children were loaded carries `childPaging`, one paging block per target type
   (`targetCkTypeId` + `skip`, `take`, `maxTake`, `returnedCount`, `hasMore`, `nextSkip`, `hint`); the hint names the
-  `navigate_associations` call for the next page of that node's children. `maxDepth` is bounded by the new option
+  `navigate_associations` call (with the resolved tenant) for the next page of that node's children. `maxDepth` is bounded by the new option
   `DynamicTools:MaxAssociationTreeDepth` (default 5); a larger or negative value is refused. Behaviour change: a node
   with more children than the page returns the first page and a paging block instead of all children.
 - **`get_association_tree` with `direction: Inbound` finds the children again, and `get_type_schema` names the type at

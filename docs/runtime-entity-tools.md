@@ -150,8 +150,10 @@ The family-2/3 tools read the engine directly, so the asset-repo API guard again
   aggregation subtypes of `execute_runtime_query` first call `ITenantRepository.CountRtEntitiesByTypeAsync` with the
   same `RtEntityQueryOptions` in the caller's session (one query construction with the item query, AB#8895; no document
   loaded) and refuse above `DynamicTools:MaxAggregationEntityCount` (0 = the effective `MaxQueryResultLimit`, 1000):
-  `The filter matches <n> entities of CK type '<type>', more than the aggregation limit of <limit> ...`. The Hidden and
-  Secret checks run before the count. The groups are paged in memory (`QueryPaging.Apply`, engine order) with the
+  `The filter matches <n> entities of CK type '<type>', more than the aggregation limit of <limit> ...`. For the
+  transient tools (`RunQuery`) the Hidden and Secret checks run before the count; for the persisted subtypes of
+  `execute_runtime_query` only the Hidden check runs before the count, the Secret check of the columns and group-by
+  paths runs in the engine when the aggregation is added (no value is returned either way). The groups are paged in memory (`QueryPaging.Apply`, engine order) with the
   `paging` block; the scalar aggregation returns one row and no paging block. The pre-count goes once AB#8917 is
   merged (that acceptance criterion moved to AB#8917). Tests: `Tools/RuntimeAggregationLimitTests`.
 - A new tool that returns runtime entities must use `QueryPaging` and append `RuntimeEntityCrudTools.PagingDescription`

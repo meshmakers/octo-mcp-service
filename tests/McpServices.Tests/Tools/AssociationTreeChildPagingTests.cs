@@ -215,7 +215,8 @@ public class AssociationTreeChildPagingTests : TestBase
             .And.Contain($"ckRoleId='{Role}'")
             .And.Contain("direction='Inbound'")
             .And.Contain($"targetTypeId='{MachineRtCkId}'")
-            .And.Contain("skip=100");
+            .And.Contain("skip=100")
+            .And.Contain($"tenantId='{DefaultTestTenantId}'", "the call must also work on the tenantless endpoint");
 
         // Depth 1 nodes loaded their children (depth 2): 3 each, no more.
         var child = root.Children![0];

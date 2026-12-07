@@ -1605,7 +1605,7 @@ public sealed class RuntimeEntityCrudTools
             {
                 TargetCkTypeId = targetRtCkTypeId.ToString(),
                 Paging = childPaging.ToChildInfo(returned, childResults.TotalCount, parentCkTypeId.ToString(),
-                    parentRtId.ToString(), ckRoleId, direction.ToString(), targetRtCkTypeId.ToString())
+                    parentRtId.ToString(), ckRoleId, direction.ToString(), targetRtCkTypeId.ToString(), tenantId)
             });
         }
 

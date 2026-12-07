@@ -105,10 +105,11 @@ internal sealed class QueryPaging
 
     /// <summary>
     ///     The paging block of the children of one node of <c>get_association_tree</c> for one target type (AB#9101). Its
-    ///     hint names the <c>navigate_associations</c> call that returns the next page of exactly these children.
+    ///     hint names the <c>navigate_associations</c> call that returns the next page of exactly these children, with the
+    ///     resolved tenant, so the call also works on the tenantless endpoint.
     /// </summary>
     public QueryPagingInfo ToChildInfo(int returnedCount, long? totalCount, string parentCkTypeId, string parentRtId,
-        string ckRoleId, string direction, string targetCkTypeId)
+        string ckRoleId, string direction, string targetCkTypeId, string tenantId)
     {
         var info = ToInfo(returnedCount, totalCount);
         return new QueryPagingInfo
@@ -123,7 +124,8 @@ internal sealed class QueryPaging
             Hint = info.HasMore
                 ? $"More children of this node may exist. Fetch them with navigate_associations(ckTypeId='{parentCkTypeId}', " +
                   $"rtId='{parentRtId}', ckRoleId='{ckRoleId}', direction='{direction}', " +
-                  $"targetTypeId='{targetCkTypeId}', skip={info.NextSkip}, take={Take}) (maximum take {MaxTake})."
+                  $"targetTypeId='{targetCkTypeId}', skip={info.NextSkip}, take={Take}, tenantId='{tenantId}') " +
+                  $"(maximum take {MaxTake})."
                 : null
         };
     }
