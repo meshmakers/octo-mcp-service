@@ -140,7 +140,7 @@ The family-2/3 tools read the engine directly, so the asset-repo API guard again
   with `childTake <n> exceeds the maximum of <max>; fetch further children of a node with navigate_associations ...`).
   Every node whose children were loaded carries `childPaging`, one `AssociationChildPaging` (`targetCkTypeId` +
   `QueryPagingInfo`) per target type; its hint is built by `QueryPaging.ToChildInfo` and names the
-  `navigate_associations` call (node type and id, role, direction, target type, `skip = nextSkip`) that returns the next
+  `navigate_associations` call (node type and id, role, direction, target type, `skip = nextSkip`, the resolved `tenantId`) that returns the next
   page of exactly those children. `maxDepth` is between 0 and `DynamicTools:MaxAssociationTreeDepth` (default 5;
   `GetEffectiveMaxAssociationTreeDepth`), refused otherwise before any engine query. Tests:
   `Tools/AssociationTreeChildPagingTests`.

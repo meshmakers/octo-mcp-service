@@ -1349,7 +1349,7 @@ public sealed class RuntimeEntityCrudTools
         "role at most childTake children (default 100, maximum 1000 unless configured lower; a larger childTake is " +
         "refused). Every node whose children were loaded carries childPaging, one block per target type; when its " +
         "hasMore is true, fetch the remaining children of that node with navigate_associations (the hint names the " +
-        "call: the node's ckTypeId and rtId, this ckRoleId and direction, the targetTypeId, skip = nextSkip). maxDepth " +
+        "call: the node's ckTypeId and rtId, this ckRoleId and direction, the targetTypeId, skip = nextSkip and the resolved tenantId). maxDepth " +
         "is at most 5 (configurable); a larger value is refused; maxDepth 0 returns the roots only.")]
     public static async Task<AssociationTreeResponse> GetAssociationTree(
         McpServer server,
