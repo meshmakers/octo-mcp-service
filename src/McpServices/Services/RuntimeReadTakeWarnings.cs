@@ -6,8 +6,9 @@ namespace Meshmakers.Octo.Backend.McpServices.Services;
 /// <summary>
 ///     AB#8911: warnings (never errors) of <c>validate_pipeline_definition</c> for runtime-read nodes whose total the
 ///     mesh adapter's read cap may cut or, in mode Enforce, refuse: <c>GetRtEntitiesByType@1</c> (read by type, not by
-///     <c>ckInterfaceId</c>), <c>GetRtEntitiesByWellKnownName@1</c> and <c>GetQueryById@1</c> without <c>take</c> or with a
-///     <c>take</c> above the recommended page size. A definition with such a node stays valid and still deploys.
+///     <c>ckInterfaceId</c>) and <c>GetQueryById@1</c> without <c>take</c>, with a negative <c>take</c> (the cap counts it as
+///     no take) or with a <c>take</c> above the recommended page size. <c>GetRtEntitiesByWellKnownName@1</c> is not
+///     capped (its read is bounded by the names it resolves) and gets no warning. A definition with such a node stays valid and still deploys.
 /// </summary>
 public static class RuntimeReadTakeWarnings
 {
@@ -19,7 +20,7 @@ public static class RuntimeReadTakeWarnings
 
     private static readonly HashSet<string> CappedReadNodes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "GetRtEntitiesByType@1", "GetRtEntitiesByWellKnownName@1", "GetQueryById@1"
+        "GetRtEntitiesByType@1", "GetQueryById@1"
     };
 
     /// <summary>The warnings of a parsed definition, in document order, with the JSON pointer of each node.</summary>
@@ -93,6 +94,15 @@ public static class RuntimeReadTakeWarnings
                 $"{type} reads without take. The adapter reads the whole result today; an operator may cap it " +
                 $"(RuntimeReadGuard:DefaultTake) or refuse it (mode Enforce, RUNTIME_READ_UNBOUNDED). Set a take of at " +
                 $"most {RecommendedMaxTake} and page with skip."));
+            return;
+        }
+
+        if (take is JsonValue negative && negative.TryGetValue<long>(out var below) && below < 0)
+        {
+            warnings.Add(new PipelineDefinitionWarning(path, type, Code,
+                $"{type} reads with a negative take ({below.ToString(CultureInfo.InvariantCulture)}), which counts as " +
+                "no take: an operator may cap it (RuntimeReadGuard:DefaultTake) or refuse it (mode Enforce, " +
+                $"RUNTIME_READ_UNBOUNDED). Set a take of at most {RecommendedMaxTake} and page with skip."));
             return;
         }
 

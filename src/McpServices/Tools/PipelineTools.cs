@@ -577,8 +577,8 @@ public sealed class PipelineTools
         "(1,000,000 characters, 2,000 nodes, node lists nested 32 levels, 200,000 YAML nodes after aliases) is " +
         "refused with ErrorCode PIPELINE_DEFINITION_LIMIT_EXCEEDED instead of being evaluated. Errors holds at most " +
         "50 entries; TotalErrorCount has the full count and ErrorsTruncated is true when entries were left out. " +
-        "Warnings (never errors, the definition stays valid) name GetRtEntitiesByType@1, GetRtEntitiesByWellKnownName@1 " +
-        "and GetQueryById@1 nodes without take or with a take above 1000 (code RUNTIME_READ_WITHOUT_TAKE): the mesh " +
+        "Warnings (never errors, the definition stays valid) name GetRtEntitiesByType@1 and GetQueryById@1 nodes " +
+        "without take, with a negative take or with a take above 1000 (code RUNTIME_READ_WITHOUT_TAKE): the mesh " +
         "adapter's read cap may cut or refuse them; give them a take of at most 1000 and page with skip.")]
     public static async Task<ValidatePipelineDefinitionResponse> ValidatePipelineDefinition(
         McpServer server,

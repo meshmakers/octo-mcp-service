@@ -5,9 +5,9 @@
 ### Added
 
 - AB#8911 (Feature AB#8793): `validate_pipeline_definition` returns `Warnings` (at most 50, code
-  `RUNTIME_READ_WITHOUT_TAKE`, JSON pointer of the node) for `GetRtEntitiesByType@1` (not an interface read),
-  `GetRtEntitiesByWellKnownName@1` and `GetQueryById@1` without `take` or with a `take` above 1000, also nested in
-  control nodes. They never make a definition invalid and change nothing at deploy: the mesh adapter's new read cap
+  `RUNTIME_READ_WITHOUT_TAKE`, JSON pointer of the node) for `GetRtEntitiesByType@1` (not an interface read) and
+  `GetQueryById@1` without `take`, with a negative `take` or with a `take` above 1000, also nested in control nodes
+  (`GetRtEntitiesByWellKnownName@1` is not capped by the adapter and gets no warning). They never make a definition invalid and change nothing at deploy: the mesh adapter's new read cap
   (`RuntimeReadGuard:DefaultTake` / `MaxResultTake`, mode `Enforce`) may cut or refuse such reads once an operator
   switches it on. Tests: `RuntimeReadTakeWarningsTests`.
 

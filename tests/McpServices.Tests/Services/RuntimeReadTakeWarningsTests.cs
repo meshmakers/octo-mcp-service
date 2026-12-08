@@ -24,7 +24,8 @@ public class RuntimeReadTakeWarningsTests
                {"type":"GetQueryById@1","queryRtId":"x"}]}
             """);
 
-        warnings.Select(w => w.Path).Should().Equal("/transformations/0", "/transformations/1", "/transformations/2");
+        // GetRtEntitiesByWellKnownName@1 is never capped (bounded by its names), so it is not warned.
+        warnings.Select(w => w.Path).Should().Equal("/transformations/0", "/transformations/2");
         warnings.Should().OnlyContain(w => w.Code == "RUNTIME_READ_WITHOUT_TAKE");
         warnings[0].NodeType.Should().Be("GetRtEntitiesByType@1");
         warnings[0].Message.Should().Contain("without take").And.Contain("1000");
@@ -35,6 +36,7 @@ public class RuntimeReadTakeWarningsTests
     [InlineData(1001, 1)]
     [InlineData(50000, 1)]
     [InlineData(0, 0)]
+    [InlineData(-1, 1)]
     public void TakeAbovePageSize_IsWarned(int take, int expected)
     {
         Find($$"""{"transformations":[{"type":"GetRtEntitiesByType@1","ckTypeId":"Basic/Tree","take":{{take}}}]}""")
