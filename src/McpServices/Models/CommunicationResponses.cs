@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 
 namespace Meshmakers.Octo.Backend.McpServices.Models;
@@ -360,6 +361,13 @@ public class ValidatePipelineDefinitionResponse : CommunicationResponse
 
     /// <summary>True when <see cref="Errors" /> holds fewer entries than <see cref="TotalErrorCount" /> (AB#9731).</summary>
     public bool ErrorsTruncated { get; set; }
+
+    /// <summary>
+    ///     AB#8911: warnings that do not make the definition invalid (at most 50), e.g. <c>RUNTIME_READ_WITHOUT_TAKE</c>
+    ///     for a <c>GetRtEntitiesByType@1</c>, <c>GetRtEntitiesByWellKnownName@1</c> or <c>GetQueryById@1</c> without
+    ///     <c>take</c> or with a take above 1000, whose result the mesh adapter's read cap may cut or refuse.
+    /// </summary>
+    public List<PipelineDefinitionWarning> Warnings { get; set; } = new();
 }
 
 /// <summary>One validation error from <c>validate_pipeline_definition</c>.</summary>

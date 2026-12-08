@@ -576,7 +576,10 @@ public sealed class PipelineTools
         "failure. Read-only — never touches the adapter's deployed state. A definition above the size limits " +
         "(1,000,000 characters, 2,000 nodes, node lists nested 32 levels, 200,000 YAML nodes after aliases) is " +
         "refused with ErrorCode PIPELINE_DEFINITION_LIMIT_EXCEEDED instead of being evaluated. Errors holds at most " +
-        "50 entries; TotalErrorCount has the full count and ErrorsTruncated is true when entries were left out.")]
+        "50 entries; TotalErrorCount has the full count and ErrorsTruncated is true when entries were left out. " +
+        "Warnings (never errors, the definition stays valid) name GetRtEntitiesByType@1, GetRtEntitiesByWellKnownName@1 " +
+        "and GetQueryById@1 nodes without take or with a take above 1000 (code RUNTIME_READ_WITHOUT_TAKE): the mesh " +
+        "adapter's read cap may cut or refuse them; give them a take of at most 1000 and page with skip.")]
     public static async Task<ValidatePipelineDefinitionResponse> ValidatePipelineDefinition(
         McpServer server,
         [Description("Adapter runtime ID whose pipeline schema the definition is validated against.")]
@@ -744,6 +747,9 @@ public sealed class PipelineTools
         // 4. Node-count sanity (AB#9023): every node of the definition - triggers, transformations and the node lists
         //    nested in control nodes (ForEach, If, Switch cases, Group, ...) - not only a root nodes[] array.
         var nodeCount = CountPipelineNodes(definitionNode);
+        // 5. AB#8911: warnings, never errors - runtime-read nodes without take (or above the page size) that the mesh
+        //    adapter's read cap may cut or refuse. The definition stays valid and still deploys.
+        var warnings = RuntimeReadTakeWarnings.Find(definitionNode);
 
         return new ValidatePipelineDefinitionResponse
         {
@@ -753,10 +759,14 @@ public sealed class PipelineTools
             IsValid = outcome.IsValid,
             NodeCount = nodeCount,
             Errors = errors,
+            Warnings = warnings.Take(MaxReturnedValidationErrors).ToList(),
             TotalErrorCount = totalErrors,
             ErrorsTruncated = truncated,
             Message = outcome.IsValid
-                ? $"Definition is valid against the adapter's composite schema ({nodeCount} node(s))."
+                ? warnings.Count == 0
+                    ? $"Definition is valid against the adapter's composite schema ({nodeCount} node(s))."
+                    : $"Definition is valid against the adapter's composite schema ({nodeCount} node(s)); " +
+                      $"{warnings.Count} warning(s), see Warnings."
                 : truncated
                     ? $"Definition has {totalErrors} schema error(s); Errors lists the first {errors.Count} " +
                       "(ErrorsTruncated). Fix those and validate again."
