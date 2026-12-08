@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
@@ -151,7 +152,7 @@ internal static class AgentMandateFilter
             result.Tools = result.Tools.Where(t => visible.Contains(t.Name)).ToList();
             services?.GetService<ILoggerFactory>()?.CreateLogger(typeof(AgentMandateFilter).FullName!).LogInformation(
                 "Agent tool list: {Listed} of {Total} tools listed for the agent caller (client {ClientId}, run {RunId}, tenant {TenantId})",
-                result.Tools.Count, total, caller?.ClientId, caller?.RunId, caller?.TenantId);
+                result.Tools.Count, total, RtLoggableCaller.ClientName(caller?.ClientId), caller?.RunId, caller?.TenantId);
             return result;
         };
 
@@ -257,7 +258,7 @@ internal static class AgentMandateFilter
         return await systemContext.FindTenantRepositoryAsync(tenantId);
     }
 
-    private static void Log(IServiceProvider? services, McpCallerPrincipal? caller, string toolName,
+    internal static void Log(IServiceProvider? services, McpCallerPrincipal? caller, string toolName,
         AgentMandateDecision decision)
     {
         var logger = services?.GetService<ILoggerFactory>()?.CreateLogger(typeof(AgentMandateFilter).FullName!);
@@ -272,16 +273,16 @@ internal static class AgentMandateFilter
         if (decision.Allowed)
         {
             logger.LogInformation(
-                "Agent mandate check: allowed tool {Tool} for agent {Agent} (agent client {AgentClientId}, presenting client {PresentingClientId}, user {UserId}, run {RunId}, tenant {TenantId})",
-                toolName, decision.AgentName, agentClient, caller?.ClientId, caller?.UserSubjectId, caller?.RunId,
-                caller?.TenantId);
+                "Agent mandate check: allowed tool {Tool} for agent {Agent} (agent client {AgentClientId}, presenting client {PresentingClientId}, on behalf of a user {OnBehalfOfUser}, run {RunId}, tenant {TenantId})",
+                toolName, decision.AgentName, RtLoggableCaller.ClientName(agentClient), RtLoggableCaller.ClientName(caller?.ClientId), caller?.IsUserPrincipal == true,
+                caller?.RunId, caller?.TenantId);
         }
         else
         {
             logger.LogWarning(
-                "Agent mandate check: refused tool {Tool} with {Code} for agent {Agent} (agent client {AgentClientId}, presenting client {PresentingClientId}, user {UserId}, run {RunId}, tenant {TenantId})",
-                toolName, decision.Code, decision.AgentName, agentClient, caller?.ClientId, caller?.UserSubjectId,
-                caller?.RunId, caller?.TenantId);
+                "Agent mandate check: refused tool {Tool} with {Code} for agent {Agent} (agent client {AgentClientId}, presenting client {PresentingClientId}, on behalf of a user {OnBehalfOfUser}, run {RunId}, tenant {TenantId})",
+                toolName, decision.Code, decision.AgentName, RtLoggableCaller.ClientName(agentClient), RtLoggableCaller.ClientName(caller?.ClientId),
+                caller?.IsUserPrincipal == true, caller?.RunId, caller?.TenantId);
         }
     }
 
@@ -291,14 +292,15 @@ internal static class AgentMandateFilter
     internal static string? AgentClientOf(McpCallerPrincipal? caller, AgentMandateDecision decision) =>
         decision.AgentClientId ?? (caller?.Actors is [var actor] ? actor : caller?.ClientId);
 
-    private static void LogPinned(IServiceProvider? services, McpCallerPrincipal? caller, string toolName,
+    internal static void LogPinned(IServiceProvider? services, McpCallerPrincipal? caller, string toolName,
         CallToolResult result)
     {
         var logger = services?.GetService<ILoggerFactory>()?.CreateLogger(typeof(AgentMandateFilter).FullName!);
         var (succeeded, _) = AgentProposalFlow.Outcome(result);
         logger?.Log(succeeded ? LogLevel.Information : LogLevel.Warning,
-            "Confirmed proposal {ProposalBinding}: tool {Tool} {Outcome} for user {UserId} through agent client {AgentClientId} (presenting client {PresentingClientId}, tenant {TenantId})",
-            caller?.ProposalBinding, toolName, succeeded ? "executed" : "refused", caller?.UserSubjectId,
-            caller?.Actors is [var actor] ? actor : null, caller?.ClientId, caller?.TenantId);
+            "Confirmed proposal {ProposalBinding}: tool {Tool} {Outcome} on behalf of a user {OnBehalfOfUser} through agent client {AgentClientId} (presenting client {PresentingClientId}, tenant {TenantId})",
+            caller?.ProposalBinding, toolName, succeeded ? "executed" : "refused", caller?.IsUserPrincipal == true,
+            RtLoggableCaller.ClientName(caller?.Actors is [var actor] ? actor : null),
+            RtLoggableCaller.ClientName(caller?.ClientId), caller?.TenantId);
     }
 }

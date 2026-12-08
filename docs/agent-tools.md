@@ -215,7 +215,8 @@ issues sub = user, `act` = agent, roles = agent ∩ user recomputed at the excha
 
 A refusal is an error result (`isError: true`) whose text is JSON: `isSuccess` false, `errorCode`, `errorMessage` (the
 reason), `tool`, `agent`. The tool does not run. Each decision about an agent caller is logged: tool, agent, the agent's
-own client (`client_id`, or `act` for a delegated token), the presenting client apart from it, user, run, tenant and code;
+own client (`client_id`, or `act` for a delegated token), the presenting client apart from it, whether it acts on behalf
+of a user (never the user's `sub`), run, tenant and code;
 refusals at Warning; no token content or arguments.
 
 ## Proposals of interactive runs and confirm tokens (AB#8480)

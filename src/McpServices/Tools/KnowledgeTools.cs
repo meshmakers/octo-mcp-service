@@ -906,7 +906,9 @@ public static class KnowledgeTools
 
         var ckCache = server.Services!.GetRequiredService<ICkCacheService>();
         var protector = server.Services!.GetService<ISecretAttributeProtector>();
-        var context = new ContentGuardContext(ctx.TenantId!, ctx.Author!, operation,
+        // AB#10636: the guard's log lines name the caller's client, never the author's sub.
+        var context = new ContentGuardContext(ctx.TenantId!,
+            McpCallerPrincipal.FromServer(server)?.LogName ?? "unknown caller", operation,
             token => TenantSecretFingerprints.ReadAsync(ctx.Repo, session, ckCache, protector, token));
         var fields = KnowledgePages.GuardFields(content, slug).Concat(extraFields.Where(f => f.Text != null)).ToList();
         var result = await guard.CheckAsync(context, fields, ct);

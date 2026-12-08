@@ -647,6 +647,21 @@ public class KnowledgeToolsTests : TestBase
             .Should().Be("wiki-prompt-structured");
     }
 
+    [Fact]
+    public async Task ContentGuard_CallerOfThePageWrite_IsTheClient_NeverTheSubject()
+    {
+        // AB#10636: the guard logs ContentGuardContext.Caller on a refusal; it never carries the author's sub.
+        var guard = new CapturingContentGuard(new ContentGuard(NullLogger<ContentGuard>.Instance));
+        TestServiceProvider.RegisterService<IContentGuard>(guard);
+
+        await KnowledgeTools.KnowledgeUpsertPage(MockServer.Object, "page-guard", "Page",
+            [new KnowledgeSectionDto { Heading = "Summary", SectionContent = "harmless" }], [], cancellationToken: Ct);
+
+        guard.Contexts.Should().NotBeEmpty();
+        guard.Contexts.Should().OnlyContain(c => !c.Caller.Contains(DefaultCallerSubjectId, StringComparison.Ordinal)
+                                                 && c.Caller.Contains("client 'none'", StringComparison.Ordinal));
+    }
+
     public enum Caller
     {
         User,
