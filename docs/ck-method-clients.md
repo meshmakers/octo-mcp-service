@@ -51,6 +51,13 @@ cache), never uses a service identity and never retries with another token. It m
   `AssetClientContext.TryBuildAsync(server, tenantId, withTenantClient: true)` builds the tenant GraphQL client with the
   tenant-aware token (no fallback to the home token; a client for another tenant than the admitted one is refused) and
   `DynamicCkMethodClient` (a `CkMethodClientBase`) sends it.
+- **Method id.** `CkMethodInvocationPlanner.FindMethod` takes the key the type declares (`Book-1`), the qualified id
+  (`Model/Type.Book-1`, as error texts and GraphQL descriptions name it) or a short id without version (`Book`). A short
+  id resolves to the one declared version of that name (`Book` → `Book-1`); when the type declares several (`Book-1` and
+  `Book-2`) the call is refused before any call with the list of versions (`... is ambiguous: the type declares the
+  versions Book-1, Book-2. Pass the method id with its version, e.g. 'Book-2'.`), never resolved to one the caller did
+  not choose. A declared key wins over the short-id rule (a type that declares `Book` gets `Book`); the match is
+  case-sensitive, and a versioned id the type does not declare (`Book-2`) is not resolved to another version.
 - **Document.** The same mutation the generated SDK clients send:
   `mutation <Type><Method>($rtId: OctoObjectId!, $input: <DeclaringType><Method>MethodInput[!], $idempotencyKey: String)
   { runtime { <type>s { <method>(rtId, input, idempotencyKey) { invocationId result {…} } } } }` (`operation {…}` for an
@@ -62,7 +69,8 @@ cache), never uses a service identity and never retries with another token. It m
   declaring type starts with `System` in any case, also when a custom type inherits it or another spelling resolves to it
   — those methods have dedicated tools with their own risk class and confirm gate), a method of a knowledge page type or
   a type derived from one (`KnowledgeWriteRefusal.ProtectedTypes`: knowledge pages are written only by the knowledge
-  tools), a method with a `sensitive` result or a `sensitive` parameter, an abstract or unknown type, an unknown method id (the type's key, e.g. `Book` / `Book-2`, or the qualified id), a
+  tools), a method with a `sensitive` result or a `sensitive` parameter, an abstract or unknown type, an unknown method id (neither the type's key, e.g. `Book-1`, the qualified id nor a short id of one declared version),
+  an ambiguous short id (`Book` when the type declares `Book-1` and `Book-2`), a
   missing `rtId` for an instance method or an `rtId` for a static method, parameters for a method without parameters,
   parameters that are not one JSON object, nest deeper than 32 or exceed 256 KiB of UTF-8, an `rtId` that is not 24
   hexadecimal characters, an idempotency key outside 1 to 128 characters.
@@ -83,7 +91,9 @@ cache), never uses a service identity and never retries with another token. It m
   document and variables, asynchronous and record results, and one test per abuse case (other tenant, method without
   rights, undeclared method, oversized and malformed parameters, injection into the document, System methods in any case,
   inherited or resolved through another spelling, knowledge page types, sensitive result or parameter, unauthenticated
-  caller, undeclared codes, unresolvable definition).
+  caller, undeclared codes, unresolvable definition), and the method ids on a type whose ids carry a version (`Book-1`):
+  short id resolved to the single version, short id with two versions refused naming both, versioned and qualified ids
+  unchanged.
 ### Identity wave 2: every identity write tool
 
 Since System.Identity 3.8 every identity write tool of groups, roles, clients (create, update, delete, roles, groups,

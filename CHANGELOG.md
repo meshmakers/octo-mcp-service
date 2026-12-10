@@ -13,6 +13,10 @@
 
 ### Fixed
 
+- AB#9633: `invoke_ck_method` accepts the short method id its description promises. A method id without version
+  (`Book`) resolves to the one version the type declares (`Book-1`); when the type declares several (`Book-1` and
+  `Book-2`) the call is refused before any call, naming the versions. Declared keys and qualified ids resolve as before.
+  Tests: `CkMethodToolsTests` (`ShortMethodId_*`, `VersionedAndQualifiedMethodIds_ResolveAsBefore`).
 - AB#10636 Fix (security): the agent mandate lines and the confirmed-proposal line say whether the call is on behalf of a
   user instead of naming the user's subject (`sub`), and name the agent and presenting clients through the engine's
   `RtLoggableCaller` (sanitized, `none` when missing). The content guard's lines name the caller as

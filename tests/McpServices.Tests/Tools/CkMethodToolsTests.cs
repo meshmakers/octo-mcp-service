@@ -36,6 +36,13 @@ public class CkMethodToolsTests : ToolTestBase
         "$idempotencyKey: String) { runtime { sampleBookingResources { book(rtId: $rtId, input: $input, " +
         "idempotencyKey: $idempotencyKey) { invocationId result } } } }";
 
+    private const string RoomTypeId = "Sample.Booking-1.0.0/Room-1";
+
+    private const string ExpectedRoomBookDocument =
+        "mutation SampleBookingRoomBook($rtId: OctoObjectId!, $input: SampleBookingRoomBookMethodInput!, " +
+        "$idempotencyKey: String) { runtime { sampleBookingRooms { book(rtId: $rtId, input: $input, " +
+        "idempotencyKey: $idempotencyKey) { invocationId result } } } }";
+
     private readonly Dictionary<string, CkTypeGraph> _types = new(StringComparer.Ordinal);
 
     public CkMethodToolsTests()
@@ -219,6 +226,66 @@ public class CkMethodToolsTests : ToolTestBase
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage);
         CkMethods.Requests.Should().ContainSingle().Which.Query.Should().Be(ExpectedBookDocument);
+    }
+
+    // ── Short method id without version (the method ids of a CK model carry a version: Book-1) ───
+
+    [Fact]
+    public async Task ShortMethodId_ResolvesToTheSingleDeclaredVersion()
+    {
+        GivenTypes(RoomType());
+
+        var result = await CkMethodTools.InvokeCkMethod(MockServer.Object, RoomTypeId, "Book", TargetId,
+            "{\"slotStartUtc\":\"x\"}");
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.MethodId.Should().Be("Sample.Booking/Room.Book-1");
+        CkMethods.Requests.Should().ContainSingle().Which.Query.Should().Be(ExpectedRoomBookDocument);
+    }
+
+    [Theory]
+    [InlineData("Book-1")]
+    [InlineData("Sample.Booking/Room.Book-1")]
+    public async Task VersionedAndQualifiedMethodIds_ResolveAsBefore(string methodId)
+    {
+        GivenTypes(RoomType());
+
+        var result = await CkMethodTools.InvokeCkMethod(MockServer.Object, RoomTypeId, methodId, TargetId,
+            "{\"slotStartUtc\":\"x\"}");
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.MethodId.Should().Be("Sample.Booking/Room.Book-1");
+        CkMethods.Requests.Should().ContainSingle().Which.Query.Should().Be(ExpectedRoomBookDocument);
+    }
+
+    [Fact]
+    public async Task ShortMethodIdWithSeveralVersions_IsRefused_NamingTheVersions_WithoutCall()
+    {
+        GivenTypes(RoomType());
+
+        var result = await CkMethodTools.InvokeCkMethod(MockServer.Object, RoomTypeId, "Move");
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("Method id 'Move'").And.Contain("is ambiguous")
+            .And.Contain("declares the versions Move-1, Move-2").And.Contain("e.g. 'Move-2'");
+        AssertNoCall();
+    }
+
+    [Theory]
+    [InlineData("Book-2")]
+    [InlineData("book")]
+    [InlineData("Book-")]
+    [InlineData("Sample.Booking/Room.Book")]
+    public async Task ShortOrVersionedMethodIdTheTypeDoesNotDeclare_IsRefused_WithoutCall(string methodId)
+    {
+        GivenTypes(RoomType());
+
+        var result = await CkMethodTools.InvokeCkMethod(MockServer.Object, RoomTypeId, methodId, TargetId);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("has no method")
+            .And.Contain("Methods of the type: Book-1, Move-1, Move-2");
+        AssertNoCall();
     }
 
     [Fact]
@@ -750,6 +817,17 @@ public class CkMethodToolsTests : ToolTestBase
                 MethodId = "IssueKey", Kind = CkMethodKindDto.Instance,
                 Result = new CkMethodResultDto { ValueType = AttributeValueTypesDto.String, Sensitive = true }
             }));
+
+    /// <summary>A type whose method ids carry their version, as a compiled CK model declares them.</summary>
+    private static CkTypeGraph RoomType()
+    {
+        var book = BookMethod();
+        book.MethodId = "Book-1";
+        return Type(RoomTypeId, isAbstract: false,
+            (RoomTypeId, book),
+            (RoomTypeId, StaticMethod("Move-2")),
+            (RoomTypeId, StaticMethod("Move-1")));
+    }
 
     private static CkMethodDto BookMethod() => new()
     {
