@@ -288,6 +288,33 @@ public class CkMethodToolsTests : ToolTestBase
         AssertNoCall();
     }
 
+    /// <summary>
+    ///     A short id gets the same refusals as the versioned id it resolves to: the System and sensitive-result checks
+    ///     run on the resolved method, after resolution. Pins that order.
+    /// </summary>
+    [Theory]
+    [InlineData("ResetPassword", "System model")]
+    [InlineData("IssueKey", "sensitive result")]
+    public async Task ShortMethodIdThatResolvesToARefusedMethod_IsRefused_WithoutCall(string shortMethodId,
+        string refusal)
+    {
+        const string personTypeId = "Acme.People-1.0.0/Person-1";
+        GivenTypes(Type(personTypeId, isAbstract: false,
+            ("System.Identity-3.8.0/User-1", StaticMethod("ResetPassword-1")),
+            (personTypeId, new CkMethodDto
+            {
+                MethodId = "IssueKey-1", Kind = CkMethodKindDto.Instance,
+                Result = new CkMethodResultDto { ValueType = AttributeValueTypesDto.String, Sensitive = true }
+            })));
+
+        var result = await CkMethodTools.InvokeCkMethod(MockServer.Object, "Acme.People/Person-1", shortMethodId,
+            shortMethodId == "IssueKey" ? TargetId : null);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain(refusal).And.NotContain("has no method");
+        AssertNoCall();
+    }
+
     [Fact]
     public void Tool_IsClassifiedMediumRisk()
     {
