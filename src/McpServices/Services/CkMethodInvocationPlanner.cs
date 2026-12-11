@@ -118,7 +118,15 @@ internal static partial class CkMethodInvocationPlanner
                 $"CK type '{rtTypeId.SemanticVersionedFullName}' is abstract and has no method fields; call the method on a concrete type.");
         }
 
-        var method = FindMethod(type, methodId.Trim());
+        var (method, ambiguousVersions) = FindMethod(type, methodId.Trim());
+        if (ambiguousVersions != null)
+        {
+            return (null,
+                $"Method id '{Shorten(methodId)}' of CK type '{rtTypeId.SemanticVersionedFullName}' is ambiguous: the type " +
+                $"declares the versions {string.Join(", ", ambiguousVersions)}. Pass the method id with its version, e.g. " +
+                $"'{ambiguousVersions[^1]}'.");
+        }
+
         if (method == null)
         {
             var available = type.AllMethods.Keys.OrderBy(k => k, StringComparer.Ordinal).Take(20).ToList();
@@ -244,18 +252,57 @@ internal static partial class CkMethodInvocationPlanner
     internal static bool IsSystemModel(string? modelName) =>
         modelName == null || modelName.StartsWith("System", StringComparison.OrdinalIgnoreCase);
 
-    private static CkMethodGraph? FindMethod(CkTypeGraph type, string methodId)
+    /// <summary>
+    ///     Finds the method by the declared key (<c>Book-1</c>), the qualified id (<c>Model/Type.Book-1</c>) or the short
+    ///     id without version (<c>Book</c>). A short id resolves to the one declared version of that name; when the
+    ///     type declares several (<c>Book-1</c> and <c>Book-2</c>) it resolves to none and the versions are returned, so
+    ///     the caller is refused instead of being given a version it did not choose.
+    /// </summary>
+    internal static (CkMethodGraph? Method, IReadOnlyList<string>? AmbiguousVersions) FindMethod(CkTypeGraph type,
+        string methodId)
     {
         if (type.AllMethods.TryGetValue(methodId, out var exact))
         {
-            return exact;
+            return (exact, null);
         }
 
         // A qualified id ("Model/Type.Method") of a method of this type, as the error texts and GraphQL descriptions
         // name it.
-        return type.AllMethods.Values.FirstOrDefault(m =>
+        var qualified = type.AllMethods.Values.FirstOrDefault(m =>
             string.Equals(m.QualifiedMethodId, methodId, StringComparison.Ordinal));
+        if (qualified != null || HasVersion(methodId))
+        {
+            return (qualified, null);
+        }
+
+        var versions = type.AllMethods
+            .Where(m => HasVersion(m.Key) && string.Equals(VersionlessName(m.Key), methodId, StringComparison.Ordinal))
+            .OrderBy(m => MethodVersion(m.Key))
+            .ToList();
+        return versions.Count switch
+        {
+            0 => (null, null),
+            1 => (versions[0].Value, null),
+            _ => (null, versions.Select(m => m.Key).ToList())
+        };
     }
+
+    /// <summary>
+    ///     A method id carries a version when it ends with <c>-</c> and a number (<c>Book-1</c>), the same rule as
+    ///     <see cref="CkMethodIds.MethodClassName" />.
+    /// </summary>
+    private static bool HasVersion(string methodId) => MethodVersion(methodId) != null;
+
+    private static uint? MethodVersion(string methodId)
+    {
+        var index = methodId.LastIndexOf('-');
+        return index > 0 && uint.TryParse(methodId.AsSpan(index + 1), System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var version)
+            ? version
+            : null;
+    }
+
+    private static string VersionlessName(string methodId) => methodId[..methodId.LastIndexOf('-')];
 
     private static string Selection(ICkCacheService cache, string tenantId, AttributeValueTypesDto valueType,
         CkId<CkRecordId>? recordId, int depth)

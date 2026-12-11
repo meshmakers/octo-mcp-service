@@ -55,7 +55,7 @@ public static class CkMethodTools
         McpServer server,
         [Description("Concrete CK type the method is called on, e.g. 'Sample.Booking-1.0.0/Resource-1' or the runtime id 'Sample.Booking/Resource-1'.")]
         string ckTypeId,
-        [Description("Method id as the type declares it, e.g. 'Book' or 'Book-1', or the qualified id 'Model/Type.Method'.")]
+        [Description("Method id as the type declares it, e.g. 'Book-1', or the qualified id 'Model/Type.Book-1'. A short id without version ('Book') resolves to the one declared version; when the type declares several (Book-1 and Book-2) the call is refused with the list of versions.")]
         string methodId,
         [Description("Runtime id (24 hexadecimal characters) of the target entity. Required for an instance method, not allowed for a static method.")]
         string? rtId = null,
