@@ -12,6 +12,20 @@
   knowledge pages (no generic person write any more); nothing changes in the tools' own write path. Tests:
   `KnowledgeToolsTests` (`UpsertSearchAndGet_AgentKnowledgeKind_RoundTripsAndFilters`, `Search_UnknownKind_KeepsTheError`).
 
+- AB#10850 (Feature AB#10091): knowledge read log. Every successful `knowledge_get` records one
+  `System.Ai/KnowledgePageRead` per page, session and caller (last read time, read count; System.Ai 4.23.0) on the
+  knowledge write channel. The owner is the caller's subject from the token; session id, agent type and run target come
+  from the headers `X-Octo-Agent-Session-Id`, `X-Octo-Agent-Type` and `X-Octo-Agent-Run-Target` only when they match their
+  patterns. A failure to record never fails the read. Studio shows the reads as "Used by" and "Knowledge read".
+- AB#10855 (Feature AB#10091): `knowledge_check_content` runs the content guard of the knowledge write tools over a text
+  without writing (used by the AI service for knowledge page proposals; one pattern list).
+
+### Changed
+
+- AB#10849: the Verified refusal of `knowledge_set_status` and the tool descriptions name octo-cli
+  `SetKnowledgePageStatus` without `-tid` (it works on the tenant of its context) and the role `KnowledgeCurator`; a
+  generic GraphQL write of a page is no longer offered (System.Ai 4.23.0 refuses it).
+
 - AB#8911 (Feature AB#8793): `validate_pipeline_definition` returns `Warnings` (at most 50, code
   `RUNTIME_READ_WITHOUT_TAKE`, JSON pointer of the node) for `GetRtEntitiesByType@1` (not an interface read) and
   `GetQueryById@1` without `take`, with a negative `take` or with a `take` above 1000, also nested in control nodes

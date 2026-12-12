@@ -101,8 +101,8 @@ Rules a later change must keep:
   (and above `DismissedBlueprintVersion`) is pending, the newest is reported. A tenant version without `BaseVersion`
   (written before 4.11.0) ends its chain - the safe direction (a finding a person adopts or dismisses), never a silent
   loss. `FindAsync` reads the chains step by step in batches; a chain longer than `MaxChainRounds` sets `Truncated`.
-  octo-cli `SetKnowledgePageStatus` writes versions without `BaseVersion` (a person's verify then ends the chain - a
-  finding, not a loss).
+  octo-cli `SetKnowledgePageStatus` before AB#10849 wrote versions without `BaseVersion` (a person's verify then ends the
+  chain - a finding, not a loss); the curator endpoint of the AI service records `BaseVersion`.
 - **The adopt writes no version** and copies the status of the seeded version, so the page stays "unedited" for the next
   blueprint update. It only ever adopts for a page whose current version is a Blueprint version; there is no parameter to
   pick a page or a status. Never set Verified on anything else.

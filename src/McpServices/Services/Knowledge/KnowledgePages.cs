@@ -481,7 +481,7 @@ internal static class KnowledgePages
 
     private static string? NullIfEmpty(string value) => string.IsNullOrEmpty(value) ? null : value;
 
-    private static int ToInt(object? value) => value switch
+    internal static int ToInt(object? value) => value switch
     {
         null => 0,
         int i => i,

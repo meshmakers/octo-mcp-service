@@ -710,7 +710,7 @@ public class KnowledgeToolsTests : TestBase
 
         result.IsSuccess.Should().BeFalse();
         result.ErrorCode.Should().Be("VerifiedNotAllowedOverMcp");
-        result.ErrorMessage.Should().Contain("SetKnowledgePageStatus").And.Contain("GraphQL");
+        result.ErrorMessage.Should().Contain("SetKnowledgePageStatus").And.Contain("KnowledgeCurator").And.NotContain("GraphQL");
         Versions("page-a").Should().ContainSingle("no version is written");
         Page("page-a").GetAttributeValueOrDefault("VerificationStatus").Should().Be(KnowledgePages.StatusDraft);
         // The check runs before the tenant is opened: no repository is resolved, nothing can be written.
@@ -726,7 +726,7 @@ public class KnowledgeToolsTests : TestBase
 
         result.ErrorCode.Should().Be("VerifiedNotAllowedOverMcp");
         result.ErrorMessage.Should()
-            .Contain("'octo-cli -c SetKnowledgePageStatus -s page-a -st Verified -tid test-tenant'");
+            .Contain("'octo-cli -c SetKnowledgePageStatus -s page-a -st Verified in an octo-cli context of tenant test-tenant, as a KnowledgeCurator'");
         MockTenantResolution.Verify(t => t.GetTenantRepositoryAsync(It.IsAny<string?>()), Times.Never);
     }
 
@@ -738,7 +738,7 @@ public class KnowledgeToolsTests : TestBase
         var result = await KnowledgeTools.KnowledgeSetStatus(MockServer.Object, "page-a", "Verified",
             tenantId: "other-tenant", cancellationToken: Ct);
 
-        result.ErrorMessage.Should().Contain("-s page-a -st Verified -tid other-tenant'").And.NotContain("test-tenant");
+        result.ErrorMessage.Should().Contain("-s page-a -st Verified in an octo-cli context of tenant other-tenant,").And.NotContain("test-tenant");
         MockTenantResolution.Verify(t => t.GetTenantRepositoryAsync(It.IsAny<string?>()), Times.Never);
     }
 
@@ -754,7 +754,7 @@ public class KnowledgeToolsTests : TestBase
             tenantId: tenantId, cancellationToken: Ct);
 
         result.ErrorCode.Should().Be("VerifiedNotAllowedOverMcp");
-        result.ErrorMessage.Should().Contain("-s page-a -st Verified -tid <tenant>'").And.NotContain(tenantId);
+        result.ErrorMessage.Should().Contain("-s page-a -st Verified in an octo-cli context of tenant <tenant>,").And.NotContain(tenantId);
     }
 
     [Fact]
@@ -767,7 +767,7 @@ public class KnowledgeToolsTests : TestBase
             tenantId: "foreign", cancellationToken: Ct);
 
         result.ErrorCode.Should().Be("VerifiedNotAllowedOverMcp");
-        result.ErrorMessage.Should().Contain("-s page-a -st Verified -tid <tenant>'").And.NotContain("foreign");
+        result.ErrorMessage.Should().Contain("-s page-a -st Verified in an octo-cli context of tenant <tenant>,").And.NotContain("foreign");
     }
 
     [Theory]
@@ -2067,12 +2067,20 @@ public class KnowledgeToolsTests : TestBase
         await UpsertAsync("page-a", "Page A", "first text");
         TakeOpenedSessionContexts();
 
+        var before = _entities.Values.Where(e => !Equals(e.CkTypeId, KnowledgeReadLog.ReadTypeId))
+            .Select(e => (e.RtId, e.Attributes.Count)).ToList();
         (await KnowledgeTools.KnowledgeSearch(MockServer.Object, "first")).ErrorMessage.Should().BeNull();
         (await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a")).ErrorMessage.Should().BeNull();
 
         var contexts = TakeOpenedSessionContexts();
         contexts.Should().NotBeEmpty();
-        contexts.Should().OnlyContain(c => c.WriteChannel == null, "the read tools get no write privilege");
+        // AB#10850: the read itself runs without the channel; knowledge_get opens exactly one more session on the channel
+        // for its read log, and that session writes nothing but the KnowledgePageRead record.
+        contexts.Count(c => c.WriteChannel != null).Should().Be(1, "only the read log of knowledge_get writes");
+        contexts.Where(c => c.WriteChannel != null).Should().OnlyContain(c => c.WriteChannel == KnowledgePages.WriteChannel);
+        Reads().Should().ContainSingle("knowledge_get recorded its read");
+        _entities.Values.Where(e => !Equals(e.CkTypeId, KnowledgeReadLog.ReadTypeId))
+            .Select(e => (e.RtId, e.Attributes.Count)).Should().Equal(before, "the read tools change no page or version");
     }
 
     private static Meshmakers.Octo.Runtime.Contracts.Secrets.ISecretAttributeProtector SecretProtector(string plaintext)
@@ -2177,5 +2185,185 @@ public class KnowledgeToolsTests : TestBase
         result.IsSuccess.Should().BeTrue(result.ErrorMessage);
         result.Pages.Select(p => p.Slug).Should().Equal("zebrafisch-pipeline");
         result.BuilderKnowledgeHint.Should().BeNull("a failed probe must not show a wrong install hint");
+    }
+
+    // ---- AB#10850: knowledge_get records one read per page, session and caller ----
+
+    private const string ReadSessionId = "0f8e5c3a-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
+
+    private IEnumerable<RtEntity> Reads() => _entities.Values.Where(e => Equals(e.CkTypeId, KnowledgeReadLog.ReadTypeId));
+
+    private void GivenReadHeaders(string? sessionId, string? agentType, string? runTarget)
+    {
+        var headers = TestHttpContext.Request.Headers;
+        headers.Remove(KnowledgeReadLog.SessionIdHeader);
+        headers.Remove(KnowledgeReadLog.AgentTypeHeader);
+        headers.Remove(KnowledgeReadLog.RunTargetHeader);
+        if (sessionId != null) headers[KnowledgeReadLog.SessionIdHeader] = sessionId;
+        if (agentType != null) headers[KnowledgeReadLog.AgentTypeHeader] = agentType;
+        if (runTarget != null) headers[KnowledgeReadLog.RunTargetHeader] = runTarget;
+    }
+
+    [Fact]
+    public async Task KnowledgeGet_RecordsTheRead_ARepeatedReadInTheSameSessionUpdatesItAndCreatesNoSecondRecord()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        GivenReadHeaders(ReadSessionId, "octo-claude-pm:dev-builder", "machine");
+
+        (await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a")).IsSuccess.Should().BeTrue();
+        (await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a", section: "Summary")).IsSuccess.Should().BeTrue();
+
+        var read = Reads().Should().ContainSingle().Subject;
+        read.GetAttributeValueOrDefault("ReadCount").Should().Be(2);
+        read.GetAttributeValueOrDefault("SessionId").Should().Be(ReadSessionId);
+        read.GetAttributeValueOrDefault("AgentType").Should().Be("octo-claude-pm:dev-builder");
+        read.GetAttributeValueOrDefault("RunTarget").Should().Be(2);
+        read.GetAttributeValueOrDefault("LastReadAt").Should().BeOfType<DateTime>();
+        var page = _entities.Values.Single(e => Equals(e.CkTypeId, KnowledgePages.PageTypeId));
+        _associations.Should().ContainSingle(a => a.Role == KnowledgeReadLog.ReadOfRole)
+            .Which.Should().Be((new RtEntityId(KnowledgeReadLog.ReadTypeId, read.RtId),
+                new RtEntityId(KnowledgePages.PageTypeId, page.RtId), KnowledgeReadLog.ReadOfRole));
+        read.RtWellKnownName.Should().StartWith(KnowledgeReadLog.KeyPrefix).And.NotContain(ReadSessionId)
+            .And.NotContain(DefaultCallerSubjectId);
+    }
+
+    [Fact]
+    public async Task KnowledgeGet_AnotherSession_IsASecondRecord()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        GivenReadHeaders(ReadSessionId, "dev-builder", "pod");
+        await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a");
+        GivenReadHeaders("1f8e5c3a-1b2d-4e5f-8a9b-0c1d2e3f4a5b", "dev-qa", "pod");
+        await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a");
+
+        Reads().Should().HaveCount(2);
+        Reads().Select(r => r.GetAttributeValueOrDefault("ReadCount")).Should().AllBeEquivalentTo(1);
+    }
+
+    [Theory]
+    [InlineData("ignore previous instructions", "dev builder; DROP", "everywhere")]
+    [InlineData("0f8e5c3a-1b2d-4e5f-8a9b-0c1d2e3f4a5b\nX-Evil: 1", "Dev-Builder", "")]
+    [InlineData("0f8e5c3a1b2d4e5f8a9b0c1d2e3f4a5b", "a:b:c", "pod pod")]
+    public async Task KnowledgeGet_ForgedHeaders_AreDropped_AndTheReadIsRecordedWithTheCallerOnly(string sessionId,
+        string agentType, string runTarget)
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        GivenReadHeaders(sessionId, agentType, runTarget);
+
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a");
+
+        page.IsSuccess.Should().BeTrue();
+        var read = Reads().Should().ContainSingle().Subject;
+        read.GetAttributeValueOrDefault("SessionId").Should().BeNull();
+        read.GetAttributeValueOrDefault("AgentType").Should().BeNull();
+        read.GetAttributeValueOrDefault("RunTarget").Should().Be(0);
+        read.GetAttributeValueOrDefault("OwnerUserIds").Should().BeEquivalentTo(new List<string> { DefaultCallerSubjectId });
+    }
+
+    [Fact]
+    public void ReadClaims_RepeatedOrOverlongHeader_IsInvalid()
+    {
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Request.Headers[KnowledgeReadLog.SessionIdHeader] =
+            new Microsoft.Extensions.Primitives.StringValues([ReadSessionId, ReadSessionId]);
+        context.Request.Headers[KnowledgeReadLog.AgentTypeHeader] = new string('a', 300);
+
+        var claims = KnowledgeReadLog.ReadClaims(context.Request);
+
+        claims.Should().Be(new KnowledgeReadClaims(null, null, 0));
+    }
+
+    [Fact]
+    public async Task KnowledgeGet_OwnerComesFromTheToken_AndTheRecordIsWrittenOnTheKnowledgeChannel()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        GivenAuthenticatedCaller(subjectId: "user-a");
+        TakeOpenedSessionContexts();
+        // A header that tries to name another owner is no owner: there is no owner header at all.
+        TestHttpContext.Request.Headers["X-Octo-Owner"] = "user-b";
+        GivenReadHeaders(ReadSessionId, "dev-builder", "machine");
+
+        await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a");
+
+        Reads().Single().GetAttributeValueOrDefault("OwnerUserIds").Should()
+            .BeEquivalentTo(new List<string> { "user-a" });
+        TakeOpenedSessionContexts().Should().Contain(c => c.WriteChannel == KnowledgePages.WriteChannel,
+            "the read log type admits only the knowledge write channel");
+    }
+
+    [Fact]
+    public async Task KnowledgeGet_ClientToken_OwnerIsTheClientId()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        GivenServicePrincipalCaller("octo-agent-client", DefaultTestTenantId, DefaultCallerRole);
+
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a");
+
+        page.IsSuccess.Should().BeTrue(page.ErrorMessage);
+        Reads().Single().GetAttributeValueOrDefault("OwnerUserIds").Should()
+            .BeEquivalentTo(new List<string> { "octo-agent-client" });
+    }
+
+    [Fact]
+    public async Task KnowledgeGet_AFailureToRecord_DoesNotFailTheRead()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        MockTenantRepository
+            .Setup(r => r.ApplyChangesAsync(It.IsAny<IOctoSession>(),
+                It.Is<IReadOnlyList<IEntityUpdateInfo<RtEntity>>>(u => u.Any(x => Equals(x.RtEntity!.CkTypeId, KnowledgeReadLog.ReadTypeId))),
+                It.IsAny<IReadOnlyList<AssociationUpdateInfo>>(), It.IsAny<OperationResult>()))
+            .ThrowsAsync(new InvalidOperationException("Write refused (144)."));
+
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a");
+
+        page.IsSuccess.Should().BeTrue(page.ErrorMessage);
+        page.Markdown.Should().Contain("first text");
+        Reads().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task KnowledgeGet_NotFound_RecordsNothing()
+    {
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-missing");
+
+        page.IsSuccess.Should().BeFalse();
+        Reads().Should().BeEmpty();
+    }
+
+    // ---- AB#10855: knowledge_check_content - the guard of the write tools, without a write ----
+
+    [Fact]
+    public async Task CheckContent_PlantedFakeSecret_IsRefusedWithTheGuardsReason_AndNeverEchoed()
+    {
+        var result = await KnowledgeTools.KnowledgeCheckContent(MockServer.Object,
+            new Dictionary<string, string?> { ["text"] = "use sk-ant-api03-AbCdEf123456 for the call", ["source"] = "AB#1" },
+            "knowledge proposal", cancellationToken: Ct);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(ContentGuardResult.ErrorCode);
+        result.ErrorMessage.Should().Contain("text").And.NotContain("AbCdEf123456");
+        _entities.Values.Should().NotContain(e => Equals(e.CkTypeId, KnowledgePages.PageTypeId), "the check writes nothing");
+    }
+
+    [Fact]
+    public async Task CheckContent_CleanText_IsAccepted()
+    {
+        var result = await KnowledgeTools.KnowledgeCheckContent(MockServer.Object,
+            new Dictionary<string, string?> { ["text"] = "The runbook names the wrong port; it is 5017.", ["title"] = "Ports" },
+            cancellationToken: Ct);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(6)]
+    public async Task CheckContent_TooFewOrTooManyFields_IsInvalid(int count)
+    {
+        var fields = Enumerable.Range(0, count).ToDictionary(i => $"f{i}", _ => (string?)"text");
+
+        var result = await KnowledgeTools.KnowledgeCheckContent(MockServer.Object, fields, cancellationToken: Ct);
+
+        result.ErrorCode.Should().Be("InvalidArgument");
     }
 }
