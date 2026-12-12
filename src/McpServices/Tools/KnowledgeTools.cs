@@ -86,7 +86,7 @@ public static class KnowledgeTools
         [Description("Words to search for (title, summary and section content; words of 3 or more characters). Empty: " +
                      "list all pages.")]
         string? query = null,
-        [Description("Only pages of this kind: Concept, Entity, HowTo, Summary, Skill, Schema.")]
+        [Description("Only pages of this kind: Concept, Entity, HowTo, Summary, Skill, Schema, Feedback (a rule or preference given to agents), Project (state and decisions of one piece of work), Reference (where something is and how to reach it).")]
         string? kind = null,
         [Description("Only pages with this verification status: Draft, InReview, Verified, Rejected. Without it, " +
                      "Rejected pages are left out.")]
@@ -280,7 +280,8 @@ public static class KnowledgeTools
         "slugs it links to and the source artifacts it was generated from. Pass version to read an older version. The " +
         "markdown is at most maxLength characters (default 12000, at most 50000); a longer page is cut, Truncated is true, " +
         "TotalLength has its full length and the sections carry their headings only - read one of them in full with " +
-        "section (its heading).")]
+        "section (its heading). Each read is recorded for the page's 'Used by' list (page, caller, and the session id, " +
+        "agent type and run target the client sends in the X-Octo-Agent-* headers; only the caller sees its own reads).")]
     public static async Task<KnowledgePageResponse> KnowledgeGet(
         McpServer server,
         [Description("Slug of the page, e.g. 'knowledge-schema'.")] string slug,
@@ -383,6 +384,7 @@ public static class KnowledgeTools
                     .ToList();
             }
 
+            await RecordReadAsync(server, ctx, page);
             return new KnowledgePageResponse
             {
                 IsSuccess = true,
@@ -441,7 +443,7 @@ public static class KnowledgeTools
         [Description("One or two sentences that say what the page is about (shown in search and the index). Omitted " +
                      "on update: kept; \"\" clears it.")]
         string? summary = null,
-        [Description("Kind: Concept (default), Entity, HowTo, Summary, Skill, Schema. Unchanged on update when omitted.")]
+        [Description("Kind: Concept (default), Entity, HowTo, Summary, Skill, Schema, Feedback (a rule or preference given to agents), Project (state and decisions of one piece of work), Reference (where something is and how to reach it). Unchanged on update when omitted.")]
         string? kind = null,
         [Description("Origin of a new page: Manual (default), Query (an answer filed back on the user's confirmation), Ingest.")]
         string? origin = null,
@@ -720,7 +722,10 @@ public static class KnowledgeTools
     }
 
     /// <summary>The octo-cli command a person uses to set a status outside MCP (named in descriptions and refusals).</summary>
-    internal const string HumanStatusCommand = "octo-cli -c SetKnowledgePageStatus -s <slug> -st Verified -tid <tenant>";
+    // AB#10849: octo-cli works on the tenant of its context (no -tid) and the AI service curator endpoint needs the role
+    // KnowledgeCurator; a generic GraphQL write of a page is refused since System.Ai 4.23.0.
+    internal const string HumanStatusCommand =
+        "octo-cli -c SetKnowledgePageStatus -s <slug> -st Verified in an octo-cli context of tenant <tenant>, as a KnowledgeCurator";
 
     /// <summary>
     ///     AB#8580: the octo-cli command of the Verified refusal with the page and the tenant of the call filled in, so a
@@ -758,14 +763,13 @@ public static class KnowledgeTools
     [Description(
         "Set the verification status of a knowledge page: Draft, InReview or Rejected. Verified is never set over MCP, " +
         "for any caller (error VerifiedNotAllowedOverMcp): a person verifies a page outside MCP with octo-cli " +
-        "(SetKnowledgePageStatus -s <slug> -st Verified -tid <tenant>) or GraphQL. Each change is a new version with the same content. " +
-        "Pages are not deleted over MCP: set an unwanted page to Rejected; a person deletes pages outside MCP (GraphQL or " +
-        "octo-cli).")]
+        "(SetKnowledgePageStatus -s <slug> -st Verified, in a context of the tenant, role KnowledgeCurator) or in Studio. Each change is a new version with the same content. " +
+        "Pages are not deleted over MCP: set an unwanted page to Rejected.")]
     public static async Task<KnowledgeWriteResponse> KnowledgeSetStatus(
         McpServer server,
         [Description("Slug of the page.")] string slug,
         [Description("Draft, InReview or Rejected. Verified is refused over MCP; a person sets it with octo-cli " +
-                     "SetKnowledgePageStatus or GraphQL.")]
+                     "SetKnowledgePageStatus (role KnowledgeCurator).")]
         string status,
         [Description("Why, e.g. 'checked against the runbook'.")] string? changeNote = null,
         [Description("Tenant to write to. Falls back to URL route.")] string? tenantId = null,
@@ -785,7 +789,7 @@ public static class KnowledgeTools
                 ErrorCode = "VerifiedNotAllowedOverMcp",
                 ErrorMessage = "Verified is never set over MCP: MCP callers are AI clients, also in a user's session. " +
                                "Leave the page in Draft or InReview; a person verifies it outside MCP with " +
-                               $"'{HumanStatusCommandFor(server, slug, tenantId)}' or a GraphQL client."
+                               $"'{HumanStatusCommandFor(server, slug, tenantId)}' or in Studio."
             };
         }
 
@@ -829,6 +833,109 @@ public static class KnowledgeTools
         catch (Exception ex)
         {
             return new KnowledgeWriteResponse { TenantId = ctx.TenantId, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <summary>Most characters <c>knowledge_check_content</c> checks per field.</summary>
+    internal const int MaxCheckFieldLength = 20000;
+
+    /// <summary>
+    ///     AB#10855: runs the content guard of the knowledge write tools over a text without writing anything, so the AI
+    ///     service checks a knowledge page proposal with the same guard (one pattern list, no copy). The answer names the
+    ///     detectors and fields, never the content.
+    /// </summary>
+    [McpServerTool(Name = "knowledge_check_content")]
+    [McpRisk(McpRiskLevel.Low)]
+    [Description(
+        "Check a text with the content guard of the knowledge write tools (credentials, tokens, keys, secret values of the " +
+        "tenant) without writing anything. Used by the AI service for knowledge page proposals. IsSuccess true = accepted; " +
+        "ErrorCode ContentRejected = refused, ErrorMessage names the detectors and fields (never the content).")]
+    public static async Task<KnowledgeResponse> KnowledgeCheckContent(
+        McpServer server,
+        [Description("Field name to text, e.g. {\"text\": \"...\", \"source\": \"...\", \"title\": \"...\"}; at most 5 fields.")]
+        Dictionary<string, string?> fields,
+        [Description("What the text is for, e.g. 'knowledge proposal' (logged with the result).")]
+        string? operation = null,
+        [Description("Tenant to check against. Falls back to URL route.")] string? tenantId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (fields == null || fields.Count is 0 or > 5 ||
+            fields.Any(f => string.IsNullOrWhiteSpace(f.Key) || f.Key.Length > 40 || f.Value is { Length: > MaxCheckFieldLength }))
+        {
+            return new KnowledgeResponse
+            {
+                ErrorCode = "InvalidArgument",
+                ErrorMessage = $"Pass 1 to 5 fields with a name of at most 40 characters and at most {MaxCheckFieldLength} characters each."
+            };
+        }
+
+        var ctx = await OpenAsync(server, tenantId);
+        if (ctx.Error != null)
+        {
+            return new KnowledgeResponse { ErrorMessage = ctx.Error };
+        }
+
+        var guard = server.Services!.GetService<IContentGuard>();
+        if (guard == null)
+        {
+            return new KnowledgeResponse
+            {
+                TenantId = ctx.TenantId, ErrorCode = ContentGuardResult.ErrorCode,
+                ErrorMessage = "The content guard is not configured; the text is refused."
+            };
+        }
+
+        try
+        {
+            using var session = await ctx.Repo.GetSessionAsync(ctx.Security!);
+            var ckCache = server.Services!.GetRequiredService<ICkCacheService>();
+            var protector = server.Services!.GetService<ISecretAttributeProtector>();
+            var context = new ContentGuardContext(ctx.TenantId!,
+                McpCallerPrincipal.FromServer(server)?.LogName ?? "unknown caller",
+                string.IsNullOrWhiteSpace(operation) ? "knowledge_check_content" : $"knowledge_check_content ({operation.Trim()})",
+                token => TenantSecretFingerprints.ReadAsync(ctx.Repo, session, ckCache, protector, token));
+            var result = await guard.CheckAsync(context,
+                fields.Where(f => f.Value != null).Select(f => new ContentGuardField(f.Key.Trim(), f.Value)).ToList(),
+                cancellationToken);
+            return result.IsRejected
+                ? new KnowledgeResponse
+                {
+                    TenantId = ctx.TenantId, ErrorCode = ContentGuardResult.ErrorCode, ErrorMessage = result.Message
+                }
+                : new KnowledgeResponse { IsSuccess = true, TenantId = ctx.TenantId, Message = "accepted" };
+        }
+        catch (Exception ex)
+        {
+            return new KnowledgeResponse { TenantId = ctx.TenantId, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <summary>
+    ///     AB#10850: records the read of <paramref name="page" /> in the knowledge read log (one record per page, session and
+    ///     caller) on the knowledge write channel, as the caller. Best effort: a failure is logged and never changes the
+    ///     answer of <c>knowledge_get</c>.
+    /// </summary>
+    private static async Task RecordReadAsync(McpServer server, KnowledgeContext ctx, RtEntity page)
+    {
+        try
+        {
+            var services = server.Services!;
+            var principal = McpCallerPrincipal.FromServer(server);
+            var request = services.GetService<IHttpContextAccessor>()?.HttpContext?.Request;
+            var writeSecurity = ctx.Security?.WithWriteChannel(KnowledgePages.WriteChannel);
+            if (writeSecurity == null)
+            {
+                return;
+            }
+
+            var now = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+            await KnowledgeReadLog.TryRecordAsync(ctx.Repo, writeSecurity, services.GetRequiredService<ICkCacheService>(),
+                services.GetService<KnowledgeReadPolicyGate>(), page, principal?.SubjectId, KnowledgeReadLog.ReadClaims(request), now,
+                services.GetService<ILoggerFactory>()?.CreateLogger(typeof(KnowledgeReadLog)));
+        }
+        catch
+        {
+            // Never fail the read because of its log (AB#10850).
         }
     }
 

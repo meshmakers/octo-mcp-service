@@ -15,25 +15,28 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   run metadata) and the `VersionOf` association, in one transaction. The page's `CurrentVersion` points at it. A restore writes
   a new version with `RestoredFromVersion`; nothing is ever deleted. Links (`LinksTo`) are not content and make no version.
 - **Write channel**: the write tools open their session with `OpenAsync(server, tenantId, write: true)`, which adds
-  `RtSecurityContext.WithWriteChannel(KnowledgePages.WriteChannel)` = `System.Ai/KnowledgeTools`. System.Ai 4.8.0 declares
-  `writeAccess { principals: [Interactive], channels: [System.Ai/KnowledgeTools] }` on `KnowledgePage` and
-  `KnowledgePageVersion`, so the engine admits these writes for every caller and refuses a client-credentials
-  caller's direct GraphQL/REST/ImportRt writes with message 144. The constant must equal the model's channel (a mismatch
+  `RtSecurityContext.WithWriteChannel(KnowledgePages.WriteChannel)` = `System.Ai/KnowledgeTools`. Since System.Ai 4.23.0
+  (AB#10849) `KnowledgePage` and `KnowledgePageVersion` declare `writeAccess { channels: [System.Ai/KnowledgeTools,
+  System.Ai/KnowledgeCuration] }` (4.8.0 - 4.22: also `principals: [Interactive]`), so the engine admits these writes for
+  every caller and refuses every direct GraphQL/REST/ImportRt write of a person or a client with message 144; the second
+  channel belongs to the curator endpoint of the AI service (role `KnowledgeCurator`). The constant must equal the model's channel (a mismatch
   breaks every knowledge write of a client caller); read tools never get the channel; the channel is never taken from
-  caller input. Only the knowledge write tools may set it: `knowledge_upsert_page`, `knowledge_link`, `knowledge_restore_version`, `knowledge_set_status` and the platform update tools `knowledge_adopt_platform_updates` / `knowledge_dismiss_platform_update`.
+  caller input. Only the knowledge write tools may set it: `knowledge_upsert_page`, `knowledge_link`, `knowledge_restore_version`, `knowledge_set_status`, the platform update tools `knowledge_adopt_platform_updates` / `knowledge_dismiss_platform_update`, and the read log of `knowledge_get` (below), which writes only `KnowledgePageRead`.
 - **Content guard first** (`IContentGuard`): every tool that writes text (upsert, restore, set_status) checks title,
   summary, sections, citations (all four fields), flags, the slug and the free-text extras (`changeNote`, `promptName`, `modelId`, `runRef`) before anything
   is written; tenant secrets come in as fingerprints read with the caller's session. No guard registered = refusal.
   `knowledge_link` writes only an association between two existing, slug-validated pages and carries no text.
 - **Status**: every content write (upsert, restore) sets `Draft`; `knowledge_set_status` moves Draft/InReview/Rejected and
   refuses `Verified` for **every** caller, user token included (`VerifiedNotAllowedOverMcp`; MCP callers are always AI clients, also in a user's session). The check runs before the tenant is opened. A person
-  sets `Verified` outside MCP with octo-cli `SetKnowledgePageStatus` (user login only; writes the page status and a
-  `KnowledgePageVersion` in one GraphQL mutation) or GraphQL; later the Refinery Studio review view. No knowledge tool path
+  sets `Verified` outside MCP through the curator endpoint of the AI service (`POST /{tenantId}/v1/knowledgePages/{slug}/status`,
+  a person's own token with the role `KnowledgeCurator`, AB#10849): octo-cli `SetKnowledgePageStatus` in a context of the
+  tenant, or Studio. Generic GraphQL writes of pages are refused since System.Ai 4.23.0. No knowledge tool path
   sets `Verified` on content the tenant wrote (upsert and restore write `Draft`; `knowledge_adopt_platform_updates` only copies the
   status of a seeded Blueprint version, which can be `Verified`, `docs/knowledge-write-guards.md`), and the generic tools are closed (`docs/knowledge-write-guards.md`).
-- **Content hash contract**: `ContentHash` = SHA-256 (lower-case hex) of `Render(content, slug, 0)`. octo-cli
-  `SetKnowledgePageStatus` recomputes it with a port of `Render`; both repos pin the same golden hash
-  (`Services/Knowledge/KnowledgeContentHashGoldenTests` here). Changing `Render` means changing the octo-cli port in the same step.
+- **Content hash contract**: `ContentHash` = SHA-256 (lower-case hex) of `Render(content, slug, 0)`. The curator endpoint of
+  octo-ai-services (`KnowledgeCuration.Render`) recomputes it with a port of `Render` (octo-cli no longer does, AB#10849);
+  both repos pin the same golden hash (`Services/Knowledge/KnowledgeContentHashGoldenTests` here,
+  `KnowledgeCurationTests` there). Changing `Render` means changing the AI service port in the same step.
   `Render` ends every line with an explicit `\n` (never `AppendLine`/`Environment.NewLine`), so the hash is the same on Windows.
 - **Update = omitted means unchanged**: on `knowledge_upsert_page` for an existing page, title and sections are
   required and replace; `kind`, `summary`, `citations`, `hallucinationFlags` keep the current value when omitted (null)
@@ -47,6 +50,21 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   `RunRef`, `LatencySeconds` (Double). `KnowledgeTools.ValidateRunData` runs before the tenant is opened: negative numbers (all named in one message),
   NaN/infinite cost or latency, a blank or > 200 character `runRef` = `InvalidArgument`. `runRef` passes the content guard like
   `changeNote`. Cache read/creation tokens are not stored: System.Ai has no attribute for them yet.
+- **Read log** (AB#10850, System.Ai 4.23.0, `Services/Knowledge/KnowledgeReadLog.cs`): every successful `knowledge_get`
+  upserts one `System.Ai/KnowledgePageRead` per page, session and caller (`rtWellKnownName` = `read-` + hash of page rtId,
+  session id and caller subject; `LastReadAt`, `ReadCount`, association `ReadOf` to the page) on the knowledge write
+  channel in the caller's session. `OwnerUserIds` = the subject of the validated token (a person's sub, a client token's
+  client id), never a request value. Session id, agent type and run target are claims of the MCP client from the headers
+  `X-Octo-Agent-Session-Id` (UUID), `X-Octo-Agent-Type` (`[a-z0-9-]` with an optional `plugin:` prefix, at most 63 + 63)
+  and `X-Octo-Agent-Run-Target` (`pod` | `machine`); a value that does not match, or a repeated header, is dropped and
+  the read is recorded with the caller only. Recording is best effort: a failure is logged (exception type only) and
+  never changes the answer. A tenant before System.Ai 4.23.0 records nothing. Visibility: owned-only through the session
+  read policy of AB#10818 (only the owner reads its records). Retention: the AI service removes records older than
+  the configured days (default 90).
+- **Content check** (AB#10855): `knowledge_check_content` runs the same `IContentGuard` (one pattern list, tenant secret
+  fingerprints with the caller's session) over 1 to 5 named fields without writing; the AI service calls it before it
+  stores a knowledge page proposal. The answer names detectors and fields, never the content. Risk Low; not in the
+  mandate guard's reading list (a new tool is writing until reviewed).
 - **Prototype JSON**: `KnowledgeSectionDto` / `KnowledgeCitationDto` / `KnowledgeHallucinationFlagDto` carry the JSON names of the
   KnowledgeCapture prompts (`heading`, `sectionContent`, `sortOrder`, `sectionRef`, `sourceQuote`, `sourceAnchor`, `sourceRtId`,
   `claim`, `reason`); cited `sourceRtId`s that are SourceArtifacts are linked with `GeneratedFrom`, others are reported in

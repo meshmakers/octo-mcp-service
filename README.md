@@ -279,9 +279,10 @@ answers reply with exactly `No knowledge page answers this question.` and cite n
   names the reference in the message (a file it cannot read, or of another type than `.zip`, `.json`, `.yaml`/`.yml`, is refused too). Nothing is written. Generic reads work as before.
 - **Verified is never set over MCP** (AB#8565, decision G2a): `knowledge_set_status` accepts Draft, InReview and Rejected and refuses
   Verified for every caller with `VerifiedNotAllowedOverMcp`. A person verifies a page outside MCP:
-  `octo-cli -c SetKnowledgePageStatus -tid <tenant> -s <slug> -st Verified -n "<why>"` (interactive user login) or GraphQL.
-- **Write channel** (AB#8575, System.Ai 4.8.0): pages and versions may be written only by signed-in users and by these
-  knowledge tools; the tools write on the channel `System.Ai/KnowledgeTools`, so an agent with a client-credentials token
+  `octo-cli -c SetKnowledgePageStatus -s <slug> -st Verified -n "<why>"` in an octo-cli context of the tenant, or Studio, as a
+  person with the role `KnowledgeCurator` (curator endpoint of the AI service, AB#10849; generic GraphQL writes are refused).
+- **Write channel** (AB#8575, System.Ai 4.8.0; narrowed in 4.23.0, AB#10849): pages and versions may be written only by
+  these knowledge tools and the curator endpoint of the AI service; the tools write on the channel `System.Ai/KnowledgeTools`, so an agent with a client-credentials token
   writes pages through them, while its direct GraphQL, REST or ImportRt writes of those types are refused (message 144).
 - **No delete over MCP**: pages and versions keep their history. Set an unwanted page to `Rejected` with `knowledge_set_status`;
   a person deletes pages outside MCP (GraphQL `runtimeEntities.delete` or octo-cli).

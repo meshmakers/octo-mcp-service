@@ -64,7 +64,13 @@ internal static class KnowledgePages
     /// </summary>
     public const string WriteChannel = "System.Ai/KnowledgeTools";
 
-    public static readonly string[] KindNames = ["Concept", "Entity", "HowTo", "Summary", "Skill", "Schema"];
+    /// <summary>
+    ///     The names of <c>System.Ai/KnowledgePageKind</c> by key. AB#10849 (System.Ai 4.23.0): Feedback (6), Project (7)
+    ///     and Reference (8) file the agents' memory topics (Feature AB#10091). A tenant on an older System.Ai refuses a
+    ///     write of a new kind in the engine (unknown enum value), so the list may run ahead of a tenant's model.
+    /// </summary>
+    public static readonly string[] KindNames =
+        ["Concept", "Entity", "HowTo", "Summary", "Skill", "Schema", "Feedback", "Project", "Reference"];
     public static readonly string[] OriginNames = ["Ingest", "Query", "Manual", "Blueprint"];
     public static readonly string[] StatusNames = ["Draft", "InReview", "Verified", "Rejected"];
 
@@ -475,7 +481,7 @@ internal static class KnowledgePages
 
     private static string? NullIfEmpty(string value) => string.IsNullOrEmpty(value) ? null : value;
 
-    private static int ToInt(object? value) => value switch
+    internal static int ToInt(object? value) => value switch
     {
         null => 0,
         int i => i,
