@@ -930,7 +930,7 @@ public static class KnowledgeTools
 
             var now = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
             await KnowledgeReadLog.TryRecordAsync(ctx.Repo, writeSecurity, services.GetRequiredService<ICkCacheService>(),
-                page, principal?.SubjectId, KnowledgeReadLog.ReadClaims(request), now,
+                services.GetService<KnowledgeReadPolicyGate>(), page, principal?.SubjectId, KnowledgeReadLog.ReadClaims(request), now,
                 services.GetService<ILoggerFactory>()?.CreateLogger(typeof(KnowledgeReadLog)));
         }
         catch

@@ -7,6 +7,7 @@ using Meshmakers.Octo.Backend.McpServices.Consumers;
 using Meshmakers.Octo.Backend.McpServices.Options;
 using Meshmakers.Octo.Backend.McpServices.Services;
 using Meshmakers.Octo.Backend.McpServices.Services.Agents;
+using Meshmakers.Octo.Backend.McpServices.Services.Knowledge;
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -117,6 +118,8 @@ try
     // AB#8480: proposals of interactive agent runs (ActionRecord on system sessions) and the confirm-token path.
     builder.Services.AddSingleton<IAgentProposalStore, AgentProposalStore>();
     builder.Services.AddSingleton<AgentProposalFlow>();
+    // AB#10850: the knowledge read log is written only while its owned-only read policy is in force and settled.
+    builder.Services.AddSingleton(new KnowledgeReadPolicyGate());
     // AB#10273 (Tyr's condition 2): records the chart version the operator installed for a confirmed deploy_workload.
     builder.Services.AddSingleton(sp => new AgentDeployOutcomeRecorder(sp.GetRequiredService<IAgentProposalStore>(),
         AgentDeployOutcomeRecorder.SystemReader(sp.GetRequiredService<ISystemContext>()), TimeProvider.System,

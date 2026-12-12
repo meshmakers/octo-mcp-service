@@ -69,6 +69,11 @@ public class KnowledgeToolsTests : TestBase
         };
         _entities[source.RtId] = source;
 
+        // AB#10850: the read log is written only while its owned-only read policy is in force (no settle wait here; the
+        // gate's own tests cover the wait).
+        _entities[ReadPolicy.RtId] = ReadPolicy;
+        TestServiceProvider.RegisterService(new KnowledgeReadPolicyGate(TimeSpan.Zero));
+
         MockTenantRepository
             .Setup(r => r.GetRtEntitiesByTypeAsync(It.IsAny<IOctoSession>(), It.IsAny<RtCkId<CkTypeId>>(),
                 It.IsAny<RtEntityQueryOptions>(), It.IsAny<int?>(), It.IsAny<int?>()))
@@ -2319,6 +2324,84 @@ public class KnowledgeToolsTests : TestBase
         page.IsSuccess.Should().BeTrue(page.ErrorMessage);
         page.Markdown.Should().Contain("first text");
         Reads().Should().BeEmpty();
+    }
+
+    private static readonly RtEntity ReadPolicy = NewReadPolicy(enforcement: 0, scope: 1);
+
+    private static RtEntity NewReadPolicy(int enforcement, int scope, string targetType = KnowledgeReadLog.ReadType)
+    {
+        var policy = new RtEntity
+        {
+            RtId = OctoObjectId.GenerateNewId(), CkTypeId = new RtCkId<CkTypeId>("System.Identity/DataPolicy"),
+            RtWellKnownName = KnowledgeReadPolicyGate.ReadPolicyName
+        };
+        policy.SetAttributeValue("TargetCkTypeIds", AttributeValueTypesDto.StringArray,
+            new List<string> { "System.Ai/AgentSession", "System.Ai/SessionHandover", targetType });
+        policy.SetAttributeValue("Actions", AttributeValueTypesDto.StringArray, new List<string> { "Read" });
+        policy.SetAttributeValue("Scope", AttributeValueTypesDto.Enum, scope);
+        policy.SetAttributeValue("EnforcementMode", AttributeValueTypesDto.Enum, enforcement);
+        return policy;
+    }
+
+    private void GivenReadPolicy(RtEntity? policy)
+    {
+        _entities.Remove(ReadPolicy.RtId);
+        foreach (var other in _entities.Values.Where(e => e.RtWellKnownName == KnowledgeReadPolicyGate.ReadPolicyName).ToList())
+        {
+            _entities.Remove(other.RtId);
+        }
+
+        if (policy != null)
+        {
+            _entities[policy.RtId] = policy;
+        }
+    }
+
+    public static TheoryData<string, int, int, string> WeakenedPolicies => new()
+    {
+        { "missing", 0, 1, KnowledgeReadLog.ReadType },
+        { "audit only", 1, 1, KnowledgeReadLog.ReadType },
+        { "scope all", 0, 0, KnowledgeReadLog.ReadType },
+        { "sessions only (AB#10818 guard before AB#10850)", 0, 1, "System.Ai/AgentSession" }
+    };
+
+    [Theory]
+    [MemberData(nameof(WeakenedPolicies))]
+    public async Task KnowledgeGet_WithoutTheOwnedOnlyReadPolicy_RecordsNothing_AndStillAnswers(string because,
+        int enforcement, int scope, string targetType)
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        GivenReadPolicy(because == "missing" ? null : NewReadPolicy(enforcement, scope, targetType));
+
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a");
+
+        page.IsSuccess.Should().BeTrue(page.ErrorMessage);
+        Reads().Should().BeEmpty(because);
+    }
+
+    [Fact]
+    public async Task PolicyGate_WaitsTheSettleTime_AndStartsAgainWhenThePolicyChanges()
+    {
+        var gate = new KnowledgeReadPolicyGate(KnowledgeReadPolicyGate.DefaultSettleTime);
+        var repository = MockTenantRepository.Object;
+        var t0 = new DateTime(2026, 12, 12, 12, 0, 0, DateTimeKind.Utc);
+
+        (await gate.AllowsRecordingAsync(repository, t0)).Should().BeFalse("first seen just now");
+        (await gate.AllowsRecordingAsync(repository, t0.AddSeconds(60))).Should().BeFalse("the engine caches policies 60 s");
+        (await gate.AllowsRecordingAsync(repository, t0.AddSeconds(90))).Should().BeTrue();
+
+        // A change of the policy (here: written again) starts the wait again.
+        var changed = NewReadPolicy(enforcement: 0, scope: 1);
+        changed.RtChangedDateTime = t0.AddSeconds(100);
+        GivenReadPolicy(changed);
+        (await gate.AllowsRecordingAsync(repository, t0.AddSeconds(120))).Should().BeFalse("the policy changed");
+        (await gate.AllowsRecordingAsync(repository, t0.AddSeconds(210))).Should().BeTrue();
+
+        // A weakened policy closes the gate at once and the wait starts from the beginning afterwards.
+        GivenReadPolicy(NewReadPolicy(enforcement: 1, scope: 1));
+        (await gate.AllowsRecordingAsync(repository, t0.AddSeconds(220))).Should().BeFalse();
+        GivenReadPolicy(changed);
+        (await gate.AllowsRecordingAsync(repository, t0.AddSeconds(230))).Should().BeFalse("seen again just now");
     }
 
     [Fact]

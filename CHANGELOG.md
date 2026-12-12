@@ -17,6 +17,9 @@
   knowledge write channel. The owner is the caller's subject from the token; session id, agent type and run target come
   from the headers `X-Octo-Agent-Session-Id`, `X-Octo-Agent-Type` and `X-Octo-Agent-Run-Target` only when they match their
   patterns. A failure to record never fails the read. Studio shows the reads as "Used by" and "Knowledge read".
+  Reads are recorded only while the owned-only read policy of the AI service (`AgentSessionReadPolicy`, Read, OwnedOnly,
+  Enforce, targeting `KnowledgePageRead`) is in force and was seen unchanged for 90 s (`KnowledgeReadPolicyGate`): the
+  engine caches data policies for up to 60 s per process (AB#10883), so a record written earlier could be read by others.
 - AB#10855 (Feature AB#10091): `knowledge_check_content` runs the content guard of the knowledge write tools over a text
   without writing (used by the AI service for knowledge page proposals; one pattern list).
 

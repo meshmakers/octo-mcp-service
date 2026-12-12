@@ -107,8 +107,8 @@ public static class KnowledgeReadLog
     ///     tenant has no read log type or the write fails; never throws.
     /// </summary>
     public static async Task<bool> TryRecordAsync(ITenantRepository repository, RtSecurityContext writeSecurity,
-        ICkCacheService ckCache, RtEntity page, string? ownerSubject, KnowledgeReadClaims claims, DateTime now,
-        ILogger? logger)
+        ICkCacheService ckCache, KnowledgeReadPolicyGate? policyGate, RtEntity page, string? ownerSubject,
+        KnowledgeReadClaims claims, DateTime now, ILogger? logger)
     {
         try
         {
@@ -116,6 +116,14 @@ public static class KnowledgeReadLog
                 !ckCache.TryGetRtCkType(repository.TenantId, ReadTypeId, out var type) || type == null)
             {
                 // A caller without subject cannot own a record; a tenant before System.Ai 4.23.0 has no read log.
+                return false;
+            }
+
+            if (policyGate == null || !await policyGate.AllowsRecordingAsync(repository, now))
+            {
+                // The owned-only read policy is not (yet) in force everywhere: a record could be read by others.
+                logger?.LogDebug("Knowledge read of page {PageRtId} in tenant {TenantId} was not recorded: the read " +
+                                 "policy is not in force or not yet settled.", page.RtId, repository.TenantId);
                 return false;
             }
 
