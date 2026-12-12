@@ -75,7 +75,7 @@ public class KnowledgePageSummaryDto
     /// <summary>Title.</summary>
     public string Title { get; set; } = string.Empty;
 
-    /// <summary>Kind (Concept, Entity, HowTo, Summary, Skill, Schema).</summary>
+    /// <summary>Kind (Concept, Entity, HowTo, Summary, Skill, Schema, Feedback, Project, Reference).</summary>
     public string Kind { get; set; } = string.Empty;
 
     /// <summary>Verification status (Draft, InReview, Verified, Rejected).</summary>

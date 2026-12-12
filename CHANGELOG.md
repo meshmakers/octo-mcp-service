@@ -4,6 +4,14 @@
 
 ### Added
 
+- AB#10849 (Feature AB#10091): the knowledge tools know the agent-knowledge page kinds of System.Ai 4.23.0 -
+  `Feedback` (a rule or preference given to agents), `Project` (state and decisions of one piece of work) and
+  `Reference` (where something is and how to reach it). `knowledge_upsert_page` writes them, `knowledge_get` and
+  `knowledge_search` return them, and `knowledge_search kind=Feedback` returns only feedback pages; an unknown kind keeps
+  its error. Since System.Ai 4.23.0 the knowledge tools and the AI service's curator endpoint are the only writers of
+  knowledge pages (no generic person write any more); nothing changes in the tools' own write path. Tests:
+  `KnowledgeToolsTests` (`UpsertSearchAndGet_AgentKnowledgeKind_RoundTripsAndFilters`, `Search_UnknownKind_KeepsTheError`).
+
 - AB#8911 (Feature AB#8793): `validate_pipeline_definition` returns `Warnings` (at most 50, code
   `RUNTIME_READ_WITHOUT_TAKE`, JSON pointer of the node) for `GetRtEntitiesByType@1` (not an interface read) and
   `GetQueryById@1` without `take`, with a negative `take` or with a `take` above 1000, also nested in control nodes

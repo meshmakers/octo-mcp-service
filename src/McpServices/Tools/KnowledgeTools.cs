@@ -86,7 +86,7 @@ public static class KnowledgeTools
         [Description("Words to search for (title, summary and section content; words of 3 or more characters). Empty: " +
                      "list all pages.")]
         string? query = null,
-        [Description("Only pages of this kind: Concept, Entity, HowTo, Summary, Skill, Schema.")]
+        [Description("Only pages of this kind: Concept, Entity, HowTo, Summary, Skill, Schema, Feedback (a rule or preference given to agents), Project (state and decisions of one piece of work), Reference (where something is and how to reach it).")]
         string? kind = null,
         [Description("Only pages with this verification status: Draft, InReview, Verified, Rejected. Without it, " +
                      "Rejected pages are left out.")]
@@ -441,7 +441,7 @@ public static class KnowledgeTools
         [Description("One or two sentences that say what the page is about (shown in search and the index). Omitted " +
                      "on update: kept; \"\" clears it.")]
         string? summary = null,
-        [Description("Kind: Concept (default), Entity, HowTo, Summary, Skill, Schema. Unchanged on update when omitted.")]
+        [Description("Kind: Concept (default), Entity, HowTo, Summary, Skill, Schema, Feedback (a rule or preference given to agents), Project (state and decisions of one piece of work), Reference (where something is and how to reach it). Unchanged on update when omitted.")]
         string? kind = null,
         [Description("Origin of a new page: Manual (default), Query (an answer filed back on the user's confirmation), Ingest.")]
         string? origin = null,

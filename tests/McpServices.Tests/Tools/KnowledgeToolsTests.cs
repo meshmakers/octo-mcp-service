@@ -1320,6 +1320,41 @@ public class KnowledgeToolsTests : TestBase
         result.Message.Should().Be("1 page(s).");
     }
 
+    /// <summary>AB#10849: the agent-knowledge kinds are written, returned and filtered like the others.</summary>
+    [Theory]
+    [InlineData("Feedback")]
+    [InlineData("Project")]
+    [InlineData("Reference")]
+    public async Task UpsertSearchAndGet_AgentKnowledgeKind_RoundTripsAndFilters(string kind)
+    {
+        var slug = $"agent-{kind.ToLowerInvariant()}";
+        var written = await KnowledgeTools.KnowledgeUpsertPage(MockServer.Object, slug, $"Zebrafisch {kind} note",
+            [new KnowledgeSectionDto { Heading = "Summary", SectionContent = "Zebrafisch rule for agents." }], kind: kind,
+            cancellationToken: Ct);
+        written.IsSuccess.Should().BeTrue(written.ErrorMessage);
+        await KnowledgeTools.KnowledgeUpsertPage(MockServer.Object, "zebrafisch-concept", "Zebrafisch concept",
+            [new KnowledgeSectionDto { Heading = "Summary", SectionContent = "Zebrafisch concept." }], kind: "Concept",
+            cancellationToken: Ct);
+        _textIndexReturnsEveryPage = true;
+
+        var search = await KnowledgeTools.KnowledgeSearch(MockServer.Object, "Zebrafisch", kind: kind);
+        var page = await KnowledgeTools.KnowledgeGet(MockServer.Object, slug);
+
+        search.Pages.Select(p => p.Slug).Should().Equal(slug);
+        search.Pages.Should().AllSatisfy(p => p.Kind.Should().Be(kind));
+        page.IsSuccess.Should().BeTrue(page.ErrorMessage);
+        page.Page!.Kind.Should().Be(kind);
+    }
+
+    [Fact]
+    public async Task Search_UnknownKind_KeepsTheError()
+    {
+        var result = await KnowledgeTools.KnowledgeSearch(MockServer.Object, "anything", kind: "Memory");
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Be("Unknown kind 'Memory'.");
+    }
+
     [Fact]
     public async Task Search_WhenTheCandidateCapLeavesOutThePageWithTheWord_GivesNoNoAnswerHint()
     {
@@ -1989,8 +2024,8 @@ public class KnowledgeToolsTests : TestBase
     [Fact]
     public void WriteChannel_IsTheChannelOfTheSystemAiWriteAccessBlock()
     {
-        // System.Ai 4.8.0 (octo-ai-services, types/knowledgePage*.yaml) declares
-        // writeAccess { principals: [Interactive], channels: [System.Ai/KnowledgeTools] }; the integration test there
+        // System.Ai 4.23.0 (octo-ai-services, types/knowledgePage*.yaml, AB#10849) declares
+        // writeAccess { channels: [System.Ai/KnowledgeTools, System.Ai/KnowledgeCuration] }; the integration test there
         // (KnowledgeWriteAccessTests) pins the same literal against the compiled model in a real tenant.
         KnowledgePages.WriteChannel.Should().Be("System.Ai/KnowledgeTools");
         CkWritePrincipals.IsValidChannel(KnowledgePages.WriteChannel).Should().BeTrue();
