@@ -33,6 +33,12 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   tenant, or Studio. Generic GraphQL writes of pages are refused since System.Ai 4.23.0. No knowledge tool path
   sets `Verified` on content the tenant wrote (upsert and restore write `Draft`; `knowledge_adopt_platform_updates` only copies the
   status of a seeded Blueprint version, which can be `Verified`, `docs/knowledge-write-guards.md`), and the generic tools are closed (`docs/knowledge-write-guards.md`).
+- **Verified read** (AB#10910): `knowledge_get verified: true` returns the newest Verified version instead of the
+  current one (`KnowledgeConventions.NewestVerifiedVersionAsync(repo, session, slug, current)`, the rule of the
+  answering conventions: tenant versions, Blueprint versions only in the ancestor chain, none after a newer Rejected
+  version; a Rejected current version gives none) or `NotFound`; refused together with `version`. Every answer carries
+  `VersionStatus` of the version shown (`Page.Status` is the current one's). Used for the agent memory index at
+  session start (octo-claude-pm `agent_memory.py`): only text a person verified enters a session's start context.
 - **Content hash contract**: `ContentHash` = SHA-256 (lower-case hex) of `Render(content, slug, 0)`. The curator endpoint of
   octo-ai-services (`KnowledgeCuration.Render`) recomputes it with a port of `Render` (octo-cli no longer does, AB#10849);
   both repos pin the same golden hash (`Services/Knowledge/KnowledgeContentHashGoldenTests` here,
