@@ -322,6 +322,17 @@ wait on `runtime.operations` with the tool's `waitTimeoutMinutes` (the server's 
   `BotClientContext`. A server may echo the caller's bearer token in a message (developer exception page, AB#8418).
 - **Upload once**: `import_archive_data` uploads with `UploadArchiveDataWithTusAsync`; the method and the job fallback
   (`StartImportArchiveDataFromUploadAsync`) take the same tus file id.
+- **CK and runtime model imports (AB#10950)**: `import_ck_model` and `import_runtime_model` run `ImportCk-1` /
+  `ImportRt-1` (System.Bot 3.10) through `Tools/BotImportMethods.cs` in the caller's home tenant
+  (`TryBuildAsync(server, tenantId, null, methodsForResolvedTenant: true)`): tus upload of the file with
+  `UploadModelFileWithTusAsync`, then the method with the upload id, waited on `runtime.operations`. The AB#8568 knowledge
+  check and snapshot of `import_runtime_model` run before, on the file the method uploads. A refusal
+  `CK_MODEL_COMPILE_FAILED` returns the findings in `errors`/`warnings` exactly as after the REST 400
+  (`CkModelCompileFailedException.FromMethodError`, octo-sdk; the outcome carries the `CkMethodError` for that, only its
+  structured members are read). REST import (`models/ImportCk`, `models/ImportRt`) plus the job status only when the
+  target is another tenant, the bot has no tenant tus route (404/405 on the upload, an older bot) or the method is not
+  offered. Tests: `BotRepositoryMethodToolsTests.ImportCkModel_*` / `ImportRuntimeModel_*`, including the REST-vs-method
+  comparison of the compile findings.
 - **`restore_tenant` stays on the job API** until AB#10950: Restore-1 returns counts only, and while the caller's own
   tenant is restored the asset repository answers the operation poll with 404 ("tenant does not exist"), so the wait would
   report a failure for a restore that succeeded. `BotRepositoryMethodToolsTests.RestoreTenant_HomeTenant_StaysOnTheJobApi_*`

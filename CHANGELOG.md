@@ -4,6 +4,10 @@
 
 ### Added
 
+- AB#10950 (Feature AB#5706): `import_ck_model` and `import_runtime_model` import through the asynchronous bot methods
+  `System.Bot/TenantRepository.ImportCk-1` / `ImportRt-1` in the caller's home tenant (tus upload, operation wait) and no
+  longer poll the deprecated job status there. A compile refusal returns the same `errors`/`warnings` as the REST
+  refusal. The REST imports stay for another tenant, an older bot service (no tenant tus route) or a missing method.
 - AB#10910 (Feature AB#10899): `knowledge_get` takes `verified: true` and returns the newest Verified version of a page
   instead of the current one - the current version when it is Verified, else the newest version a person verified by
   the same rule as the answering conventions of `knowledge-schema` (none after a newer Rejected version, or when the

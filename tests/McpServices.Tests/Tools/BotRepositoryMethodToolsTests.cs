@@ -274,6 +274,135 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
 
     // ── Helpers ─────────────────────────────────────────────────────────────
 
+    // ── AB#10950: import_ck_model / import_runtime_model through ImportCk-1 / ImportRt-1 ───────────────────────
+
+    private const string CompileDetail = "The CK model source in draft.zip does not compile: 1 error(s): [42] undefined.";
+
+    private const string CompileErrorsJson =
+        "[{\"messageNumber\":42,\"level\":\"Error\",\"file\":\"types/pump.yaml\",\"elementPath\":\"M/Pump-1\"," +
+        "\"message\":\"undefined\",\"parameters\":{\"attribute\":\"FlowRate\"}}]";
+
+    private const string CompileWarningsJson =
+        "[{\"messageNumber\":7,\"level\":\"Warning\",\"file\":\"ckModel.yaml\",\"elementPath\":null," +
+        "\"message\":\"unused\",\"parameters\":{}}]";
+
+    private const string RuntimeModelJson =
+        "{\"$schema\":\"https://schemas.meshmakers.cloud/runtime-model.schema.json\",\"dependencies\":[],\"entities\":[]}";
+
+    private void GivenModelUpload() =>
+        MockBotClient.Setup(c => c.UploadModelFileWithTusAsync(DefaultTenantId, It.IsAny<string>(),
+                It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("tus-model-1");
+
+    [Fact]
+    public async Task ImportCkModel_HomeTenant_RunsImportCk_AndNeverCallsTheRestImport()
+    {
+        GivenModelUpload();
+        var transferId = StageUpload("model.json");
+        GivenLoopback(Accepted("importCk"),
+            Succeeded("ImportCk-1", $$"""{"jobId":"{{JobId}}","modelIds":["Pump-1.0.0"]}"""));
+
+        var result = await CkModelFileTools.ImportCkModel(MockServer.Object, transferId);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.JobId.Should().Be(JobId);
+        Variables(_service!.Bodies[0]).Should().Contain("\"tusFileId\":\"tus-model-1\"").And.Contain("model.json");
+        MockAssetClient.Verify(c => c.ImportCkModelAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        AssertNoJobApi();
+        FileTransferStore.GetUpload(transferId, CallerOwner).Should().BeNull("a successful import frees the upload");
+    }
+
+    [Fact]
+    public async Task ImportCkModel_CompileFailed_ReturnsTheSameFindingsAsTheRestRefusal()
+    {
+        GivenModelUpload();
+        var transferId = StageUpload("draft.zip");
+        // First call: the method is unavailable, the REST import refuses with 400; second call: ImportCk-1 refuses.
+        GivenLoopback(MethodError("importCk", "METHOD_HANDLER_NOT_AVAILABLE"), Accepted("importCk"),
+            Failed("ImportCk-1", "CK_MODEL_COMPILE_FAILED", ("message", CompileDetail), ("details", "[42] undefined"),
+                ("errors", CompileErrorsJson), ("warnings", CompileWarningsJson), ("fileName", "draft.zip")));
+        var restBody = JsonSerializer.Serialize(new
+        {
+            type = "https://schemas.meshmakers.cloud/errors/ck-model-compile-failed", status = 400,
+            detail = CompileDetail, code = "CK_MODEL_COMPILE_FAILED", message = CompileDetail, fileName = "draft.zip",
+            errors = JsonDocument.Parse(CompileErrorsJson).RootElement,
+            warnings = JsonDocument.Parse(CompileWarningsJson).RootElement
+        });
+        MockAssetClient.Setup(c => c.ImportCkModelAsync(DefaultTenantId, It.IsAny<string>()))
+            .ThrowsAsync(new Meshmakers.Octo.Sdk.ServiceClient.ServiceClientResultException(restBody,
+                HttpStatusCode.BadRequest) { ResponseContent = restBody });
+
+        var rest = await CkModelFileTools.ImportCkModel(MockServer.Object, transferId);
+        var method = await CkModelFileTools.ImportCkModel(MockServer.Object, transferId);
+
+        rest.IsSuccess.Should().BeFalse();
+        method.IsSuccess.Should().BeFalse();
+        method.ErrorCode.Should().Be(rest.ErrorCode).And.Be("CK_MODEL_COMPILE_FAILED");
+        // The REST text adds the HTTP status around the same detail; the findings are what a client acts on.
+        rest.ErrorMessage.Should().Contain(CompileDetail);
+        method.ErrorMessage.Should().Be(CompileDetail);
+        rest.Errors.Should().ContainSingle();
+        method.Errors.Should().BeEquivalentTo(rest.Errors, o => o.WithStrictOrdering());
+        method.Warnings.Should().BeEquivalentTo(rest.Warnings, o => o.WithStrictOrdering());
+        method.Errors[0].Parameters["attribute"].Should().Be("FlowRate");
+        MockAssetClient.Verify(c => c.ImportCkModelAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+        FileTransferStore.GetUpload(transferId, CallerOwner).Should().NotBeNull("a refused draft keeps the upload");
+    }
+
+    [Fact]
+    public async Task ImportCkModel_BotWithoutTenantTusRoute_FallsBackToTheRestImport()
+    {
+        MockBotClient.Setup(c => c.UploadModelFileWithTusAsync(DefaultTenantId, It.IsAny<string>(),
+                It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Meshmakers.Octo.Sdk.ServiceClient.ServiceClientResultException("no route",
+                HttpStatusCode.NotFound));
+        MockAssetClient.Setup(c => c.ImportCkModelAsync(DefaultTenantId, It.IsAny<string>())).ReturnsAsync("legacy");
+        MockBotClient.Setup(c => c.GetImportJobStatus("legacy")).ReturnsAsync(new JobDto { Status = "Succeeded" });
+        GivenLoopback();
+
+        var result = await CkModelFileTools.ImportCkModel(MockServer.Object, StageUpload("model.json"));
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.JobId.Should().Be("legacy");
+        _service!.Bodies.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ImportRuntimeModel_HomeTenant_RunsImportRtWithUpsert_AfterTheKnowledgeCheck()
+    {
+        GivenModelUpload();
+        var (id, path) = FileTransferStore.ReserveUpload(CallerOwner, "data.json");
+        File.WriteAllText(path, RuntimeModelJson);
+        CompleteStagedUpload(id, RuntimeModelJson.Length);
+        GivenLoopback(Accepted("importRt"), Succeeded("ImportRt-1", $$"""{"jobId":"{{JobId}}"}"""));
+
+        var result = await CkModelFileTools.ImportRuntimeModel(MockServer.Object, id,
+            ImportStrategyDto.Upsert);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.JobId.Should().Be(JobId);
+        Variables(_service!.Bodies[0]).Should().Contain("\"tusFileId\":\"tus-model-1\"").And.Contain("UPSERT");
+        MockAssetClient.Verify(c => c.ImportRtModelAsync(It.IsAny<string>(),
+            It.IsAny<ImportStrategyDto>(),
+            It.IsAny<string>()), Times.Never);
+        AssertNoJobApi();
+    }
+
+    [Fact]
+    public async Task ImportRuntimeModel_DeclaredErrorOfTheOperation_IsReturnedWithItsCode()
+    {
+        GivenModelUpload();
+        GivenLoopback(Accepted("importRt"), Failed("ImportRt-1", "RT_IMPORT_FAILED", ("jobId", JobId)));
+
+        var result = await CkModelFileTools.ImportRuntimeModel(MockServer.Object, content: RuntimeModelJson,
+            format: "json");
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be("RT_IMPORT_FAILED");
+        result.ErrorMessage.Should().Contain(JobId);
+        AssertNoJobApi();
+    }
+
     private void AssertNoJobApi()
     {
         MockBotClient.Verify(c => c.GetImportJobStatus(It.IsAny<string>()), Times.Never);

@@ -16,7 +16,13 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     The refusal as <c>CODE: message (params)</c>, or the failure of the call or the wait; always passed through
 ///     <see cref="ErrorTextRedactor.Redact" />. <c>null</c> on success or when unavailable.
 /// </param>
-internal sealed record BotMethodOutcome<T>(bool Unavailable, T? Value, string? OperationId, string? Error)
+/// <param name="MethodError">
+///     AB#10950: the declared error of the start or the operation, when the service sent one, so a tool can read its
+///     structured parameters (e.g. the compile findings of <c>CK_MODEL_COMPILE_FAILED</c>). Its texts are not redacted;
+///     only structured members are read from it, never echoed whole.
+/// </param>
+internal sealed record BotMethodOutcome<T>(bool Unavailable, T? Value, string? OperationId, string? Error,
+    CkMethodError? MethodError = null)
 {
     /// <summary>The operation succeeded.</summary>
     public bool IsSuccess => !Unavailable && Error == null;
@@ -58,7 +64,8 @@ internal static class BotRepositoryMethodCall
         }
         catch (CkMethodCallException ex)
         {
-            return new BotMethodOutcome<T>(false, default, null, Safe(IdentityMethodCall.Describe(ex.Error)));
+            return new BotMethodOutcome<T>(false, default, null, Safe(IdentityMethodCall.Describe(ex.Error)),
+                ex.Error);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -67,7 +74,8 @@ internal static class BotRepositoryMethodCall
 
         if (!accepted.IsSuccess)
         {
-            return new BotMethodOutcome<T>(false, default, null, Safe(IdentityMethodCall.Describe(accepted.Error!)));
+            return new BotMethodOutcome<T>(false, default, null, Safe(IdentityMethodCall.Describe(accepted.Error!)),
+                accepted.Error);
         }
 
         var handle = accepted.Value!;
@@ -78,7 +86,7 @@ internal static class BotRepositoryMethodCall
             return result.IsSuccess
                 ? new BotMethodOutcome<T>(false, result.Value, handle.OperationId, null)
                 : new BotMethodOutcome<T>(false, default, handle.OperationId,
-                    Safe(IdentityMethodCall.Describe(result.Error!)));
+                    Safe(IdentityMethodCall.Describe(result.Error!)), result.Error);
         }
         catch (CkOperationWaitTimeoutException)
         {
@@ -93,7 +101,8 @@ internal static class BotRepositoryMethodCall
         }
         catch (CkMethodCallException ex)
         {
-            return new BotMethodOutcome<T>(false, default, handle.OperationId, Safe(IdentityMethodCall.Describe(ex.Error)));
+            return new BotMethodOutcome<T>(false, default, handle.OperationId, Safe(IdentityMethodCall.Describe(ex.Error)),
+                ex.Error);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
