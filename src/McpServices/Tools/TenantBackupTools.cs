@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Meshmakers.Octo.Backend.McpServices.MethodClients.DataTransferObjects.System.Bot.v3;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Routing;
 using Meshmakers.Octo.Backend.McpServices.Services;
@@ -12,6 +13,9 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     Tenant backup tools — dump + restore via the Bot service. Mirrors octo-cli DumpTenant + RestoreTenant.
 ///     Both operations can move multi-GB files; uploads use the standard prepare_file_upload flow, downloads
 ///     produce a transfer id you fetch via GET /file-transfer/download with the id in the X-Transfer-Id header.
+///     AB#10948: for the caller's home tenant both run through the asynchronous CK methods
+///     <c>System.Bot/TenantRepository.Dump-1</c> / <c>Restore-1</c> (<see cref="BotRepositoryMethodCall" />, no poll of the
+///     deprecated job status); another tenant and a service without the method use the job API as before.
 /// </summary>
 [McpServerToolType]
 public sealed class TenantBackupTools
@@ -45,7 +49,7 @@ public sealed class TenantBackupTools
             };
         }
 
-        var bot = await BotClientContext.TryBuildAsync(server, tenantId);
+        var bot = await BotClientContext.TryBuildAsync(server, tenantId, targetTenantId);
         if (bot.Error != null)
         {
             return new FileDownloadResponse { IsSuccess = false, ErrorMessage = bot.Error };
@@ -53,9 +57,41 @@ public sealed class TenantBackupTools
 
         try
         {
-            var startResponse = await bot.Client!.StartDumpRepositoryAsync(targetTenantId, includeArchiveData);
-            await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
-                TimeSpan.FromMinutes(waitTimeoutMinutes));
+            string? jobId = null;
+            if (bot.HomeTenantClient != null)
+            {
+                var outcome = await BotRepositoryMethodCall.RunAsync(server, bot.HomeTenantClient,
+                    client => client.DumpAsync(includeArchiveData ? true : null),
+                    TimeSpan.FromMinutes(waitTimeoutMinutes));
+                if (!outcome.Unavailable)
+                {
+                    if (!outcome.IsSuccess)
+                    {
+                        return new FileDownloadResponse
+                        {
+                            IsSuccess = false, TenantId = bot.TenantId, ErrorMessage = outcome.Error
+                        };
+                    }
+
+                    jobId = outcome.Value?.JobId;
+                    if (string.IsNullOrWhiteSpace(jobId))
+                    {
+                        return new FileDownloadResponse
+                        {
+                            IsSuccess = false, TenantId = bot.TenantId,
+                            ErrorMessage = $"The dump operation '{outcome.OperationId}' succeeded without a job id."
+                        };
+                    }
+                }
+            }
+
+            if (jobId == null)
+            {
+                var startResponse = await bot.Client!.StartDumpRepositoryAsync(targetTenantId, includeArchiveData);
+                await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
+                    TimeSpan.FromMinutes(waitTimeoutMinutes));
+                jobId = startResponse.JobId;
+            }
 
             var effectiveFileName = string.IsNullOrWhiteSpace(fileName)
                 ? $"{targetTenantId}-dump.tar.gz"
@@ -64,7 +100,7 @@ public sealed class TenantBackupTools
             var store = server.Services!.GetRequiredService<IFileTransferStore>();
             var tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}_{effectiveFileName}");
 
-            await bot.Client.DownloadDumpToFileAsync(targetTenantId, startResponse.JobId, tempPath);
+            await bot.Client!.DownloadDumpToFileAsync(targetTenantId, jobId, tempPath);
             var handout = FileTransferHandout.RegisterDownload(server, store, tempPath, effectiveFileName);
             if (handout == null)
             {
@@ -154,7 +190,7 @@ public sealed class TenantBackupTools
             };
         }
 
-        var bot = await BotClientContext.TryBuildAsync(server, tenantId);
+        var bot = await BotClientContext.TryBuildAsync(server, tenantId, targetTenantId);
         if (bot.Error != null)
         {
             return new JobStartedResponse { IsSuccess = false, ErrorMessage = bot.Error };
@@ -162,12 +198,49 @@ public sealed class TenantBackupTools
 
         try
         {
-            var startResponse = await bot.Client!.RestoreRepositoryWithTusAsync(
-                targetTenantId, databaseName, upload.FilePath, oldDatabaseName,
-                restoreArchiveData: restoreArchiveData);
+            // Upload once; the method and the job API both start from the tus upload id.
+            var tusFileId = await bot.Client!.UploadRestoreFileWithTusAsync(targetTenantId, databaseName,
+                upload.FilePath, oldDatabaseName);
 
-            await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
-                TimeSpan.FromMinutes(waitTimeoutMinutes));
+            string? jobId = null;
+            var detail = string.Empty;
+            if (bot.HomeTenantClient != null)
+            {
+                var outcome = await BotRepositoryMethodCall.RunAsync(server, bot.HomeTenantClient,
+                    client => client.RestoreAsync(tusFileId, databaseName, oldDatabaseName,
+                        restoreArchiveData ? true : null),
+                    TimeSpan.FromMinutes(waitTimeoutMinutes));
+                if (!outcome.Unavailable)
+                {
+                    if (!outcome.IsSuccess)
+                    {
+                        return new JobStartedResponse
+                        {
+                            IsSuccess = false, TenantId = bot.TenantId, ErrorMessage = outcome.Error
+                        };
+                    }
+
+                    jobId = outcome.Value?.JobId ?? string.Empty;
+                    detail = DescribeRestoreResult(outcome.Value);
+                    if (outcome.Value?.FailedArchiveCount > 0)
+                    {
+                        return new JobStartedResponse
+                        {
+                            IsSuccess = false, TenantId = bot.TenantId, JobId = jobId,
+                            ErrorMessage = $"Tenant '{targetTenantId}' restored with failed archives; the tenant is not fully restored.{detail}"
+                        };
+                    }
+                }
+            }
+
+            if (jobId == null)
+            {
+                var startResponse = await bot.Client.StartRestoreFromUploadAsync(targetTenantId, tusFileId,
+                    databaseName, oldDatabaseName, restoreArchiveData);
+                await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
+                    TimeSpan.FromMinutes(waitTimeoutMinutes));
+                jobId = startResponse.JobId;
+            }
 
             // Success — clean up the upload buffer.
             store.DeleteUpload(transferId);
@@ -176,16 +249,33 @@ public sealed class TenantBackupTools
             {
                 IsSuccess = true,
                 TenantId = bot.TenantId,
-                JobId = startResponse.JobId,
+                JobId = jobId,
                 Message =
-                    $"Tenant '{targetTenantId}' restored from upload (job '{startResponse.JobId}'). " +
+                    $"Tenant '{targetTenantId}' restored from upload (job '{jobId}'). " +
                     $"Database '{databaseName}'" +
-                    (oldDatabaseName != null ? $" (old: '{oldDatabaseName}')" : string.Empty) + "."
+                    (oldDatabaseName != null ? $" (old: '{oldDatabaseName}')" : string.Empty) + "." + detail
             };
         }
         catch (Exception ex)
         {
             return new JobStartedResponse { IsSuccess = false, ErrorMessage = ex.Message };
         }
+    }
+
+    /// <summary>The counts of a Restore-1 result and what to do about them (AB#10948).</summary>
+    internal static string DescribeRestoreResult(RtRepositoryRestoreResultRecordDto? result)
+    {
+        if (result == null)
+        {
+            return string.Empty;
+        }
+
+        var text = $" Archives: {result.ArchiveCount ?? 0}, failed: {result.FailedArchiveCount ?? 0}, secrets to re-enter: {result.SecretsToReEnterCount ?? 0}.";
+        if (result.ClearCacheRequired == true)
+        {
+            text += " The services may not have set the restored tenant up: run ClearCache for the tenant.";
+        }
+
+        return text;
     }
 }

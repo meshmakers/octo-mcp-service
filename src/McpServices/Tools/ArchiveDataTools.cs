@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using Meshmakers.Octo.Backend.McpServices.MethodClients.DataTransferObjects.System.Bot.v3;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Routing;
 using Meshmakers.Octo.Backend.McpServices.Services;
@@ -65,7 +66,7 @@ public sealed class ArchiveDataTools
             };
         }
 
-        var bot = await BotClientContext.TryBuildAsync(server, tenantId);
+        var bot = await BotClientContext.TryBuildAsync(server, tenantId, null, methodsForResolvedTenant: true);
         if (bot.Error != null)
         {
             return new FileDownloadResponse { IsSuccess = false, ErrorMessage = bot.Error };
@@ -73,16 +74,49 @@ public sealed class ArchiveDataTools
 
         try
         {
-            var startResponse = await bot.Client!.StartExportArchiveDataAsync(bot.TenantId!, archiveRtId, from, to);
-            await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
-                TimeSpan.FromMinutes(waitTimeoutMinutes));
+            // AB#10948: the asynchronous method in the caller's home tenant, the job API otherwise or without the method.
+            string? jobId = null;
+            if (bot.HomeTenantClient != null)
+            {
+                var outcome = await BotRepositoryMethodCall.RunAsync(server, bot.HomeTenantClient,
+                    client => client.ExportArchiveDataAsync(archiveRtId, from, to),
+                    TimeSpan.FromMinutes(waitTimeoutMinutes));
+                if (!outcome.Unavailable)
+                {
+                    if (!outcome.IsSuccess)
+                    {
+                        return new FileDownloadResponse
+                        {
+                            IsSuccess = false, TenantId = bot.TenantId, ErrorMessage = outcome.Error
+                        };
+                    }
+
+                    jobId = outcome.Value?.JobId;
+                    if (string.IsNullOrWhiteSpace(jobId))
+                    {
+                        return new FileDownloadResponse
+                        {
+                            IsSuccess = false, TenantId = bot.TenantId,
+                            ErrorMessage = $"The export operation '{outcome.OperationId}' succeeded without a job id."
+                        };
+                    }
+                }
+            }
+
+            if (jobId == null)
+            {
+                var startResponse = await bot.Client!.StartExportArchiveDataAsync(bot.TenantId!, archiveRtId, from, to);
+                await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
+                    TimeSpan.FromMinutes(waitTimeoutMinutes));
+                jobId = startResponse.JobId;
+            }
 
             var effectiveFileName = string.IsNullOrWhiteSpace(fileName) ? "archive-export.zip" : fileName;
 
             var store = server.Services!.GetRequiredService<IFileTransferStore>();
             var tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}_{effectiveFileName}");
 
-            await bot.Client.DownloadDumpToFileAsync(bot.TenantId!, startResponse.JobId, tempPath);
+            await bot.Client!.DownloadDumpToFileAsync(bot.TenantId!, jobId, tempPath);
             var handout = FileTransferHandout.RegisterDownload(server, store, tempPath, effectiveFileName);
             if (handout == null)
             {
@@ -161,7 +195,7 @@ public sealed class ArchiveDataTools
             };
         }
 
-        var bot = await BotClientContext.TryBuildAsync(server, tenantId);
+        var bot = await BotClientContext.TryBuildAsync(server, tenantId, null, methodsForResolvedTenant: true);
         if (bot.Error != null)
         {
             return new JobStartedResponse { IsSuccess = false, ErrorMessage = bot.Error };
@@ -169,11 +203,40 @@ public sealed class ArchiveDataTools
 
         try
         {
-            var startResponse = await bot.Client!.StartImportArchiveDataWithTusAsync(
-                bot.TenantId!, archiveRtId, upload.FilePath, mode);
+            // Upload once; the method and the job API both start from the tus upload id (AB#10948).
+            var tusFileId = await bot.Client!.UploadArchiveDataWithTusAsync(bot.TenantId!, archiveRtId,
+                upload.FilePath);
 
-            await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
-                TimeSpan.FromMinutes(waitTimeoutMinutes));
+            string? jobId = null;
+            var rows = string.Empty;
+            if (bot.HomeTenantClient != null)
+            {
+                var outcome = await BotRepositoryMethodCall.RunAsync(server, bot.HomeTenantClient,
+                    client => client.ImportArchiveDataAsync(tusFileId, archiveRtId, ToMethodMode(mode)),
+                    TimeSpan.FromMinutes(waitTimeoutMinutes));
+                if (!outcome.Unavailable)
+                {
+                    if (!outcome.IsSuccess)
+                    {
+                        return new JobStartedResponse
+                        {
+                            IsSuccess = false, TenantId = bot.TenantId, ErrorMessage = outcome.Error
+                        };
+                    }
+
+                    jobId = outcome.Value?.JobId ?? string.Empty;
+                    rows = $", {outcome.Value?.RowCount ?? 0} row(s) read";
+                }
+            }
+
+            if (jobId == null)
+            {
+                var startResponse = await bot.Client.StartImportArchiveDataFromUploadAsync(bot.TenantId!, tusFileId,
+                    archiveRtId, mode);
+                await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
+                    TimeSpan.FromMinutes(waitTimeoutMinutes));
+                jobId = startResponse.JobId;
+            }
 
             // Success — clean up the upload buffer.
             store.DeleteUpload(transferId);
@@ -182,9 +245,9 @@ public sealed class ArchiveDataTools
             {
                 IsSuccess = true,
                 TenantId = bot.TenantId,
-                JobId = startResponse.JobId,
+                JobId = jobId,
                 Message =
-                    $"Archive '{archiveRtId}' import completed (mode {mode}, job '{startResponse.JobId}')."
+                    $"Archive '{archiveRtId}' import completed (mode {mode}, job '{jobId}'{rows})."
             };
         }
         catch (Exception ex)
@@ -192,6 +255,13 @@ public sealed class ArchiveDataTools
             return new JobStartedResponse { IsSuccess = false, ErrorMessage = ex.Message };
         }
     }
+
+    /// <summary>The import mode of the job API as the enum of the CK method (same keys, AB#8447).</summary>
+    internal static RtArchiveImportModeEnum ToMethodMode(ArchiveImportMode mode) => mode switch
+    {
+        ArchiveImportMode.Upsert => RtArchiveImportModeEnum.Upsert,
+        _ => RtArchiveImportModeEnum.InsertOnly
+    };
 
     /// <summary>Parse an optional ISO-8601 UTC timestamp. Returns false with an error message on a bad value.</summary>
     private static bool TryParseUtc(string? value, out DateTime? result, out string? error)

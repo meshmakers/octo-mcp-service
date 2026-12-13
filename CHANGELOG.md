@@ -33,6 +33,14 @@
 
 ### Changed
 
+- AB#10948 (Feature AB#5706): `dump_tenant`, `restore_tenant`, `export_archive_data` and `import_archive_data` run, in the
+  caller's home tenant, through the asynchronous CK methods `System.Bot/TenantRepository.Dump-1`, `Restore-1`,
+  `ExportArchiveData-1` and `ImportArchiveData-1` and no longer poll the deprecated bot job API `system/v1/jobs`; the
+  job API stays for a service without the method and for another tenant (no token exchange). The upload is made once;
+  downloads use the tenant route `{tenantId}/v1/jobs/download` (octo-sdk). `restore_tenant` reports archives, failed
+  archives (not a success), secrets to re-enter and a needed ClearCache. Every tool call that still uses the deprecated
+  job API logs one warning per endpoint. **Requires octo-sdk with AB#10948.** Docs: `docs/ck-method-clients.md`.
+
 - AB#10849: the Verified refusal of `knowledge_set_status` and the tool descriptions name octo-cli
   `SetKnowledgePageStatus` without `-tid` (it works on the tenant of its context) and the role `KnowledgeCurator`; a
   generic GraphQL write of a page is no longer offered (System.Ai 4.23.0 refuses it).

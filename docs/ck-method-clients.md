@@ -298,3 +298,33 @@ echoed password redacted, a canary searched in the serialized response, `SENSITI
 log, with it in no line).
 
 For `Bot` system-scoped one-offs (e.g., `reconfigure_log_level` dispatch), grab it via `server.Services.GetRequiredService<IOctoServiceClientFactory>()` directly — there is no helper because the call sites are too few.
+
+### Bot jobs: dump, restore and archive data through `System.Bot/TenantRepository` (AB#10948)
+
+The bot job API `system/v1/jobs` is deprecated (REST wave `BotJobs1`). `dump_tenant`, `restore_tenant`,
+`export_archive_data` and `import_archive_data` run the asynchronous methods `System.Bot/TenantRepository.Dump-1`,
+`Restore-1`, `ExportArchiveData-1` and `ImportArchiveData-1` (System.Bot 3.8, `construction-kits.yaml` imports
+`System.Bot-[3.8,4.0)`, generated `RtTenantRepositoryMethodClient`) through `Tools/BotRepositoryMethodCall.cs`: start,
+wait on `runtime.operations` with the tool's `waitTimeoutMinutes` (the server's `TimeProvider`), no poll of the job status.
+
+- **Only in the caller's home tenant.** `BotClientContext.TryBuildAsync(server, tenantId, methodTargetTenantId)` builds
+  `HomeTenantClient` (same home token) only when the job's tenant equals the `tenant_id` of the token. A job of another
+  tenant (a parent administering a child, admitted by the bot's `[AllowParentTenantAdministration]`) keeps the job API,
+  deliberately without a token exchange; this path blocks the removal of `system/v1/jobs` until it has a method path.
+  Agent tokens stay refused for foreign tenants (AB#9729).
+- **Fallback** to the job API only when the method is not offered (`IdentityMethodCall.IsMethodUnavailable`: no live
+  handler, schema without it). A declared error (`DUMP_FAILED`, `RESTORE_FAILED`, `UPLOAD_NOT_FOUND`, ...) or another
+  refusal is the tool's error (redacted); an operation that outlives the timeout returns its id ("keeps running").
+- **Upload once**: `restore_tenant` / `import_archive_data` upload with `UploadRestoreFileWithTusAsync` /
+  `UploadArchiveDataWithTusAsync`; the method and the job fallback (`StartRestoreFromUploadAsync`,
+  `StartImportArchiveDataFromUploadAsync`) take the same tus file id.
+- **Restore result**: the message names archives, failed archives, secrets to re-enter and, when needed, "run ClearCache
+  for the tenant"; failed archives are no success. Until AB#10950 Restore-1 returns counts only.
+- **Deprecation log**: `BotClientContext.WithDeprecationLog` logs one warning per deprecated endpoint a tool call uses
+  (`IBotServicesClient.DeprecatedEndpointUsed`: job status of a job type without an operation handle, download fallback);
+  endpoint and reason only, never tenant, job id or token.
+- Still on the job API (AB#10950): `import_ck_model`, `import_runtime_model`, the runtime-model exports, the fixup run and
+  the secret sweep tools (`JobPollingHelper`).
+- Tests: `BotRepositoryMethodToolsTests` (method path per tool without job API, another tenant without tenant client,
+  fallback without a second upload, declared error, timeout, failed archives, mode mapping, one warning per endpoint);
+  `TenantBackupToolsTests`, `ArchiveDataToolsTests` cover the job API path (`CkMethods.HandlerNotAvailable()`).

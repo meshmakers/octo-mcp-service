@@ -12,6 +12,9 @@ public class TenantBackupToolsTests : ToolTestBase
     public TenantBackupToolsTests()
     {
         GivenAuthenticated();
+        // These tests cover the job API path: the TenantRepository methods are not offered (AB#10948). The method path
+        // is covered by BotRepositoryMethodToolsTests.
+        CkMethods.HandlerNotAvailable();
     }
 
     private void GivenJobSucceeds(string jobId) =>
@@ -145,10 +148,9 @@ public class TenantBackupToolsTests : ToolTestBase
 
         result.IsSuccess.Should().BeFalse();
         result.ErrorMessage.Should().Contain("confirm=true");
-        MockBotClient.Verify(c => c.RestoreRepositoryWithTusAsync(
+        MockBotClient.Verify(c => c.UploadRestoreFileWithTusAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<Action<double>?>(),
-            It.IsAny<CancellationToken>()),
+            It.IsAny<string>(), It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -156,9 +158,10 @@ public class TenantBackupToolsTests : ToolTestBase
     public async Task RestoreTenant_WithConfirm_CallsTusAndWaits()
     {
         var (transferId, _) = StageRestoreUpload();
-        MockBotClient.Setup(c => c.RestoreRepositoryWithTusAsync(
-                "target", "newdb", It.IsAny<string>(),
-                null, false, It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+        MockBotClient.Setup(c => c.UploadRestoreFileWithTusAsync(
+                "target", "newdb", It.IsAny<string>(), null, It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("tus-1");
+        MockBotClient.Setup(c => c.StartRestoreFromUploadAsync("target", "tus-1", "newdb", null, false))
             .ReturnsAsync(new JobResponseDto("restore-1"));
         GivenJobSucceeds("restore-1");
 
@@ -169,18 +172,17 @@ public class TenantBackupToolsTests : ToolTestBase
         result.JobId.Should().Be("restore-1");
         // Upload buffer cleaned up on success.
         FileTransferStore.GetUpload(transferId, CallerOwner).Should().BeNull();
-        MockBotClient.Verify(c => c.RestoreRepositoryWithTusAsync(
-            "target", "newdb", It.IsAny<string>(),
-            null, false, It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()), Times.Once);
+        MockBotClient.Verify(c => c.StartRestoreFromUploadAsync("target", "tus-1", "newdb", null, false), Times.Once);
     }
 
     [Fact]
     public async Task RestoreTenant_RestoreArchiveData_PassesFlagToSdk()
     {
         var (transferId, _) = StageRestoreUpload();
-        MockBotClient.Setup(c => c.RestoreRepositoryWithTusAsync(
-                "target", "newdb", It.IsAny<string>(),
-                null, true, It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+        MockBotClient.Setup(c => c.UploadRestoreFileWithTusAsync(
+                "target", "newdb", It.IsAny<string>(), null, It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("tus-1");
+        MockBotClient.Setup(c => c.StartRestoreFromUploadAsync("target", "tus-1", "newdb", null, true))
             .ReturnsAsync(new JobResponseDto("restore-arc"));
         GivenJobSucceeds("restore-arc");
 
@@ -188,18 +190,17 @@ public class TenantBackupToolsTests : ToolTestBase
             transferId, "target", "newdb", restoreArchiveData: true, confirm: true);
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
-        MockBotClient.Verify(c => c.RestoreRepositoryWithTusAsync(
-            "target", "newdb", It.IsAny<string>(),
-            null, true, It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()), Times.Once);
+        MockBotClient.Verify(c => c.StartRestoreFromUploadAsync("target", "tus-1", "newdb", null, true), Times.Once);
     }
 
     [Fact]
     public async Task RestoreTenant_WithOldDatabaseName_PassesItToSdk()
     {
         var (transferId, _) = StageRestoreUpload();
-        MockBotClient.Setup(c => c.RestoreRepositoryWithTusAsync(
-                "target", "newdb", It.IsAny<string>(),
-                "olddb", false, It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+        MockBotClient.Setup(c => c.UploadRestoreFileWithTusAsync(
+                "target", "newdb", It.IsAny<string>(), "olddb", It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("tus-1");
+        MockBotClient.Setup(c => c.StartRestoreFromUploadAsync("target", "tus-1", "newdb", "olddb", false))
             .ReturnsAsync(new JobResponseDto("restore-2"));
         GivenJobSucceeds("restore-2");
 
@@ -207,9 +208,7 @@ public class TenantBackupToolsTests : ToolTestBase
             transferId, "target", "newdb", oldDatabaseName: "olddb", confirm: true);
 
         result.IsSuccess.Should().BeTrue();
-        MockBotClient.Verify(c => c.RestoreRepositoryWithTusAsync(
-            "target", "newdb", It.IsAny<string>(),
-            "olddb", false, It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()), Times.Once);
+        MockBotClient.Verify(c => c.StartRestoreFromUploadAsync("target", "tus-1", "newdb", "olddb", false), Times.Once);
     }
 
     [Fact]
