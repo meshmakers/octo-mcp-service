@@ -77,6 +77,7 @@ public sealed class CkModelFileTools
 
         IFileTransferStore? store = null;
         string filePath;
+        string? uploadFileName = null;
         if (hasUpload)
         {
             store = server.Services!.GetRequiredService<IFileTransferStore>();
@@ -91,6 +92,7 @@ public sealed class CkModelFileTools
             }
 
             filePath = upload.FilePath;
+            uploadFileName = upload.FileName;
         }
         else
         {
@@ -124,10 +126,24 @@ public sealed class CkModelFileTools
                 filePath = inlinePath = staged.FilePath;
             }
 
-            var bot = await BotClientContext.TryBuildAsync(server, tenantId);
+            var bot = await BotClientContext.TryBuildAsync(server, tenantId, null, methodsForResolvedTenant: true);
             if (bot.Error != null)
             {
                 return new CkModelImportResponse { IsSuccess = false, ErrorMessage = bot.Error };
+            }
+
+            // AB#10950: ImportCk-1 first; the REST import only when the method cannot run (older bot, other tenant).
+            var viaMethod = await BotImportMethods.TryImportCkAsync(server, bot, filePath,
+                uploadFileName ?? Path.GetFileName(filePath),
+                TimeSpan.FromMinutes(waitTimeoutMinutes));
+            if (viaMethod != null)
+            {
+                if (viaMethod.IsSuccess && hasUpload)
+                {
+                    store!.DeleteUpload(transferId!);
+                }
+
+                return ToCkImportResponse(viaMethod, asset.TenantId);
             }
 
             try
@@ -175,6 +191,37 @@ public sealed class CkModelFileTools
     }
 
     /// <summary>
+    ///     AB#10950: the answer of an import through <c>ImportCk-1</c>, with the compile findings of
+    ///     <c>CK_MODEL_COMPILE_FAILED</c> in <c>errors</c>/<c>warnings</c> exactly as after the REST refusal.
+    /// </summary>
+    internal static CkModelImportResponse ToCkImportResponse(BotImportOutcome outcome, string? tenantId)
+    {
+        if (outcome.IsSuccess)
+        {
+            return new CkModelImportResponse
+            {
+                IsSuccess = true,
+                TenantId = tenantId,
+                JobId = outcome.JobId,
+                Message = $"CK model import completed (job '{outcome.JobId}', operation '{outcome.OperationId}')."
+            };
+        }
+
+        var response = new CkModelImportResponse
+        {
+            IsSuccess = false, TenantId = tenantId, ErrorCode = outcome.ErrorCode, ErrorMessage = outcome.ErrorMessage
+        };
+        if (outcome.CompileFailure is { } failed)
+        {
+            response.ErrorMessage = ErrorTextRedactor.Redact(failed.Detail ?? outcome.ErrorMessage ?? failed.Message);
+            response.Errors = failed.Errors.ToList();
+            response.Warnings = failed.Warnings.ToList();
+        }
+
+        return response;
+    }
+
+    /// <summary>
     ///     Import a runtime model: an uploaded file (YAML, JSON, or zipped variant; prepare_file_upload first) or, for
     ///     MCP-only clients such as agents, inline as <paramref name="content" /> (AB#10273).
     /// </summary>
@@ -210,6 +257,11 @@ public sealed class CkModelFileTools
         Task<string> SdkCall(Sdk.ServiceClient.AssetRepositoryServices.System.IAssetServicesClient asset, string tid,
             string path) => asset.ImportRtModelAsync(tid, importStrategy, path);
 
+        // AB#10950: ImportRt-1 on the checked snapshot first; the REST import only when the method cannot run.
+        Task<BotImportOutcome?> MethodCall(BotClientContext bot, string path) =>
+            BotImportMethods.TryImportRtAsync(server, bot, path, importStrategy == ImportStrategyDto.Upsert,
+                TimeSpan.FromMinutes(waitTimeoutMinutes));
+
         var hasUpload = !string.IsNullOrWhiteSpace(transferId);
         var hasContent = !string.IsNullOrWhiteSpace(content);
         if (hasUpload == hasContent)
@@ -225,7 +277,8 @@ public sealed class CkModelFileTools
 
         if (hasUpload)
         {
-            return await RunImport(server, transferId!, tenantId, waitTimeoutMinutes, SdkCall, opName, precheck);
+            return await RunImport(server, transferId!, tenantId, waitTimeoutMinutes, SdkCall, MethodCall, opName,
+                precheck);
         }
 
         // AB#10273: inline content goes through the same check and import as an upload, from a private file of the call.
@@ -279,10 +332,15 @@ public sealed class CkModelFileTools
                 return refusal;
             }
 
-            var bot = await BotClientContext.TryBuildAsync(server, tenantId);
+            var bot = await BotClientContext.TryBuildAsync(server, tenantId, null, methodsForResolvedTenant: true);
             if (bot.Error != null)
             {
                 return new JobStartedResponse { IsSuccess = false, ErrorMessage = bot.Error };
+            }
+
+            if (await MethodCall(bot, path) is { } viaMethod)
+            {
+                return ToJobResponse(viaMethod, asset.TenantId, opName);
             }
 
             try
@@ -311,6 +369,19 @@ public sealed class CkModelFileTools
             }
         }
     }
+
+    /// <summary>AB#10950: the answer of an import through an asynchronous bot method.</summary>
+    internal static JobStartedResponse ToJobResponse(BotImportOutcome outcome, string? tenantId, string opName) =>
+        outcome.IsSuccess
+            ? new JobStartedResponse
+            {
+                IsSuccess = true, TenantId = tenantId, JobId = outcome.JobId,
+                Message = $"{opName} completed (job '{outcome.JobId}', operation '{outcome.OperationId}')."
+            }
+            : new JobStartedResponse
+            {
+                IsSuccess = false, TenantId = tenantId, ErrorCode = outcome.ErrorCode, ErrorMessage = outcome.ErrorMessage
+            };
 
     /// <summary>Inline runtime model content at most (UTF-8 bytes), as the inline CK model draft (AB#10273).</summary>
     internal const int InlineRuntimeModelMaxBytes = 1024 * 1024;
@@ -465,7 +536,7 @@ public sealed class CkModelFileTools
     private static async Task<JobStartedResponse> RunImport(
         McpServer server, string transferId, string? tenantId, int waitTimeoutMinutes,
         Func<Sdk.ServiceClient.AssetRepositoryServices.System.IAssetServicesClient, string, string, Task<string>> sdkCall,
-        string opName, ImportPrecheck precheck)
+        Func<BotClientContext, string, Task<BotImportOutcome?>> methodCall, string opName, ImportPrecheck precheck)
     {
         if (string.IsNullOrWhiteSpace(transferId))
         {
@@ -503,10 +574,20 @@ public sealed class CkModelFileTools
 
         async Task<JobStartedResponse> ImportFileAsync(string filePath)
         {
-            var bot = await BotClientContext.TryBuildAsync(server, tenantId);
+            var bot = await BotClientContext.TryBuildAsync(server, tenantId, null, methodsForResolvedTenant: true);
             if (bot.Error != null)
             {
                 return new JobStartedResponse { IsSuccess = false, ErrorMessage = bot.Error };
+            }
+
+            if (await methodCall(bot, filePath) is { } viaMethod)
+            {
+                if (viaMethod.IsSuccess)
+                {
+                    store.DeleteUpload(transferId);
+                }
+
+                return ToJobResponse(viaMethod, asset.TenantId, opName);
             }
 
             try

@@ -16,7 +16,13 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     The refusal as <c>CODE: message (params)</c>, or the failure of the call or the wait; always passed through
 ///     <see cref="ErrorTextRedactor.Redact" />. <c>null</c> on success or when unavailable.
 /// </param>
-internal sealed record BotMethodOutcome<T>(bool Unavailable, T? Value, string? OperationId, string? Error)
+/// <param name="MethodError">
+///     AB#10950: the declared error of the start or the operation, when the service sent one, so a tool can read its
+///     structured parameters (e.g. the compile findings of <c>CK_MODEL_COMPILE_FAILED</c>). Its texts are not redacted;
+///     only structured members are read from it, never echoed whole.
+/// </param>
+internal sealed record BotMethodOutcome<T>(bool Unavailable, T? Value, string? OperationId, string? Error,
+    CkMethodError? MethodError = null)
 {
     /// <summary>The operation succeeded.</summary>
     public bool IsSuccess => !Unavailable && Error == null;
@@ -26,7 +32,7 @@ internal sealed record BotMethodOutcome<T>(bool Unavailable, T? Value, string? O
 ///     AB#10948: runs dump and archive data export/import through the asynchronous CK methods of
 ///     <c>System.Bot/TenantRepository</c> (System.Bot 3.8) instead of the deprecated job API <c>system/v1/jobs</c>: the call
 ///     returns an operation handle and the wait reads <c>runtime.operations</c> on the tenant client, with no poll of the
-///     job status (<c>restore_tenant</c> stays on the job API until AB#10950). The tools fall back to the job API only when
+///     job status; <c>restore_tenant</c> runs through <c>Restore-1</c> since AB#10950. The tools fall back to the job API only when
 ///     the method is unavailable (<see cref="IdentityMethodCall.IsMethodUnavailable" />) or the job's tenant is not the
 ///     caller's home tenant (<see cref="BotClientContext.HomeTenantClient" /> is <c>null</c>).
 ///     <para>
@@ -41,10 +47,13 @@ internal static class BotRepositoryMethodCall
     /// <summary>
     ///     Starts the method and waits for its operation, at most <paramref name="timeout" />, on the clock of the
     ///     server's <see cref="TimeProvider" /> (the system clock unless a test registers one).
+    ///     <paramref name="toleratedReadFailure" /> (AB#10950, only the restore of the caller's home tenant) names the one
+    ///     read failure the wait reads through, for at most <see cref="CkOperationWaitOptions.ReadFailureTolerance" />; the
+    ///     end still comes only from the operation.
     /// </summary>
     internal static async Task<BotMethodOutcome<T>> RunAsync<T>(McpServer server, ITenantClient tenantClient,
         Func<RtTenantRepositoryMethodClient, Task<CkMethodResult<CkOperationHandle<T>>>> start, TimeSpan timeout,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Func<Exception, bool>? toleratedReadFailure = null)
     {
         var timeProvider = server.Services?.GetService<TimeProvider>() ?? TimeProvider.System;
         CkMethodResult<CkOperationHandle<T>> accepted;
@@ -58,7 +67,8 @@ internal static class BotRepositoryMethodCall
         }
         catch (CkMethodCallException ex)
         {
-            return new BotMethodOutcome<T>(false, default, null, Safe(IdentityMethodCall.Describe(ex.Error)));
+            return new BotMethodOutcome<T>(false, default, null, Safe(IdentityMethodCall.Describe(ex.Error)),
+                ex.Error);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -67,24 +77,34 @@ internal static class BotRepositoryMethodCall
 
         if (!accepted.IsSuccess)
         {
-            return new BotMethodOutcome<T>(false, default, null, Safe(IdentityMethodCall.Describe(accepted.Error!)));
+            return new BotMethodOutcome<T>(false, default, null, Safe(IdentityMethodCall.Describe(accepted.Error!)),
+                accepted.Error);
         }
 
         var handle = accepted.Value!;
         try
         {
             var result = await new CkOperationsClient(tenantClient).WaitForOperationAsync(handle, null,
-                new CkOperationWaitOptions { Timeout = timeout, TimeProvider = timeProvider }, cancellationToken);
+                new CkOperationWaitOptions
+                {
+                    Timeout = timeout, TimeProvider = timeProvider, ToleratedReadFailure = toleratedReadFailure
+                }, cancellationToken);
             return result.IsSuccess
                 ? new BotMethodOutcome<T>(false, result.Value, handle.OperationId, null)
                 : new BotMethodOutcome<T>(false, default, handle.OperationId,
-                    Safe(IdentityMethodCall.Describe(result.Error!)));
+                    Safe(IdentityMethodCall.Describe(result.Error!)), result.Error);
         }
         catch (CkOperationWaitTimeoutException)
         {
             return new BotMethodOutcome<T>(false, default, handle.OperationId,
                 $"Operation '{handle.OperationId}' did not complete within {timeout.TotalMinutes:N0} minutes; it keeps " +
                 "running (octo-cli GetOperation reads it).");
+        }
+        catch (CkOperationReadFailureToleranceExceededException ex)
+        {
+            return new BotMethodOutcome<T>(false, default, handle.OperationId,
+                $"Operation '{handle.OperationId}' could not be read for {ex.Tolerance.TotalMinutes:N0} minutes " +
+                $"({Safe(ex.InnerException?.Message ?? string.Empty)}); its state is unknown (octo-cli GetOperation reads it).");
         }
         catch (CkOperationQueryException ex)
         {
@@ -93,7 +113,8 @@ internal static class BotRepositoryMethodCall
         }
         catch (CkMethodCallException ex)
         {
-            return new BotMethodOutcome<T>(false, default, handle.OperationId, Safe(IdentityMethodCall.Describe(ex.Error)));
+            return new BotMethodOutcome<T>(false, default, handle.OperationId, Safe(IdentityMethodCall.Describe(ex.Error)),
+                ex.Error);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

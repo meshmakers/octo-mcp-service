@@ -321,18 +321,43 @@ wait on `runtime.operations` with the tool's `waitTimeoutMinutes` (the server's 
   failure of the wait (with the operation id), the tool's own catch (download, upload) and the errors of
   `BotClientContext`. A server may echo the caller's bearer token in a message (developer exception page, AB#8418).
 - **Upload once**: `import_archive_data` uploads with `UploadArchiveDataWithTusAsync`; the method and the job fallback
-  (`StartImportArchiveDataFromUploadAsync`) take the same tus file id.
-- **`restore_tenant` stays on the job API** until AB#10950: Restore-1 returns counts only, and while the caller's own
-  tenant is restored the asset repository answers the operation poll with 404 ("tenant does not exist"), so the wait would
-  report a failure for a restore that succeeded. `BotRepositoryMethodToolsTests.RestoreTenant_HomeTenant_StaysOnTheJobApi_*`
-  pins it.
+  (`StartImportArchiveDataFromUploadAsync`) take the same tus file id (`restore_tenant` likewise, AB#10950).
+- **CK and runtime model imports (AB#10950)**: `import_ck_model` and `import_runtime_model` run `ImportCk-1` /
+  `ImportRt-1` (System.Bot 3.10) through `Tools/BotImportMethods.cs` in the caller's home tenant
+  (`TryBuildAsync(server, tenantId, null, methodsForResolvedTenant: true)`): tus upload of the file with
+  `UploadModelFileWithTusAsync`, then the method with the upload id, waited on `runtime.operations`. The AB#8568 knowledge
+  check and snapshot of `import_runtime_model` run before, on the file the method uploads. A refusal
+  `CK_MODEL_COMPILE_FAILED` returns the findings in `errors`/`warnings` exactly as after the REST 400
+  (`CkModelCompileFailedException.FromMethodError`, octo-sdk; the outcome carries the `CkMethodError` for that, only its
+  structured members are read). REST import (`models/ImportCk`, `models/ImportRt`) plus the job status only when the
+  target is another tenant, the tenant's `System.Bot` is older than 3.10.0 (`BotImportMethodCapability`, read before
+  anything is uploaded; decided by capability, never by an HTTP status, Odin 2026-12-13), the capability query failed in
+  any way (GraphQL error, HTTP 401/403/5xx, network or HTTP timeout; REST enforces its own role gate, so this widens
+  nothing) or no handler is live after the upload. When the method exists, a refused upload or call is returned and REST is not tried: an upload 403 and
+  `METHOD_FORBIDDEN` return `ErrorCode` `DataModelManagementRequired`, the code of the REST 403 (AB#8529). Tests: `BotRepositoryMethodToolsTests.ImportCkModel_*` / `ImportRuntimeModel_*`, including the REST-vs-method
+  comparison of the compile findings.
+- **`restore_tenant` through `Restore-1` (AB#10950)** in the caller's home tenant (`TenantBackupTools.TryRestoreThroughMethodAsync`):
+  tus upload with `UploadRestoreFileWithTusAsync`, then `Restore-1` with the upload id. The answer carries `OperationId`
+  and `JobId`; its message names every failed archive, not-checked rollup and warning of the result
+  (`TenantBackupTools.RestoreDetails`, redacted), so it says no less than the job API. While the restore replaces the home
+  tenant the asset repository answers the operation poll with HTTP 404 `Tenant '<id>' does not exist.`: the wait reads
+  through exactly that answer for exactly that tenant (`CkOperationReadFailures.IsTenantDoesNotExist`, octo-sdk;
+  `BotRepositoryMethodCall.RunAsync(..., toleratedReadFailure)`), at most `CkOperationWaitOptions.ReadFailureTolerance`
+  (10 minutes in a row); a longer gap is the tool's error ("state is unknown", with the operation id). Every other 404,
+  another tenant's message and every other status fail at once; the end comes only from the operation (`FAILED` after the
+  window is a failure). Job API: another tenant (`RestoreRepositoryWithTusAsync`), a bot without the tenant tus route
+  (404/405 on the upload, nothing staged), or a missing method (`StartRestoreFromUploadAsync` with the staged upload id,
+  no second upload). The restore upload keeps this status fallback (decided 2026-12-13): 404 and 405 mean the route is
+  missing on an older bot, never a refusal. Every other upload failure, a 403 above all, is shown as the tool's error and
+  never retried through the job API. Tests: `BotRepositoryMethodToolsTests.RestoreTenant_*` (404 window then success
+  with details, 404 window then `FAILED`, other 404 / other tenant / 500, the bound, fallback without a second upload,
+  another tenant, upload 404/405 to the job API, upload 403 shown without the job API).
 - **Deprecation log**: `BotClientContext.WithDeprecationLog` logs one warning per deprecated endpoint a tool call uses
   (`IBotServicesClient.DeprecatedEndpointUsed`: job status of a job type without an operation handle, download fallback);
   endpoint and reason only, never tenant, job id or token.
-- Still on the job API (AB#10950): `restore_tenant`, `import_ck_model`, `import_runtime_model`, the runtime-model exports,
-  the fixup run and the secret sweep tools (`JobPollingHelper`).
+- Still on the job API: the runtime-model exports, the fixup run and the secret sweep tools (`JobPollingHelper`).
 - Tests: `BotRepositoryMethodToolsTests` (method path per tool without job API, another tenant without tenant client,
-  fallback without a second upload, declared error, timeout, restore pinned to the job API, mode mapping, one warning per
+  fallback without a second upload, declared error, timeout, the restore 404 window, mode mapping, one warning per
   endpoint, a token echoed by a refusal of the start, a transport error of the start, a failure of the wait and a failed
   download never reaches the answer);
   `TenantBackupToolsTests`, `ArchiveDataToolsTests` cover the job API path (`CkMethods.HandlerNotAvailable()`).

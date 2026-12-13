@@ -105,6 +105,12 @@ public class JobStartedResponse : FileTransferResponse
 {
     /// <summary>Job id (poll asset/bot service to track progress).</summary>
     public string? JobId { get; set; }
+
+    /// <summary>
+    ///     AB#10950: the operation id when the job ran as an asynchronous CK method (<c>restore_tenant</c> of the home
+    ///     tenant through <c>Restore-1</c>); <c>null</c> on the job API.
+    /// </summary>
+    public string? OperationId { get; set; }
 }
 
 /// <summary>
