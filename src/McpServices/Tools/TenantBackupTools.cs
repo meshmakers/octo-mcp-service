@@ -1,7 +1,11 @@
 using System.ComponentModel;
+using System.Net;
+using Meshmakers.Octo.Backend.McpServices.MethodClients.DataTransferObjects.System.Bot.v3;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Routing;
 using Meshmakers.Octo.Backend.McpServices.Services;
+using Meshmakers.Octo.Sdk.ServiceClient;
+using Meshmakers.Octo.Sdk.ServiceClient.AssetRepositoryServices.Tenants.Methods;
 using ModelContextProtocol.Server;
 
 // ReSharper disable UnusedMember.Global
@@ -14,9 +18,12 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     produce a transfer id you fetch via GET /file-transfer/download with the id in the X-Transfer-Id header.
 ///     AB#10948: for the caller's home tenant the dump runs through the asynchronous CK method
 ///     <c>System.Bot/TenantRepository.Dump-1</c> (<see cref="BotRepositoryMethodCall" />, no poll of the deprecated job
-///     status); another tenant and a service without the method use the job API as before. The restore stays on the job
-///     API until AB#10950: Restore-1 reports counts only, and while the own tenant is restored the asset repository answers
-///     the operation poll with 404 (tenant does not exist), so the wait would report a failure for a restore that succeeded.
+///     status); another tenant and a service without the method use the job API as before. AB#10950: the restore of the
+///     home tenant runs through <c>Restore-1</c> (tus upload, then the method) and reports the failed archives, rollups not
+///     checked and warnings. While it replaces the home tenant the asset repository answers the operation poll with 404
+///     "Tenant '&lt;id&gt;' does not exist."; the wait reads through exactly that answer, bounded in time
+///     (<see cref="Sdk.ServiceClient.AssetRepositoryServices.Tenants.Methods.CkOperationWaitOptions.ReadFailureTolerance" />),
+///     and the end still comes only from the operation.
 /// </summary>
 [McpServerToolType]
 public sealed class TenantBackupTools
@@ -191,17 +198,33 @@ public sealed class TenantBackupTools
             };
         }
 
-        var bot = await BotClientContext.TryBuildAsync(server, tenantId);
+        var bot = await BotClientContext.TryBuildAsync(server, tenantId, targetTenantId);
         if (bot.Error != null)
         {
             return new JobStartedResponse { IsSuccess = false, ErrorMessage = bot.Error };
         }
 
+        var (viaMethod, stagedTusFileId) = await TryRestoreThroughMethodAsync(server, bot, upload.FilePath,
+            targetTenantId, databaseName, oldDatabaseName, restoreArchiveData, TimeSpan.FromMinutes(waitTimeoutMinutes));
+        if (viaMethod != null)
+        {
+            if (viaMethod.IsSuccess)
+            {
+                store.DeleteUpload(transferId);
+            }
+
+            return viaMethod;
+        }
+
         try
         {
-            var startResponse = await bot.Client!.RestoreRepositoryWithTusAsync(
-                targetTenantId, databaseName, upload.FilePath, oldDatabaseName,
-                restoreArchiveData: restoreArchiveData);
+            // Without the method: the job API, with the upload the method path already made (a backup can be several GB).
+            var startResponse = stagedTusFileId != null
+                ? await bot.Client!.StartRestoreFromUploadAsync(targetTenantId, stagedTusFileId, databaseName,
+                    oldDatabaseName, restoreArchiveData)
+                : await bot.Client!.RestoreRepositoryWithTusAsync(
+                    targetTenantId, databaseName, upload.FilePath, oldDatabaseName,
+                    restoreArchiveData: restoreArchiveData);
 
             await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
                 TimeSpan.FromMinutes(waitTimeoutMinutes));
@@ -224,5 +247,102 @@ public sealed class TenantBackupTools
         {
             return new JobStartedResponse { IsSuccess = false, ErrorMessage = ErrorTextRedactor.Redact(ex.Message) };
         }
+    }
+
+    /// <summary>
+    ///     AB#10950: restores the caller's home tenant through <c>Restore-1</c>. Returns no response when the job API has to
+    ///     run: another tenant, a bot without the tenant tus route (404/405 on the upload; nothing staged) or a service
+    ///     without the method (the staged upload id is returned, so the job API does not upload again). The wait tolerates
+    ///     only the 404 "Tenant '&lt;targetTenantId&gt;' does not exist." of the restore window, bounded in time.
+    /// </summary>
+    private static async Task<(JobStartedResponse? Response, string? StagedTusFileId)> TryRestoreThroughMethodAsync(
+        McpServer server, BotClientContext bot, string filePath, string targetTenantId, string databaseName,
+        string? oldDatabaseName, bool restoreArchiveData, TimeSpan timeout)
+    {
+        if (bot.HomeTenantClient == null || bot.Client == null ||
+            !string.Equals(bot.TenantId, targetTenantId, StringComparison.OrdinalIgnoreCase))
+        {
+            return (null, null);
+        }
+
+        string tusFileId;
+        try
+        {
+            tusFileId = await bot.Client.UploadRestoreFileWithTusAsync(targetTenantId, databaseName, filePath,
+                oldDatabaseName);
+        }
+        catch (ServiceClientResultException ex) when (ex.HttpStatusCode is HttpStatusCode.NotFound
+                                                          or HttpStatusCode.MethodNotAllowed)
+        {
+            return (null, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return (new JobStartedResponse
+            {
+                IsSuccess = false,
+                ErrorMessage = ErrorTextRedactor.Redact($"The upload to the bot service failed: {ex.Message}")
+            }, null);
+        }
+
+        var outcome = await BotRepositoryMethodCall.RunAsync(server, bot.HomeTenantClient,
+            client => client.RestoreAsync(tusFileId: tusFileId, databaseName: databaseName,
+                oldDatabaseName: oldDatabaseName, restoreArchiveData: restoreArchiveData ? true : null),
+            timeout,
+            toleratedReadFailure: e => CkOperationReadFailures.IsTenantDoesNotExist(e, targetTenantId));
+        if (outcome.Unavailable)
+        {
+            return (null, tusFileId);
+        }
+
+        if (!outcome.IsSuccess)
+        {
+            return (new JobStartedResponse
+            {
+                IsSuccess = false, TenantId = bot.TenantId, OperationId = outcome.OperationId,
+                ErrorMessage = outcome.Error
+            }, null);
+        }
+
+        var result = outcome.Value;
+        return (new JobStartedResponse
+        {
+            IsSuccess = true,
+            TenantId = bot.TenantId,
+            JobId = result?.JobId,
+            OperationId = outcome.OperationId,
+            Message = $"Tenant '{targetTenantId}' restored from upload (operation '{outcome.OperationId}', job " +
+                      $"'{result?.JobId}'). Database '{databaseName}'" +
+                      (oldDatabaseName != null ? $" (old: '{oldDatabaseName}')" : string.Empty) + "." +
+                      RestoreDetails(result)
+        }, null);
+    }
+
+    /// <summary>What the job API reports beyond "succeeded": failed archives, rollups not checked, warnings (redacted).</summary>
+    internal static string RestoreDetails(RtRepositoryRestoreResultRecordDto? result)
+    {
+        if (result == null)
+        {
+            return string.Empty;
+        }
+
+        var parts = new List<string>();
+        foreach (var archive in result.FailedArchives ?? [])
+        {
+            parts.Add($"Archive '{archive.ArchiveRtId}' failed: {archive.Reason ?? "no reason given"}");
+        }
+
+        foreach (var rollup in result.NotCheckedRollups ?? [])
+        {
+            parts.Add($"Rollup '{rollup.RollupRtId}' not checked{(rollup.IsBlocking == false ? " (info)" : string.Empty)} " +
+                      $"[{rollup.Cause}]: {rollup.Reason ?? "no reason given"}");
+        }
+
+        foreach (var warning in result.Warnings ?? [])
+        {
+            parts.Add($"Warning: {warning}");
+        }
+
+        return parts.Count == 0 ? string.Empty : " " + ErrorTextRedactor.Redact(string.Join(" ", parts));
     }
 }

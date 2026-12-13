@@ -4,6 +4,12 @@
 
 ### Added
 
+- AB#10950 (Feature AB#5706): `restore_tenant` restores the caller's home tenant through the asynchronous bot method
+  `System.Bot/TenantRepository.Restore-1` (tus upload, operation wait) and no longer polls the deprecated job status
+  there. The answer adds `operationId` and names failed archives, not-checked rollups and warnings. The HTTP 404
+  `Tenant '<id>' does not exist.` of the restore window is read through for at most 10 minutes; the end comes only from
+  the operation. The job API stays for another tenant, an older bot service (no tenant tus route) or a missing method,
+  then from the same upload. **Requires octo-sdk and bot services with AB#10950 for the method path.**
 - AB#10950 (Feature AB#5706): `import_ck_model` and `import_runtime_model` import through the asynchronous bot methods
   `System.Bot/TenantRepository.ImportCk-1` / `ImportRt-1` in the caller's home tenant (tus upload, operation wait) and no
   longer poll the deprecated job status there. A compile refusal returns the same `errors`/`warnings` as the REST
@@ -41,7 +47,7 @@
   tenant, through the asynchronous CK methods `System.Bot/TenantRepository.Dump-1`, `ExportArchiveData-1` and
   `ImportArchiveData-1` and no longer poll the deprecated bot job API `system/v1/jobs`; the job API stays for a service
   without the method and for another tenant (no token exchange). The import uploads once; downloads use the tenant
-  route `{tenantId}/v1/jobs/download` (octo-sdk). `restore_tenant` stays on the job API until AB#10950. Every tool call
+  route `{tenantId}/v1/jobs/download` (octo-sdk). `restore_tenant` followed with AB#10950. Every tool call
   that still uses the deprecated job API logs one warning per endpoint. Every error text of these tools (refusal or
   transport error of the method start, failure of the wait, the tool's own catch) passes `ErrorTextRedactor.Redact`.
   **Requires octo-sdk with AB#10948.** Docs: `docs/ck-method-clients.md`.
