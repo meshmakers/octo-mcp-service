@@ -281,7 +281,8 @@ that names the needed identity version (`UserManagementTools.CreateUserMinimumId
 `[PasswordTooShort, PasswordRequiresUpper]`); the tools keep no copy of the password policy. Every exception text the user tools
 return also passes `ErrorTextRedactor.Redact` (same patterns as the octo-cli `ErrorOutputRedactor`): an end-to-end
 run showed the local identity answering the user lookup with a 500 developer exception page whose `HEADERS` section echoed
-the caller's bearer token. Other tools still return `ex.Message` unredacted. `AddMcpPayloadLogFilter` adds its
+the caller's bearer token. The bot method tools (`dump_tenant`, `restore_tenant`, `export_archive_data`,
+`import_archive_data`, AB#10948) redact their error texts too; other tools still return `ex.Message` unredacted. `AddMcpPayloadLogFilter` adds its
 rule per provider as well: `UseNLog()` registers a provider rule for `NLogLoggerProvider`, and a provider rule beats a
 category rule without a provider (`McpPayloadLogFilterNLogTests` wires the logging like `Program.cs`).
 `reset_user_password` still requires `confirm=true` and makes no call without it.
@@ -298,3 +299,40 @@ echoed password redacted, a canary searched in the serialized response, `SENSITI
 log, with it in no line).
 
 For `Bot` system-scoped one-offs (e.g., `reconfigure_log_level` dispatch), grab it via `server.Services.GetRequiredService<IOctoServiceClientFactory>()` directly — there is no helper because the call sites are too few.
+
+### Bot jobs: dump and archive data through `System.Bot/TenantRepository` (AB#10948)
+
+The bot job API `system/v1/jobs` is deprecated (REST wave `BotJobs1`). `dump_tenant`, `export_archive_data` and
+`import_archive_data` run the asynchronous methods `System.Bot/TenantRepository.Dump-1`, `ExportArchiveData-1` and
+`ImportArchiveData-1` (System.Bot 3.8, `construction-kits.yaml` imports
+`System.Bot-[3.8,4.0)`, generated `RtTenantRepositoryMethodClient`) through `Tools/BotRepositoryMethodCall.cs`: start,
+wait on `runtime.operations` with the tool's `waitTimeoutMinutes` (the server's `TimeProvider`), no poll of the job status.
+
+- **Only in the caller's home tenant.** `BotClientContext.TryBuildAsync(server, tenantId, methodTargetTenantId)` builds
+  `HomeTenantClient` (same home token) only when the job's tenant equals the `tenant_id` of the token. A job of another
+  tenant (a parent administering a child, admitted by the bot's `[AllowParentTenantAdministration]`) keeps the job API,
+  deliberately without a token exchange; this path blocks the removal of `system/v1/jobs` until it has a method path.
+  Agent tokens stay refused for foreign tenants (AB#9729).
+- **Fallback** to the job API only when the method is not offered (`IdentityMethodCall.IsMethodUnavailable`: no live
+  handler, schema without it). A declared error (`DUMP_FAILED`, `UPLOAD_NOT_FOUND`, ...) or another refusal is the
+  tool's error; an operation that outlives the timeout returns its id ("keeps running").
+- **Every error text is redacted** (`ErrorTextRedactor.Redact`, on every path): a declared error or a platform refusal
+  (e.g. `METHOD_FORBIDDEN`) of the start, a transport error of the start (the tool's error, no job API fallback), every
+  failure of the wait (with the operation id), the tool's own catch (download, upload) and the errors of
+  `BotClientContext`. A server may echo the caller's bearer token in a message (developer exception page, AB#8418).
+- **Upload once**: `import_archive_data` uploads with `UploadArchiveDataWithTusAsync`; the method and the job fallback
+  (`StartImportArchiveDataFromUploadAsync`) take the same tus file id.
+- **`restore_tenant` stays on the job API** until AB#10950: Restore-1 returns counts only, and while the caller's own
+  tenant is restored the asset repository answers the operation poll with 404 ("tenant does not exist"), so the wait would
+  report a failure for a restore that succeeded. `BotRepositoryMethodToolsTests.RestoreTenant_HomeTenant_StaysOnTheJobApi_*`
+  pins it.
+- **Deprecation log**: `BotClientContext.WithDeprecationLog` logs one warning per deprecated endpoint a tool call uses
+  (`IBotServicesClient.DeprecatedEndpointUsed`: job status of a job type without an operation handle, download fallback);
+  endpoint and reason only, never tenant, job id or token.
+- Still on the job API (AB#10950): `restore_tenant`, `import_ck_model`, `import_runtime_model`, the runtime-model exports,
+  the fixup run and the secret sweep tools (`JobPollingHelper`).
+- Tests: `BotRepositoryMethodToolsTests` (method path per tool without job API, another tenant without tenant client,
+  fallback without a second upload, declared error, timeout, restore pinned to the job API, mode mapping, one warning per
+  endpoint, a token echoed by a refusal of the start, a transport error of the start, a failure of the wait and a failed
+  download never reaches the answer);
+  `TenantBackupToolsTests`, `ArchiveDataToolsTests` cover the job API path (`CkMethods.HandlerNotAvailable()`).

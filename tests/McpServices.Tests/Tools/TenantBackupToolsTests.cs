@@ -12,6 +12,9 @@ public class TenantBackupToolsTests : ToolTestBase
     public TenantBackupToolsTests()
     {
         GivenAuthenticated();
+        // These tests cover the job API path: the TenantRepository methods are not offered (AB#10948). The method path
+        // is covered by BotRepositoryMethodToolsTests.
+        CkMethods.HandlerNotAvailable();
     }
 
     private void GivenJobSucceeds(string jobId) =>

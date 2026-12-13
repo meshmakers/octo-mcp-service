@@ -89,6 +89,10 @@ public class FileTransferOwnershipTests : ToolTestBase
 
         result.IsSuccess.Should().BeFalse();
         result.ErrorMessage.Should().Contain("not found or expired");
+        MockBotClient.Verify(c => c.UploadArchiveDataWithTusAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
         AssertUntouchedForOwner(id, path);
     }
 

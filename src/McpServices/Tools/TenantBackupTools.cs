@@ -12,6 +12,11 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     Tenant backup tools — dump + restore via the Bot service. Mirrors octo-cli DumpTenant + RestoreTenant.
 ///     Both operations can move multi-GB files; uploads use the standard prepare_file_upload flow, downloads
 ///     produce a transfer id you fetch via GET /file-transfer/download with the id in the X-Transfer-Id header.
+///     AB#10948: for the caller's home tenant the dump runs through the asynchronous CK method
+///     <c>System.Bot/TenantRepository.Dump-1</c> (<see cref="BotRepositoryMethodCall" />, no poll of the deprecated job
+///     status); another tenant and a service without the method use the job API as before. The restore stays on the job
+///     API until AB#10950: Restore-1 reports counts only, and while the own tenant is restored the asset repository answers
+///     the operation poll with 404 (tenant does not exist), so the wait would report a failure for a restore that succeeded.
 /// </summary>
 [McpServerToolType]
 public sealed class TenantBackupTools
@@ -45,7 +50,7 @@ public sealed class TenantBackupTools
             };
         }
 
-        var bot = await BotClientContext.TryBuildAsync(server, tenantId);
+        var bot = await BotClientContext.TryBuildAsync(server, tenantId, targetTenantId);
         if (bot.Error != null)
         {
             return new FileDownloadResponse { IsSuccess = false, ErrorMessage = bot.Error };
@@ -53,9 +58,41 @@ public sealed class TenantBackupTools
 
         try
         {
-            var startResponse = await bot.Client!.StartDumpRepositoryAsync(targetTenantId, includeArchiveData);
-            await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
-                TimeSpan.FromMinutes(waitTimeoutMinutes));
+            string? jobId = null;
+            if (bot.HomeTenantClient != null)
+            {
+                var outcome = await BotRepositoryMethodCall.RunAsync(server, bot.HomeTenantClient,
+                    client => client.DumpAsync(includeArchiveData ? true : null),
+                    TimeSpan.FromMinutes(waitTimeoutMinutes));
+                if (!outcome.Unavailable)
+                {
+                    if (!outcome.IsSuccess)
+                    {
+                        return new FileDownloadResponse
+                        {
+                            IsSuccess = false, TenantId = bot.TenantId, ErrorMessage = outcome.Error
+                        };
+                    }
+
+                    jobId = outcome.Value?.JobId;
+                    if (string.IsNullOrWhiteSpace(jobId))
+                    {
+                        return new FileDownloadResponse
+                        {
+                            IsSuccess = false, TenantId = bot.TenantId,
+                            ErrorMessage = $"The dump operation '{outcome.OperationId}' succeeded without a job id."
+                        };
+                    }
+                }
+            }
+
+            if (jobId == null)
+            {
+                var startResponse = await bot.Client!.StartDumpRepositoryAsync(targetTenantId, includeArchiveData);
+                await JobPollingHelper.WaitForJobAsync(bot.Client, startResponse.JobId,
+                    TimeSpan.FromMinutes(waitTimeoutMinutes));
+                jobId = startResponse.JobId;
+            }
 
             var effectiveFileName = string.IsNullOrWhiteSpace(fileName)
                 ? $"{targetTenantId}-dump.tar.gz"
@@ -64,7 +101,7 @@ public sealed class TenantBackupTools
             var store = server.Services!.GetRequiredService<IFileTransferStore>();
             var tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}_{effectiveFileName}");
 
-            await bot.Client.DownloadDumpToFileAsync(targetTenantId, startResponse.JobId, tempPath);
+            await bot.Client!.DownloadDumpToFileAsync(targetTenantId, jobId, tempPath);
             var handout = FileTransferHandout.RegisterDownload(server, store, tempPath, effectiveFileName);
             if (handout == null)
             {
@@ -94,7 +131,7 @@ public sealed class TenantBackupTools
         }
         catch (Exception ex)
         {
-            return new FileDownloadResponse { IsSuccess = false, ErrorMessage = ex.Message };
+            return new FileDownloadResponse { IsSuccess = false, ErrorMessage = ErrorTextRedactor.Redact(ex.Message) };
         }
     }
 
@@ -185,7 +222,7 @@ public sealed class TenantBackupTools
         }
         catch (Exception ex)
         {
-            return new JobStartedResponse { IsSuccess = false, ErrorMessage = ex.Message };
+            return new JobStartedResponse { IsSuccess = false, ErrorMessage = ErrorTextRedactor.Redact(ex.Message) };
         }
     }
 }

@@ -11,6 +11,9 @@ public class ArchiveDataToolsTests : ToolTestBase
     public ArchiveDataToolsTests()
     {
         GivenAuthenticated();
+        // These tests cover the job API path: the TenantRepository methods are not offered (AB#10948). The method path
+        // is covered by BotRepositoryMethodToolsTests.
+        CkMethods.HandlerNotAvailable();
     }
 
     private void GivenJobSucceeds(string jobId) =>
@@ -135,9 +138,10 @@ public class ArchiveDataToolsTests : ToolTestBase
     public async Task ImportArchiveData_HappyPath_CallsTusAndWaits()
     {
         var transferId = StageImportUpload();
-        MockBotClient.Setup(c => c.StartImportArchiveDataWithTusAsync(
-                "test-tenant", "arch-1", It.IsAny<string>(), ArchiveImportMode.InsertOnly,
-                It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+        MockBotClient.Setup(c => c.UploadArchiveDataWithTusAsync(
+                "test-tenant", "arch-1", It.IsAny<string>(), It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("tus-1");
+        MockBotClient.Setup(c => c.StartImportArchiveDataFromUploadAsync("test-tenant", "tus-1", "arch-1", ArchiveImportMode.InsertOnly))
             .ReturnsAsync(new JobResponseDto("imp-1"));
         GivenJobSucceeds("imp-1");
 
@@ -153,9 +157,10 @@ public class ArchiveDataToolsTests : ToolTestBase
     public async Task ImportArchiveData_UpsertMode_PassedToSdk()
     {
         var transferId = StageImportUpload();
-        MockBotClient.Setup(c => c.StartImportArchiveDataWithTusAsync(
-                "test-tenant", "arch-1", It.IsAny<string>(), ArchiveImportMode.Upsert,
-                It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+        MockBotClient.Setup(c => c.UploadArchiveDataWithTusAsync(
+                "test-tenant", "arch-1", It.IsAny<string>(), It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("tus-1");
+        MockBotClient.Setup(c => c.StartImportArchiveDataFromUploadAsync("test-tenant", "tus-1", "arch-1", ArchiveImportMode.Upsert))
             .ReturnsAsync(new JobResponseDto("imp-2"));
         GivenJobSucceeds("imp-2");
 
@@ -163,9 +168,7 @@ public class ArchiveDataToolsTests : ToolTestBase
             mode: ArchiveImportMode.Upsert);
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
-        MockBotClient.Verify(c => c.StartImportArchiveDataWithTusAsync(
-            "test-tenant", "arch-1", It.IsAny<string>(), ArchiveImportMode.Upsert,
-            It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()), Times.Once);
+        MockBotClient.Verify(c => c.StartImportArchiveDataFromUploadAsync("test-tenant", "tus-1", "arch-1", ArchiveImportMode.Upsert), Times.Once);
     }
 
     [Fact]
@@ -181,8 +184,8 @@ public class ArchiveDataToolsTests : ToolTestBase
     {
         var result = await ArchiveDataTools.ImportArchiveData(MockServer.Object, "", "");
         result.IsSuccess.Should().BeFalse();
-        MockBotClient.Verify(c => c.StartImportArchiveDataWithTusAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<ArchiveImportMode>(),
+        MockBotClient.Verify(c => c.UploadArchiveDataWithTusAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -200,9 +203,10 @@ public class ArchiveDataToolsTests : ToolTestBase
     public async Task ImportArchiveData_JobFails_SurfacesBotErrorVerbatim()
     {
         var transferId = StageImportUpload();
-        MockBotClient.Setup(c => c.StartImportArchiveDataWithTusAsync(
-                "test-tenant", "arch-1", It.IsAny<string>(), ArchiveImportMode.InsertOnly,
-                It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+        MockBotClient.Setup(c => c.UploadArchiveDataWithTusAsync(
+                "test-tenant", "arch-1", It.IsAny<string>(), It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("tus-1");
+        MockBotClient.Setup(c => c.StartImportArchiveDataFromUploadAsync("test-tenant", "tus-1", "arch-1", ArchiveImportMode.InsertOnly))
             .ReturnsAsync(new JobResponseDto("imp-fail"));
         MockBotClient.Setup(c => c.GetImportJobStatus("imp-fail"))
             .ReturnsAsync(new JobDto { Status = "Failed", ErrorMessage = "archive is not Disabled" });

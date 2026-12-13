@@ -1,3 +1,5 @@
+using Meshmakers.Octo.Backend.McpServices.Tools;
+using Meshmakers.Octo.Sdk.ServiceClient.AssetRepositoryServices.Tenants;
 using Meshmakers.Octo.Sdk.ServiceClient.BotServices;
 using ModelContextProtocol.Server;
 
@@ -6,17 +8,36 @@ namespace Meshmakers.Octo.Backend.McpServices.Services;
 /// <summary>
 ///     Shared bootstrapping for tools that talk to the Bot service. The resolved tenantId travels as an
 ///     SDK call parameter; since AB#5060 the SDK turns it into a route segment for the five job verbs,
-///     while job status, download and the log-level call stay system-scoped.
+///     while job status and the log-level call stay system-scoped; the download is tenant-routed since AB#10948.
 /// </summary>
+/// <param name="Client">The bot client (home token).</param>
+/// <param name="TenantId">The resolved tenant of the tool call.</param>
+/// <param name="Error">Why no client could be built.</param>
+/// <param name="HomeTenantClient">
+///     AB#10948: the GraphQL client of the job's target tenant with the same home token, built only when the target is the
+///     caller's home tenant (<c>tenant_id</c> of the token). The asynchronous <c>System.Bot/TenantRepository</c> methods
+///     run only with a token of their own tenant, so a job of another tenant (a parent administering a child) keeps the
+///     job API, deliberately without a token exchange (see <see cref="TryBuildAsync(McpServer,string?)" />).
+/// </param>
 internal sealed record BotClientContext(
     IBotServicesClient? Client,
     string? TenantId,
-    string? Error)
+    string? Error,
+    ITenantClient? HomeTenantClient = null)
 {
     /// <summary>
     ///     Resolves the access token (including lazy refresh) and builds a Bot client.
     /// </summary>
-    public static async Task<BotClientContext> TryBuildAsync(McpServer server, string? tenantIdParam)
+    public static async Task<BotClientContext> TryBuildAsync(McpServer server, string? tenantIdParam) =>
+        await TryBuildAsync(server, tenantIdParam, null);
+
+    /// <summary>
+    ///     As <see cref="TryBuildAsync(McpServer,string?)" />; with <paramref name="methodTargetTenantId" /> (or, with
+    ///     <paramref name="methodsForResolvedTenant" />, the resolved tenant of the call) also the
+    ///     <see cref="HomeTenantClient" /> when that tenant is the caller's home tenant (AB#10948).
+    /// </summary>
+    public static async Task<BotClientContext> TryBuildAsync(McpServer server, string? tenantIdParam,
+        string? methodTargetTenantId, bool methodsForResolvedTenant = false)
     {
         try
         {
@@ -56,11 +77,22 @@ internal sealed record BotClientContext(
             var accessToken = token.AccessToken;
 
             var factory = server.Services!.GetRequiredService<IOctoServiceClientFactory>();
-            return new BotClientContext(factory.CreateBotClient(accessToken), tenantId, null);
+            if (methodsForResolvedTenant)
+            {
+                methodTargetTenantId = tenantId;
+            }
+
+            var homeTenantClient = !string.IsNullOrWhiteSpace(methodTargetTenantId) &&
+                                   string.Equals(JwtClaimReader.TryReadTenantId(accessToken), methodTargetTenantId,
+                                       StringComparison.OrdinalIgnoreCase)
+                ? factory.CreateTenantClient(methodTargetTenantId!, accessToken)
+                : null;
+            return new BotClientContext(WithDeprecationLog(server, factory.CreateBotClient(accessToken)), tenantId,
+                null, homeTenantClient);
         }
         catch (Exception ex)
         {
-            return new BotClientContext(null, null, ex.Message);
+            return new BotClientContext(null, null, ErrorTextRedactor.Redact(ex.Message));
         }
     }
 
@@ -81,11 +113,42 @@ internal sealed record BotClientContext(
             }
 
             var factory = server.Services!.GetRequiredService<IOctoServiceClientFactory>();
-            return new BotClientContext(factory.CreateBotClient(token.AccessToken), null, null);
+            return new BotClientContext(WithDeprecationLog(server, factory.CreateBotClient(token.AccessToken)), null,
+                null);
         }
         catch (Exception ex)
         {
-            return new BotClientContext(null, null, ex.Message);
+            return new BotClientContext(null, null, ErrorTextRedactor.Redact(ex.Message));
         }
+    }
+
+    /// <summary>
+    ///     AB#10948: logs one warning per deprecated bot endpoint a tool call uses (the job status
+    ///     <c>GET system/v1/jobs</c> of a job without an operation handle, or a download that fell back to
+    ///     <c>system/v1/jobs/download</c>). The client is created per tool call, so the warning comes once per call; it names
+    ///     the endpoint and the reason, never a tenant, job id or token.
+    /// </summary>
+    internal static IBotServicesClient WithDeprecationLog(McpServer server, IBotServicesClient client)
+    {
+        var logger = server.Services?.GetService<ILoggerFactory>()?.CreateLogger<BotClientContext>();
+        if (logger == null)
+        {
+            return client;
+        }
+
+        var reported = new HashSet<string>(StringComparer.Ordinal);
+        client.DeprecatedEndpointUsed += (_, e) =>
+        {
+            lock (reported)
+            {
+                if (!reported.Add(e.Endpoint))
+                {
+                    return;
+                }
+            }
+
+            logger.LogWarning("{Deprecation}", e.ToString());
+        };
+        return client;
     }
 }
