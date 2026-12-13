@@ -176,6 +176,12 @@ public class KnowledgePageResponse : KnowledgeResponse
     /// <summary>The version shown (the current one unless a version was asked for).</summary>
     public int Version { get; set; }
 
+    /// <summary>
+    ///     Verification status of the version shown (Draft, InReview, Verified, Rejected); <see cref="Page" /> carries
+    ///     the status of the current version. With <c>verified: true</c> it is always Verified (AB#10910).
+    /// </summary>
+    public string? VersionStatus { get; set; }
+
     /// <summary>The page (or the asked version) rendered as markdown.</summary>
     public string? Markdown { get; set; }
 

@@ -4,6 +4,14 @@
 
 ### Added
 
+- AB#10910 (Feature AB#10899): `knowledge_get` takes `verified: true` and returns the newest Verified version of a page
+  instead of the current one - the current version when it is Verified, else the newest version a person verified by
+  the same rule as the answering conventions of `knowledge-schema` (none after a newer Rejected version, or when the
+  current one is Rejected: `NotFound`); not together with `version`. Every answer carries `versionStatus`, the status of
+  the version shown (`page.status` stays the current one's). The agent memory index enters a session's start context
+  only this way, so an MCP edit (Draft) never replaces the text a curator verified. Tests: `KnowledgeToolsTests`
+  (`Get_Verified_*`, `Get_CarriesTheStatusOfTheVersionShown`).
+
 - AB#10849 (Feature AB#10091): the knowledge tools know the agent-knowledge page kinds of System.Ai 4.23.0 -
   `Feedback` (a rule or preference given to agents), `Project` (state and decisions of one piece of work) and
   `Reference` (where something is and how to reach it). `knowledge_upsert_page` writes them, `knowledge_get` and

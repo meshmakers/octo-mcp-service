@@ -186,10 +186,18 @@ internal static class KnowledgeConventions
     ///     the ancestor chain of the current version (<see cref="KnowledgePlatformUpdates.Ancestors" />): a seeded version
     ///     the tenant never adopted - new or superseded - does not replace the text a person approved.
     /// </summary>
+    public static Task<(KnowledgeContent Content, int Version)?> NewestVerifiedVersionAsync(
+        ITenantRepository repository, IOctoSession session, int current) =>
+        NewestVerifiedVersionAsync(repository, session, SchemaSlug, current);
+
+    /// <summary>
+    ///     The newest Verified version of any page by the same rule as the schema page's (AB#10910: the agent memory
+    ///     index at session start, <c>knowledge_get verified: true</c>).
+    /// </summary>
     public static async Task<(KnowledgeContent Content, int Version)?> NewestVerifiedVersionAsync(
-        ITenantRepository repository, IOctoSession session, int current)
+        ITenantRepository repository, IOctoSession session, string slug, int current)
     {
-        var versions = await KnowledgePlatformUpdates.ListVersionsAsync(repository, session, SchemaSlug);
+        var versions = await KnowledgePlatformUpdates.ListVersionsAsync(repository, session, slug);
         var chain = KnowledgePlatformUpdates.Ancestors(versions, current).Versions
             .Select(v => v.Entity.RtId).ToHashSet();
         foreach (var version in versions.Where(v => !v.IsBlueprint || chain.Contains(v.Entity.RtId))

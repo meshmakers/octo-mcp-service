@@ -293,11 +293,23 @@ public static class KnowledgeTools
         [Description("Heading of one section to read instead of the whole page (case-insensitive).")]
         string? section = null,
         [Description("Most characters of markdown to return (default 12000, 1000 to 50000).")]
-        int? maxLength = null)
+        int? maxLength = null,
+        [Description("Read the newest Verified version instead of the current one: the current version when it is " +
+                     "Verified, else the newest version a person verified (none when a newer version was Rejected or " +
+                     "the current one is Rejected). Not found when there is none. Not with version.")]
+        bool verified = false)
     {
         if (!KnowledgePages.IsValidSlug(slug))
         {
             return new KnowledgePageResponse { ErrorMessage = $"Invalid slug '{slug}'.", ErrorCode = "InvalidArgument" };
+        }
+
+        if (verified && version != null)
+        {
+            return new KnowledgePageResponse
+            {
+                ErrorMessage = "Pass either version or verified, not both.", ErrorCode = "InvalidArgument"
+            };
         }
 
         var ctx = await OpenAsync(server, tenantId);
@@ -335,6 +347,21 @@ public static class KnowledgeTools
             }
 
             var content = KnowledgePages.ReadContent(source);
+            if (verified && content.Status != KnowledgePages.StatusVerified)
+            {
+                // AB#10910: only text a person verified (the agent memory index enters a session's start context).
+                var newest = content.Status == KnowledgePages.StatusRejected
+                    ? null
+                    : await KnowledgeConventions.NewestVerifiedVersionAsync(ctx.Repo, session, slug, shownVersion);
+                if (newest == null)
+                {
+                    return NotFound<KnowledgePageResponse>(ctx.TenantId!,
+                        $"Page '{slug}' has no Verified version.");
+                }
+
+                (content, shownVersion) = newest.Value;
+            }
+
             var linkTargets = await KnowledgePages.OutboundTargetsAsync(ctx.Repo, session, page.RtId,
                 KnowledgePages.LinksToRole);
             var linkedSlugs = new List<string>();
@@ -391,6 +418,7 @@ public static class KnowledgeTools
                 TenantId = ctx.TenantId,
                 Page = KnowledgePages.Summarize(ctx.TenantId!, page),
                 Version = shownVersion,
+                VersionStatus = KnowledgePages.Name(KnowledgePages.StatusNames, content.Status),
                 Markdown = truncated
                     ? markdown[..limit] + $"\n\n… (cut at {limit} of {markdown.Length} characters; " +
                       (section == null
