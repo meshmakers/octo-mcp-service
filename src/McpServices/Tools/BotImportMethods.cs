@@ -30,12 +30,15 @@ internal sealed record BotImportOutcome(
 ///     <c>System.Bot/TenantRepository.ImportCk-1</c> / <c>ImportRt-1</c> (tus upload of the file to the bot, then the
 ///     method with the upload id, waited on <c>runtime.operations</c>) instead of the deprecated REST imports and the job
 ///     API. <c>null</c> means "use the REST import": the target is not the caller's home tenant
-///     (<see cref="BotClientContext.HomeTenantClient" /> is <c>null</c>), the bot has no tenant tus route (an older bot
-///     service, 404/405 on the upload) or the method is unavailable. The tools run their checks (AB#8568 knowledge check,
+///     (<see cref="BotClientContext.HomeTenantClient" /> is <c>null</c>), the tenant's <c>System.Bot</c> lacks the methods
+///     (<see cref="BotImportMethodCapability" />, checked before the upload) or no handler is live after the upload. The tools run their checks (AB#8568 knowledge check,
 ///     snapshot) before; the file given here is the checked snapshot.
 /// </summary>
 internal static class BotImportMethods
 {
+    internal const string DataModelManagementRequired = "DataModelManagementRequired";
+    private const string MethodForbidden = "METHOD_FORBIDDEN";
+
     /// <summary>Imports a CK model file through <c>ImportCk-1</c>; <c>null</c> when the REST import has to run.</summary>
     public static Task<BotImportOutcome?> TryImportCkAsync(McpServer server, BotClientContext bot, string filePath,
         string fileName, TimeSpan timeout, CancellationToken cancellationToken = default) =>
@@ -62,17 +65,24 @@ internal static class BotImportMethods
             return null;
         }
 
+        // Capability first (Odin 2026-12-13): a tenant whose System.Bot lacks the methods uses the REST import before
+        // anything is uploaded. When the methods exist, a refused upload or call is returned; REST is not tried.
+        if (!await BotImportMethodCapability.IsOfferedAsync(bot.HomeTenantClient))
+        {
+            return null;
+        }
+
         string tusFileId;
         try
         {
             tusFileId = await bot.Client.UploadModelFileWithTusAsync(bot.TenantId, filePath,
                 cancellationToken: cancellationToken);
         }
-        catch (ServiceClientResultException ex) when (ex.HttpStatusCode is HttpStatusCode.NotFound
-                                                          or HttpStatusCode.MethodNotAllowed)
+        catch (ServiceClientResultException ex) when (ex.HttpStatusCode == HttpStatusCode.Forbidden)
         {
-            // A bot service without the tenant tus route (older than the import methods): the REST import uploads itself.
-            return null;
+            // The bot accepts a model upload with DataModelManagement (or TenantManagement); the caller has neither.
+            return new BotImportOutcome(false, null, null, DataModelManagementRequired,
+                ErrorTextRedactor.Redact($"The upload to the bot service was refused (403): {ex.Message}"));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -96,7 +106,9 @@ internal static class BotImportMethods
         var compileFailure = outcome.MethodError is { } error
             ? CkModelCompileFailedException.FromMethodError(error)
             : null;
-        return new BotImportOutcome(false, null, outcome.OperationId, outcome.MethodError?.Code, outcome.Error,
-            compileFailure);
+        // METHOD_FORBIDDEN of ImportCk-1 / ImportRt-1 is the missing DataModelManagement role: the code the REST 403
+        // returns (AB#8529), so a client handles both paths the same.
+        var code = outcome.MethodError?.Code == MethodForbidden ? DataModelManagementRequired : outcome.MethodError?.Code;
+        return new BotImportOutcome(false, null, outcome.OperationId, code, outcome.Error, compileFailure);
     }
 }

@@ -228,6 +228,51 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // Odin 2026-12-13: a 403 on the restore upload is a refusal. It is shown and never retried through the job API;
+    // only 404/405 (an older bot without the tenant tus route) fall back.
+    [Fact]
+    public async Task RestoreTenant_HomeTenant_RefusedUpload403_IsShown_AndNeverRetriedThroughTheJobApi()
+    {
+        GivenLoopback();
+        MockBotClient.Setup(c => c.UploadRestoreFileWithTusAsync(DefaultTenantId, "db", It.IsAny<string>(),
+                It.IsAny<string?>(), It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Meshmakers.Octo.Sdk.ServiceClient.ServiceClientResultException("refused",
+                HttpStatusCode.Forbidden));
+
+        var result = await TenantBackupTools.RestoreTenant(MockServer.Object, StageUpload("dump.tar.gz"),
+            DefaultTenantId, "db", confirm: true);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("The upload to the bot service failed");
+        _service!.Bodies.Should().BeEmpty("no method call after a refused upload");
+        AssertNoJobApi();
+        MockBotClient.Verify(c => c.RestoreRepositoryWithTusAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<Action<double>?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.MethodNotAllowed)]
+    public async Task RestoreTenant_HomeTenant_UploadRouteMissing_UsesTheJobApi(HttpStatusCode status)
+    {
+        GivenLoopback();
+        MockBotClient.Setup(c => c.UploadRestoreFileWithTusAsync(DefaultTenantId, "db", It.IsAny<string>(),
+                It.IsAny<string?>(), It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Meshmakers.Octo.Sdk.ServiceClient.ServiceClientResultException("missing", status));
+        MockBotClient.Setup(c => c.RestoreRepositoryWithTusAsync(DefaultTenantId, "db", It.IsAny<string>(), null,
+                false, It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new JobResponseDto("legacy"));
+        MockBotClient.Setup(c => c.GetImportJobStatus("legacy")).ReturnsAsync(new JobDto { Status = "Succeeded" });
+
+        var result = await TenantBackupTools.RestoreTenant(MockServer.Object, StageUpload("dump.tar.gz"),
+            DefaultTenantId, "db", confirm: true);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.JobId.Should().Be("legacy");
+        _service!.Bodies.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task RestoreTenant_AnotherTenant_UsesTheJobApi_WithoutAMethodCall()
     {
@@ -409,14 +454,14 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
     {
         GivenModelUpload();
         var transferId = StageUpload("model.json");
-        GivenLoopback(Accepted("importCk"),
+        GivenLoopback(BotModel("3.10.0"), Accepted("importCk"),
             Succeeded("ImportCk-1", $$"""{"jobId":"{{JobId}}","modelIds":["Pump-1.0.0"]}"""));
 
         var result = await CkModelFileTools.ImportCkModel(MockServer.Object, transferId);
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
         result.JobId.Should().Be(JobId);
-        Variables(_service!.Bodies[0]).Should().Contain("\"tusFileId\":\"tus-model-1\"").And.Contain("model.json");
+        Variables(_service!.Bodies[1]).Should().Contain("\"tusFileId\":\"tus-model-1\"").And.Contain("model.json");
         MockAssetClient.Verify(c => c.ImportCkModelAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
         AssertNoJobApi();
         FileTransferStore.GetUpload(transferId, CallerOwner).Should().BeNull("a successful import frees the upload");
@@ -428,7 +473,8 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
         GivenModelUpload();
         var transferId = StageUpload("draft.zip");
         // First call: the method is unavailable, the REST import refuses with 400; second call: ImportCk-1 refuses.
-        GivenLoopback(MethodError("importCk", "METHOD_HANDLER_NOT_AVAILABLE"), Accepted("importCk"),
+        GivenLoopback(BotModel("3.10.0"), MethodError("importCk", "METHOD_HANDLER_NOT_AVAILABLE"), BotModel("3.10.0"),
+            Accepted("importCk"),
             Failed("ImportCk-1", "CK_MODEL_COMPILE_FAILED", ("message", CompileDetail), ("details", "[42] undefined"),
                 ("errors", CompileErrorsJson), ("warnings", CompileWarningsJson), ("fileName", "draft.zip")));
         var restBody = JsonSerializer.Serialize(new
@@ -459,23 +505,86 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
         FileTransferStore.GetUpload(transferId, CallerOwner).Should().NotBeNull("a refused draft keeps the upload");
     }
 
-    [Fact]
-    public async Task ImportCkModel_BotWithoutTenantTusRoute_FallsBackToTheRestImport()
+    [Theory]
+    [InlineData("3.9.0")]
+    [InlineData(null)]
+    public async Task ImportCkModel_TenantWithoutTheMethod_UsesTheRestImport_AndUploadsNothing(string? botVersion)
     {
-        MockBotClient.Setup(c => c.UploadModelFileWithTusAsync(DefaultTenantId, It.IsAny<string>(),
-                It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Meshmakers.Octo.Sdk.ServiceClient.ServiceClientResultException("no route",
-                HttpStatusCode.NotFound));
+        // Decision Odin 2026-12-13: by capability (the tenant's System.Bot), never by an HTTP status of the upload.
         MockAssetClient.Setup(c => c.ImportCkModelAsync(DefaultTenantId, It.IsAny<string>())).ReturnsAsync("legacy");
         MockBotClient.Setup(c => c.GetImportJobStatus("legacy")).ReturnsAsync(new JobDto { Status = "Succeeded" });
-        GivenLoopback();
+        GivenLoopback(BotModel(botVersion));
 
         var result = await CkModelFileTools.ImportCkModel(MockServer.Object, StageUpload("model.json"));
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
         result.JobId.Should().Be("legacy");
-        _service!.Bodies.Should().BeEmpty();
+        MockBotClient.Verify(c => c.UploadModelFileWithTusAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()), Times.Never);
+        _service!.Bodies.Should().ContainSingle("only the capability query, no method call");
     }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "DataModelManagementRequired")]
+    [InlineData(HttpStatusCode.BadRequest, null)]
+    [InlineData(HttpStatusCode.NotFound, null)]
+    public async Task ImportCkModel_TenantWithTheMethod_RefusedUpload_IsReturned_AndNeverFallsBackToRest(
+        HttpStatusCode status, string? expectedCode)
+    {
+        MockBotClient.Setup(c => c.UploadModelFileWithTusAsync(DefaultTenantId, It.IsAny<string>(),
+                It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Meshmakers.Octo.Sdk.ServiceClient.ServiceClientResultException("refused", status));
+        GivenLoopback(BotModel("3.10.0"));
+        var transferId = StageUpload("model.json");
+
+        var result = await CkModelFileTools.ImportCkModel(MockServer.Object, transferId);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(expectedCode);
+        MockAssetClient.Verify(c => c.ImportCkModelAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        FileTransferStore.GetUpload(transferId, CallerOwner).Should().NotBeNull("a refused import keeps the upload");
+    }
+
+    [Fact]
+    public async Task ImportRuntimeModel_MethodForbidden_IsDataModelManagementRequired_AndNeverFallsBackToRest()
+    {
+        GivenModelUpload();
+        GivenLoopback(BotModel("3.10.0"), MethodError("importRt", "METHOD_FORBIDDEN", "The caller lacks a role."));
+
+        var result = await CkModelFileTools.ImportRuntimeModel(MockServer.Object, content: RuntimeModelJson,
+            format: "json");
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be("DataModelManagementRequired");
+        MockAssetClient.Verify(c => c.ImportRtModelAsync(It.IsAny<string>(), It.IsAny<ImportStrategyDto>(),
+            It.IsAny<string>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("System.Bot-3.10.0", "3.10.0")]
+    [InlineData("System.Bot-3.12.1-beta.2", "3.12.1")]
+    [InlineData("System.Botany-9.0.0", null)]
+    public void ParseVersion_ReadsTheVersionOfTheModelName(string fullName, string? expected) =>
+        (BotImportMethodCapability.ParseVersion(fullName)?.ToString()).Should().Be(expected);
+
+    /// <summary>The tenant's CK models with <c>System.Bot</c> in <paramref name="version" /> (none for <c>null</c>).</summary>
+    private static string BotModel(string? version) =>
+        JsonSerializer.Serialize(new
+        {
+            data = new
+            {
+                constructionKit = new
+                {
+                    models = new
+                    {
+                        items = new[] { ("System", "System-2.9.0"), ("System.Bot", $"System.Bot-{version}") }
+                            .Where(m => version != null || m.Item1 != "System.Bot")
+                            .Select(m => new { id = new { name = m.Item1, fullName = m.Item2 } })
+                            .ToArray()
+                    }
+                }
+            }
+        });
 
     [Fact]
     public async Task ImportRuntimeModel_HomeTenant_RunsImportRtWithUpsert_AfterTheKnowledgeCheck()
@@ -484,14 +593,14 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
         var (id, path) = FileTransferStore.ReserveUpload(CallerOwner, "data.json");
         File.WriteAllText(path, RuntimeModelJson);
         CompleteStagedUpload(id, RuntimeModelJson.Length);
-        GivenLoopback(Accepted("importRt"), Succeeded("ImportRt-1", $$"""{"jobId":"{{JobId}}"}"""));
+        GivenLoopback(BotModel("3.10.0"), Accepted("importRt"), Succeeded("ImportRt-1", $$"""{"jobId":"{{JobId}}"}"""));
 
         var result = await CkModelFileTools.ImportRuntimeModel(MockServer.Object, id,
             ImportStrategyDto.Upsert);
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
         result.JobId.Should().Be(JobId);
-        Variables(_service!.Bodies[0]).Should().Contain("\"tusFileId\":\"tus-model-1\"").And.Contain("UPSERT");
+        Variables(_service!.Bodies[1]).Should().Contain("\"tusFileId\":\"tus-model-1\"").And.Contain("UPSERT");
         MockAssetClient.Verify(c => c.ImportRtModelAsync(It.IsAny<string>(),
             It.IsAny<ImportStrategyDto>(),
             It.IsAny<string>()), Times.Never);
@@ -502,7 +611,7 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
     public async Task ImportRuntimeModel_DeclaredErrorOfTheOperation_IsReturnedWithItsCode()
     {
         GivenModelUpload();
-        GivenLoopback(Accepted("importRt"), Failed("ImportRt-1", "RT_IMPORT_FAILED", ("jobId", JobId)));
+        GivenLoopback(BotModel("3.10.0"), Accepted("importRt"), Failed("ImportRt-1", "RT_IMPORT_FAILED", ("jobId", JobId)));
 
         var result = await CkModelFileTools.ImportRuntimeModel(MockServer.Object, content: RuntimeModelJson,
             format: "json");

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- AB#10950: `import_ck_model` and `import_runtime_model` choose the import methods by capability before the upload: only a
+  home tenant whose `System.Bot` is 3.10.0 or newer uses `ImportCk-1` / `ImportRt-1`; an older one uses the REST import
+  (no more fallback on a 404/405 of the upload). When the method exists, a refused upload or call is returned and REST
+  is not tried; an upload 403 and `METHOD_FORBIDDEN` return `ErrorCode` `DataModelManagementRequired`, like the REST
+  403. The method clients are generated from `System.Bot-[3.10,4.0)`.
+- AB#10950: `restore_tenant` keeps its 404/405 fallback on the restore upload (an older bot without the tenant tus
+  route); a 403 or any other failed upload is shown and never retried through the job API.
+
 ### Added
 
 - AB#10950 (Feature AB#5706): `restore_tenant` restores the caller's home tenant through the asynchronous bot method
