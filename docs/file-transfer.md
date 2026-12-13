@@ -15,7 +15,7 @@ Tools that need to receive or produce files use a separate HTTP channel: the JSO
 - `FileTransferHandout` — the one way a tool hands out a transfer: `ReserveUpload` / `RegisterDownload` register it for the caller and issue its key, and refuse a caller that cannot own a transfer (see *Security*).
 - `FileTransferSweeper` — `BackgroundService` that purges expired entries + their files every 5 min.
 - `FileTransferController` — `PUT /file-transfer/upload` claims the reserved slot named by the `X-Transfer-Id` header and writes the body to its path (5 GiB cap, streaming chunked). `GET /file-transfer/download` streams the file named by the header with range support and is single-use (deleted after the first complete GET). Both accept the creator's bearer token or the transfer key (see *Security*).
-- `JobPollingHelper` — generic async-job poller for asset + bot service jobs (Succeeded/Failed/Timeout). It reads the deprecated `system/v1/jobs`; dump, restore and archive data export/import use the operation handle of their CK method instead in the caller's home tenant (`BotRepositoryMethodCall`, ck-method-clients.md, AB#10948).
+- `JobPollingHelper` — generic async-job poller for asset + bot service jobs (Succeeded/Failed/Timeout). It reads the deprecated `system/v1/jobs`; dump and archive data export/import use the operation handle of their CK method instead in the caller's home tenant (`BotRepositoryMethodCall`, ck-method-clients.md, AB#10948).
 
 ### Upload-then-import flow
 

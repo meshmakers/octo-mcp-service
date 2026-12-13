@@ -13,9 +13,9 @@ using Xunit;
 namespace McpServices.Tests.Tools;
 
 /// <summary>
-///     AB#10948: <c>dump_tenant</c>, <c>restore_tenant</c>, <c>export_archive_data</c> and <c>import_archive_data</c> run
-///     through the asynchronous <c>System.Bot/TenantRepository</c> methods in the caller's home tenant and never read the
-///     deprecated job status; another tenant keeps the job API (no token exchange). The tools talk to a real
+///     AB#10948: <c>dump_tenant</c>, <c>export_archive_data</c> and <c>import_archive_data</c> run through the asynchronous
+///     <c>System.Bot/TenantRepository</c> methods in the caller's home tenant and never read the deprecated job status;
+///     another tenant keeps the job API (no token exchange). <c>restore_tenant</c> stays on the job API until AB#10950. The tools talk to a real
 ///     <see cref="TenantClient" /> on a local listener.
 /// </summary>
 public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
@@ -35,9 +35,6 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
                 File.WriteAllText(path, "bytes");
                 return Task.CompletedTask;
             });
-        MockBotClient.Setup(c => c.UploadRestoreFileWithTusAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync("tus-1");
         MockBotClient.Setup(c => c.UploadArchiveDataWithTusAsync(It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync("tus-1");
@@ -115,46 +112,14 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
         AssertNoJobApi();
     }
 
+    // AB#10948: restore_tenant stays on the job API until AB#10950 (Restore-1 reports counts only, and the operation poll
+    // answers 404 while the own tenant is restored). Even in the home tenant no method call is made.
     [Fact]
-    public async Task RestoreTenant_HomeTenant_RunsTheMethod_UploadsOnce_AndReportsTheResult()
+    public async Task RestoreTenant_HomeTenant_StaysOnTheJobApi_WithoutAMethodCall()
     {
-        GivenLoopback(Accepted("restore"),
-            Succeeded("Restore-1", $$"""{"jobId":"{{JobId}}","archiveCount":2,"failedArchiveCount":0,"secretsToReEnterCount":1,"clearCacheRequired":true}"""));
-        var transferId = StageUpload("dump.tar.gz");
-
-        var result = await TenantBackupTools.RestoreTenant(MockServer.Object, transferId, DefaultTenantId, "db",
-            restoreArchiveData: true, confirm: true);
-
-        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
-        result.JobId.Should().Be(JobId);
-        result.Message.Should().Contain("secrets to re-enter: 1").And.Contain("run ClearCache for the tenant");
-        MockBotClient.Verify(c => c.UploadRestoreFileWithTusAsync(DefaultTenantId, "db", It.IsAny<string>(), null,
-            It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()), Times.Once);
-        AssertNoJobApi();
-        var variables = Variables(_service!.Bodies[0]);
-        variables.Should().Contain("\"tusFileId\":\"tus-1\"").And.Contain("\"restoreArchiveData\":true");
-        FileTransferStore.GetUpload(transferId, CallerOwner).Should().BeNull();
-    }
-
-    [Fact]
-    public async Task RestoreTenant_FailedArchives_IsNotASuccess()
-    {
-        GivenLoopback(Accepted("restore"),
-            Succeeded("Restore-1", $$"""{"jobId":"{{JobId}}","archiveCount":2,"failedArchiveCount":1,"secretsToReEnterCount":0}"""));
-        var transferId = StageUpload("dump.tar.gz");
-
-        var result = await TenantBackupTools.RestoreTenant(MockServer.Object, transferId, DefaultTenantId, "db",
-            confirm: true);
-
-        result.IsSuccess.Should().BeFalse();
-        result.ErrorMessage.Should().Contain("not fully restored");
-    }
-
-    [Fact]
-    public async Task RestoreTenant_MethodNotAvailable_StartsTheJobFromTheSameUpload()
-    {
-        GivenLoopback(MethodError("restore", "METHOD_HANDLER_NOT_AVAILABLE"));
-        MockBotClient.Setup(c => c.StartRestoreFromUploadAsync(DefaultTenantId, "tus-1", "db", null, false))
+        GivenLoopback();
+        MockBotClient.Setup(c => c.RestoreRepositoryWithTusAsync(DefaultTenantId, "db", It.IsAny<string>(), null, false,
+                It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new JobResponseDto("legacy"));
         MockBotClient.Setup(c => c.GetImportJobStatus("legacy")).ReturnsAsync(new JobDto { Status = "Succeeded" });
         var transferId = StageUpload("dump.tar.gz");
@@ -163,10 +128,11 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
             confirm: true);
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
-        MockBotClient.Verify(c => c.UploadRestoreFileWithTusAsync(It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()),
-            Times.Once);
-        MockBotClient.Verify(c => c.StartRestoreFromUploadAsync(DefaultTenantId, "tus-1", "db", null, false), Times.Once);
+        result.JobId.Should().Be("legacy");
+        _service!.Bodies.Should().BeEmpty();
+        MockClientFactory.Verify(f => f.CreateTenantClient(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        MockBotClient.Verify(c => c.RestoreRepositoryWithTusAsync(DefaultTenantId, "db", It.IsAny<string>(), null, false,
+            It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

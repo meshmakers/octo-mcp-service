@@ -301,9 +301,9 @@ For `Bot` system-scoped one-offs (e.g., `reconfigure_log_level` dispatch), grab 
 
 ### Bot jobs: dump, restore and archive data through `System.Bot/TenantRepository` (AB#10948)
 
-The bot job API `system/v1/jobs` is deprecated (REST wave `BotJobs1`). `dump_tenant`, `restore_tenant`,
-`export_archive_data` and `import_archive_data` run the asynchronous methods `System.Bot/TenantRepository.Dump-1`,
-`Restore-1`, `ExportArchiveData-1` and `ImportArchiveData-1` (System.Bot 3.8, `construction-kits.yaml` imports
+The bot job API `system/v1/jobs` is deprecated (REST wave `BotJobs1`). `dump_tenant`, `export_archive_data` and
+`import_archive_data` run the asynchronous methods `System.Bot/TenantRepository.Dump-1`, `ExportArchiveData-1` and
+`ImportArchiveData-1` (System.Bot 3.8, `construction-kits.yaml` imports
 `System.Bot-[3.8,4.0)`, generated `RtTenantRepositoryMethodClient`) through `Tools/BotRepositoryMethodCall.cs`: start,
 wait on `runtime.operations` with the tool's `waitTimeoutMinutes` (the server's `TimeProvider`), no poll of the job status.
 
@@ -315,16 +315,18 @@ wait on `runtime.operations` with the tool's `waitTimeoutMinutes` (the server's 
 - **Fallback** to the job API only when the method is not offered (`IdentityMethodCall.IsMethodUnavailable`: no live
   handler, schema without it). A declared error (`DUMP_FAILED`, `RESTORE_FAILED`, `UPLOAD_NOT_FOUND`, ...) or another
   refusal is the tool's error (redacted); an operation that outlives the timeout returns its id ("keeps running").
-- **Upload once**: `restore_tenant` / `import_archive_data` upload with `UploadRestoreFileWithTusAsync` /
-  `UploadArchiveDataWithTusAsync`; the method and the job fallback (`StartRestoreFromUploadAsync`,
-  `StartImportArchiveDataFromUploadAsync`) take the same tus file id.
-- **Restore result**: the message names archives, failed archives, secrets to re-enter and, when needed, "run ClearCache
-  for the tenant"; failed archives are no success. Until AB#10950 Restore-1 returns counts only.
+- **Upload once**: `import_archive_data` uploads with `UploadArchiveDataWithTusAsync`; the method and the job fallback
+  (`StartImportArchiveDataFromUploadAsync`) take the same tus file id.
+- **`restore_tenant` stays on the job API** until AB#10950: Restore-1 returns counts only, and while the caller's own
+  tenant is restored the asset repository answers the operation poll with 404 ("tenant does not exist"), so the wait would
+  report a failure for a restore that succeeded. `BotRepositoryMethodToolsTests.RestoreTenant_HomeTenant_StaysOnTheJobApi_*`
+  pins it.
 - **Deprecation log**: `BotClientContext.WithDeprecationLog` logs one warning per deprecated endpoint a tool call uses
   (`IBotServicesClient.DeprecatedEndpointUsed`: job status of a job type without an operation handle, download fallback);
   endpoint and reason only, never tenant, job id or token.
-- Still on the job API (AB#10950): `import_ck_model`, `import_runtime_model`, the runtime-model exports, the fixup run and
-  the secret sweep tools (`JobPollingHelper`).
+- Still on the job API (AB#10950): `restore_tenant`, `import_ck_model`, `import_runtime_model`, the runtime-model exports,
+  the fixup run and the secret sweep tools (`JobPollingHelper`).
 - Tests: `BotRepositoryMethodToolsTests` (method path per tool without job API, another tenant without tenant client,
-  fallback without a second upload, declared error, timeout, failed archives, mode mapping, one warning per endpoint);
+  fallback without a second upload, declared error, timeout, restore pinned to the job API, mode mapping, one warning per
+  endpoint);
   `TenantBackupToolsTests`, `ArchiveDataToolsTests` cover the job API path (`CkMethods.HandlerNotAvailable()`).
