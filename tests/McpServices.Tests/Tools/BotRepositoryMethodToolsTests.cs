@@ -23,6 +23,9 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
     private const string OperationId = "0e5e3b1c2a4f4d6e8f0a1b2c3d4e5f60";
     private const string JobId = "6b00000000000000000000aa";
 
+    // A credential a server echoes into an error text (developer exception page, AB#8418); never in a tool's answer.
+    private const string Canary = "canaryTOKEN4f2a9c7e1b";
+
     private GraphQlListener? _service;
 
     public BotRepositoryMethodToolsTests()
@@ -170,6 +173,81 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
         Variables(_service!.Bodies[0]).ToUpperInvariant().Should().Contain("UPSERT");
     }
 
+    // AB#10948 invariant: every error text the bot method tools return passes ErrorTextRedactor.Redact, on every path.
+    // Abuse case 1: a platform refusal of the start (not "unavailable") whose message and parameters echo the token.
+    [Fact]
+    public async Task DumpTenant_RefusalAtTheStart_EchoingAToken_IsRedacted_WithoutJobApi()
+    {
+        GivenLoopback(MethodError("dump", "METHOD_FORBIDDEN", $"Denied for Authorization: Bearer {Canary}",
+            $"bearer {Canary}"));
+
+        var result = await TenantBackupTools.DumpTenant(MockServer.Object, DefaultTenantId);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("METHOD_FORBIDDEN").And.Contain(ErrorTextRedactor.Placeholder)
+            .And.NotContain(Canary);
+        AssertNoJobApi();
+    }
+
+    // Abuse case 2: a transport error of the start whose message echoes the token.
+    [Fact]
+    public async Task RunAsync_TransportErrorAtTheStart_EchoingAToken_IsRedacted()
+    {
+        var outcome = await BotRepositoryMethodCall.RunAsync<object>(MockServer.Object, Mock.Of<ITenantClient>(),
+            _ => throw new HttpRequestException($"500 Internal Server Error\nAuthorization: Bearer {Canary}"),
+            TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
+
+        outcome.Unavailable.Should().BeFalse();
+        outcome.IsSuccess.Should().BeFalse();
+        outcome.Error.Should().Contain("500").And.Contain(ErrorTextRedactor.Placeholder).And.NotContain(Canary);
+    }
+
+    // Abuse case 2 through the tool: an HTTP 500 of the start is the tool's error, no fallback to the job API.
+    [Fact]
+    public async Task DumpTenant_Http500AtTheStart_IsTheToolsError_WithoutTokenAndWithoutJobApi()
+    {
+        GivenLoopback();
+        _service!.RespondWithStatus(500, $"HEADERS\n=======\nAuthorization: Bearer {Canary}\n");
+
+        var result = await TenantBackupTools.DumpTenant(MockServer.Object, DefaultTenantId);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("The method call failed").And.NotContain(Canary);
+        AssertNoJobApi();
+    }
+
+    // Abuse case 3: a failure while waiting (an operation query error that is no OPERATION_* code) echoing the token.
+    [Fact]
+    public async Task DumpTenant_FailureDuringTheWait_EchoingAToken_IsRedacted_WithTheOperationId()
+    {
+        GivenLoopback(Accepted("dump"),
+            QueryError("INTERNAL_SERVER_ERROR", $"Unhandled exception. Authorization: Bearer {Canary}"));
+
+        var result = await TenantBackupTools.DumpTenant(MockServer.Object, DefaultTenantId);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain(OperationId).And.Contain(ErrorTextRedactor.Placeholder)
+            .And.NotContain(Canary);
+        MockBotClient.Verify(c => c.DownloadDumpToFileAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<Action<long>?>(), It.IsAny<CancellationToken>()), Times.Never);
+        AssertNoJobApi();
+    }
+
+    // The tool's own catch: a failure after the method (download) echoing the token is redacted as well.
+    [Fact]
+    public async Task DumpTenant_DownloadFailure_EchoingAToken_IsRedacted()
+    {
+        GivenLoopback(Accepted("dump"), Succeeded("Dump-1", $$"""{"jobId":"{{JobId}}","downloadPath":"x"}"""));
+        MockBotClient.Setup(c => c.DownloadDumpToFileAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<Action<long>?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException($"Authorization: Bearer {Canary}"));
+
+        var result = await TenantBackupTools.DumpTenant(MockServer.Object, DefaultTenantId);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain(ErrorTextRedactor.Placeholder).And.NotContain(Canary);
+    }
+
     [Theory]
     [InlineData(ArchiveImportMode.InsertOnly, "InsertOnly")]
     [InlineData(ArchiveImportMode.Upsert, "Upsert")]
@@ -299,21 +377,28 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
             }
         });
 
-    private static string MethodError(string field, string code) =>
+    private static string MethodError(string field, string code, string? message = null, string reason = "test") =>
         JsonSerializer.Serialize(new
         {
             errors = new[]
             {
                 new
                 {
-                    message = $"The CK method call failed: {code}",
-                    extensions = new { code, parameters = new Dictionary<string, string> { ["reason"] = "test" } }
+                    message = message ?? $"The CK method call failed: {code}",
+                    extensions = new { code, parameters = new Dictionary<string, string> { ["reason"] = reason } }
                 }
             },
             data = new
             {
                 runtime = new { systemBotTenantRepositorys = new Dictionary<string, object?> { [field] = null } }
             }
+        });
+
+    private static string QueryError(string code, string message) =>
+        JsonSerializer.Serialize(new
+        {
+            errors = new[] { new { message, extensions = new { code } } },
+            data = (object?)null
         });
 
     /// <summary>Collects warnings.</summary>
@@ -390,7 +475,7 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
     private sealed class GraphQlListener : IDisposable
     {
         private readonly HttpListener _listener = new();
-        private readonly Queue<string> _queued = new();
+        private readonly Queue<(int Status, string Body)> _queued = new();
         private readonly List<string> _bodies = [];
         private readonly Lock _sync = new();
 
@@ -425,8 +510,17 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
             {
                 foreach (var body in bodies)
                 {
-                    _queued.Enqueue(body);
+                    _queued.Enqueue((200, body));
                 }
+            }
+        }
+
+        /// <summary>Queues a plain-text answer with <paramref name="status" /> (e.g. a developer exception page).</summary>
+        public void RespondWithStatus(int status, string body)
+        {
+            lock (_sync)
+            {
+                _queued.Enqueue((status, body));
             }
         }
 
@@ -448,16 +542,16 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
 
                 using var reader = new StreamReader(context.Request.InputStream, Encoding.UTF8);
                 var body = await reader.ReadToEndAsync();
-                string response;
+                (int Status, string Body) response;
                 lock (_sync)
                 {
                     _bodies.Add(body);
-                    response = _queued.Count > 0 ? _queued.Dequeue() : "{}";
+                    response = _queued.Count > 0 ? _queued.Dequeue() : (200, "{}");
                 }
 
-                var bytes = Encoding.UTF8.GetBytes(response);
-                context.Response.StatusCode = 200;
-                context.Response.ContentType = "application/json";
+                var bytes = Encoding.UTF8.GetBytes(response.Body);
+                context.Response.StatusCode = response.Status;
+                context.Response.ContentType = response.Status == 200 ? "application/json" : "text/plain";
                 await context.Response.OutputStream.WriteAsync(bytes);
                 context.Response.Close();
             }

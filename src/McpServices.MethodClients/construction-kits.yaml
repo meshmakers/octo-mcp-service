@@ -9,8 +9,9 @@
 # System.StreamData 1.30.0 is the first version with every Archive method the archive tools call, incl. the asynchronous
 # RollupArchive.BackfillFromSource-2 (octo-sdk docs/method-client-migration-guide.md, "Stream-data archives").
 # System.Identity 3.9.0 adds Client.SetMirrorRoles-1 and Client.MirrorRoleNames (set_client_mirror_roles, get_client_mirror_roles).
-# AB#10948: System.Bot 3.8.0 is the first version with every asynchronous TenantRepository method the backup and archive
-# data tools call (Dump-1, Restore-1, ExportArchiveData-1, ImportArchiveData-1; RtTenantRepositoryMethodClient).
+# AB#10948: System.Bot 3.8.0 is the first version with every asynchronous TenantRepository method the dump and archive
+# data tools call (Dump-1, ExportArchiveData-1, ImportArchiveData-1; RtTenantRepositoryMethodClient). Restore-1 is
+# generated too, but restore_tenant stays on the job API until AB#10950.
 imports:
   - System-[2.7,3.0)
   - System.Bot-[3.8,4.0)

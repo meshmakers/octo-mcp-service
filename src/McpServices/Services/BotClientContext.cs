@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Backend.McpServices.Tools;
 using Meshmakers.Octo.Sdk.ServiceClient.AssetRepositoryServices.Tenants;
 using Meshmakers.Octo.Sdk.ServiceClient.BotServices;
 using ModelContextProtocol.Server;
@@ -91,7 +92,7 @@ internal sealed record BotClientContext(
         }
         catch (Exception ex)
         {
-            return new BotClientContext(null, null, ex.Message);
+            return new BotClientContext(null, null, ErrorTextRedactor.Redact(ex.Message));
         }
     }
 
@@ -117,7 +118,7 @@ internal sealed record BotClientContext(
         }
         catch (Exception ex)
         {
-            return new BotClientContext(null, null, ex.Message);
+            return new BotClientContext(null, null, ErrorTextRedactor.Redact(ex.Message));
         }
     }
 

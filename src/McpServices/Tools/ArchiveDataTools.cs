@@ -150,7 +150,7 @@ public sealed class ArchiveDataTools
         }
         catch (Exception ex)
         {
-            return new FileDownloadResponse { IsSuccess = false, ErrorMessage = ex.Message };
+            return new FileDownloadResponse { IsSuccess = false, ErrorMessage = ErrorTextRedactor.Redact(ex.Message) };
         }
     }
 
@@ -252,7 +252,7 @@ public sealed class ArchiveDataTools
         }
         catch (Exception ex)
         {
-            return new JobStartedResponse { IsSuccess = false, ErrorMessage = ex.Message };
+            return new JobStartedResponse { IsSuccess = false, ErrorMessage = ErrorTextRedactor.Redact(ex.Message) };
         }
     }
 

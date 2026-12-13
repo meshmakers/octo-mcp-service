@@ -12,7 +12,10 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 /// </param>
 /// <param name="Value">The result of the operation on success.</param>
 /// <param name="OperationId">The operation id once the call was accepted.</param>
-/// <param name="Error">The refusal as <c>CODE: message (params)</c>, redacted; <c>null</c> on success or when unavailable.</param>
+/// <param name="Error">
+///     The refusal as <c>CODE: message (params)</c>, or the failure of the call or the wait; always passed through
+///     <see cref="ErrorTextRedactor.Redact" />. <c>null</c> on success or when unavailable.
+/// </param>
 internal sealed record BotMethodOutcome<T>(bool Unavailable, T? Value, string? OperationId, string? Error)
 {
     /// <summary>The operation succeeded.</summary>
@@ -20,12 +23,18 @@ internal sealed record BotMethodOutcome<T>(bool Unavailable, T? Value, string? O
 }
 
 /// <summary>
-///     AB#10948: runs dump, restore and archive data export/import through the asynchronous CK methods of
+///     AB#10948: runs dump and archive data export/import through the asynchronous CK methods of
 ///     <c>System.Bot/TenantRepository</c> (System.Bot 3.8) instead of the deprecated job API <c>system/v1/jobs</c>: the call
 ///     returns an operation handle and the wait reads <c>runtime.operations</c> on the tenant client, with no poll of the
-///     job status. The tools fall back to the job API only when the method is unavailable
-///     (<see cref="IdentityMethodCall.IsMethodUnavailable" />) or the job's tenant is not the caller's home tenant
-///     (<see cref="BotClientContext.HomeTenantClient" /> is <c>null</c>).
+///     job status (<c>restore_tenant</c> stays on the job API until AB#10950). The tools fall back to the job API only when
+///     the method is unavailable (<see cref="IdentityMethodCall.IsMethodUnavailable" />) or the job's tenant is not the
+///     caller's home tenant (<see cref="BotClientContext.HomeTenantClient" /> is <c>null</c>).
+///     <para>
+///         Invariant: every error text of an outcome passes <see cref="ErrorTextRedactor.Redact" /> - a declared error or
+///         a platform refusal (e.g. <c>METHOD_FORBIDDEN</c>) of the start, a transport error of the start, and every failure
+///         of the wait (declared error, refusal, query error, transport error). A server may echo the caller's bearer
+///         token in a message (developer exception page, AB#8418). Only cancellation propagates.
+///     </para>
 /// </summary>
 internal static class BotRepositoryMethodCall
 {
@@ -46,6 +55,14 @@ internal static class BotRepositoryMethodCall
         catch (Exception ex) when (IdentityMethodCall.IsMethodUnavailable(ex))
         {
             return new BotMethodOutcome<T>(true, default, null, null);
+        }
+        catch (CkMethodCallException ex)
+        {
+            return new BotMethodOutcome<T>(false, default, null, Safe(IdentityMethodCall.Describe(ex.Error)));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new BotMethodOutcome<T>(false, default, null, Safe($"The method call failed: {ex.Message}"));
         }
 
         if (!accepted.IsSuccess)
@@ -77,6 +94,12 @@ internal static class BotRepositoryMethodCall
         catch (CkMethodCallException ex)
         {
             return new BotMethodOutcome<T>(false, default, handle.OperationId, Safe(IdentityMethodCall.Describe(ex.Error)));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new BotMethodOutcome<T>(false, default, handle.OperationId,
+                $"Operation '{handle.OperationId}' could not be read: {Safe(ex.Message)} It may still be running " +
+                "(octo-cli GetOperation reads it).");
         }
     }
 

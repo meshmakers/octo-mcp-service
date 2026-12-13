@@ -38,7 +38,9 @@
   `ImportArchiveData-1` and no longer poll the deprecated bot job API `system/v1/jobs`; the job API stays for a service
   without the method and for another tenant (no token exchange). The import uploads once; downloads use the tenant
   route `{tenantId}/v1/jobs/download` (octo-sdk). `restore_tenant` stays on the job API until AB#10950. Every tool call
-  that still uses the deprecated job API logs one warning per endpoint. **Requires octo-sdk with AB#10948.** Docs: `docs/ck-method-clients.md`.
+  that still uses the deprecated job API logs one warning per endpoint. Every error text of these tools (refusal or
+  transport error of the method start, failure of the wait, the tool's own catch) passes `ErrorTextRedactor.Redact`.
+  **Requires octo-sdk with AB#10948.** Docs: `docs/ck-method-clients.md`.
 
 - AB#10849: the Verified refusal of `knowledge_set_status` and the tool descriptions name octo-cli
   `SetKnowledgePageStatus` without `-tid` (it works on the tenant of its context) and the role `KnowledgeCurator`; a
