@@ -331,8 +331,9 @@ wait on `runtime.operations` with the tool's `waitTimeoutMinutes` (the server's 
   (`CkModelCompileFailedException.FromMethodError`, octo-sdk; the outcome carries the `CkMethodError` for that, only its
   structured members are read). REST import (`models/ImportCk`, `models/ImportRt`) plus the job status only when the
   target is another tenant, the tenant's `System.Bot` is older than 3.10.0 (`BotImportMethodCapability`, read before
-  anything is uploaded; decided by capability, never by an HTTP status, Odin 2026-12-13) or no handler is live after the
-  upload. When the method exists, a refused upload or call is returned and REST is not tried: an upload 403 and
+  anything is uploaded; decided by capability, never by an HTTP status, Odin 2026-12-13), the capability query failed in
+  any way (GraphQL error, HTTP 401/403/5xx, network or HTTP timeout; REST enforces its own role gate, so this widens
+  nothing) or no handler is live after the upload. When the method exists, a refused upload or call is returned and REST is not tried: an upload 403 and
   `METHOD_FORBIDDEN` return `ErrorCode` `DataModelManagementRequired`, the code of the REST 403 (AB#8529). Tests: `BotRepositoryMethodToolsTests.ImportCkModel_*` / `ImportRuntimeModel_*`, including the REST-vs-method
   comparison of the compile findings.
 - **`restore_tenant` through `Restore-1` (AB#10950)** in the caller's home tenant (`TenantBackupTools.TryRestoreThroughMethodAsync`):

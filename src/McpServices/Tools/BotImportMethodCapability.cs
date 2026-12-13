@@ -34,7 +34,7 @@ internal static class BotImportMethodCapability
 
     /// <summary>
     ///     True when the tenant's <c>System.Bot</c> declares the import methods. A schema that cannot answer the query
-    ///     (an older asset repository) or a failed read means no import methods: the REST import runs, as before.
+    ///     (an older asset repository) or any failed read (GraphQL error, HTTP failure, network) means no import methods: the REST import runs, as before.
     /// </summary>
     public static async Task<bool> IsOfferedAsync(ITenantClient tenantClient)
     {
@@ -43,8 +43,10 @@ internal static class BotImportMethodCapability
         {
             models = await tenantClient.SendQueryAsync<CkModelDto>(new GraphQLRequest { Query = Query });
         }
-        catch (QlQueryErrorException)
+        catch (Exception ex) when (IsFailedRead(ex))
         {
+            // Any failed read (GraphQL error, HTTP 401/403/5xx, network, HTTP timeout) takes the REST path. REST enforces
+            // its own role gate, so this never widens access (Odin 2026-12-13).
             return false;
         }
 
@@ -55,6 +57,10 @@ internal static class BotImportMethodCapability
             .Max();
         return version != null && version >= FirstVersion;
     }
+
+    /// <summary>Every exception of the read except a cancellation that is not an HTTP timeout.</summary>
+    internal static bool IsFailedRead(Exception ex) =>
+        ex is not OperationCanceledException || ex is TaskCanceledException { InnerException: TimeoutException };
 
     /// <summary>The version of a full model name such as <c>System.Bot-3.10.0</c>; <c>null</c> when it has none.</summary>
     internal static Version? ParseVersion(string? fullName)

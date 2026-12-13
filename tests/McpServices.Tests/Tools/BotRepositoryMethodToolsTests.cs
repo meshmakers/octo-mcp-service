@@ -524,6 +524,54 @@ public sealed class BotRepositoryMethodToolsTests : ToolTestBase, IDisposable
         _service!.Bodies.Should().ContainSingle("only the capability query, no method call");
     }
 
+    // Odin 2026-12-13: any failure of the capability query takes the REST path (REST enforces its own role gate).
+    [Theory]
+    [InlineData(401)]
+    [InlineData(403)]
+    [InlineData(500)]
+    public async Task ImportCkModel_CapabilityQueryFails_UsesTheRestImport_AndUploadsNothing(int status)
+    {
+        MockAssetClient.Setup(c => c.ImportCkModelAsync(DefaultTenantId, It.IsAny<string>())).ReturnsAsync("legacy");
+        MockBotClient.Setup(c => c.GetImportJobStatus("legacy")).ReturnsAsync(new JobDto { Status = "Succeeded" });
+        GivenLoopback();
+        _service!.RespondWithStatus(status, """{"message":"query failed"}""");
+
+        var result = await CkModelFileTools.ImportCkModel(MockServer.Object, StageUpload("model.json"));
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.JobId.Should().Be("legacy");
+        MockBotClient.Verify(c => c.UploadModelFileWithTusAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(403)]
+    [InlineData(500)]
+    public async Task ImportRuntimeModel_CapabilityQueryFails_UsesTheRestImport(int status)
+    {
+        MockAssetClient.Setup(c => c.ImportRtModelAsync(DefaultTenantId, ImportStrategyDto.InsertOnly,
+            It.IsAny<string>())).ReturnsAsync("legacy");
+        MockBotClient.Setup(c => c.GetImportJobStatus("legacy")).ReturnsAsync(new JobDto { Status = "Succeeded" });
+        GivenLoopback();
+        _service!.RespondWithStatus(status, """{"message":"query failed"}""");
+
+        var result = await CkModelFileTools.ImportRuntimeModel(MockServer.Object, content: RuntimeModelJson,
+            format: "json");
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        MockBotClient.Verify(c => c.UploadModelFileWithTusAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public void IsFailedRead_KeepsACallerCancellation_ButTreatsAnHttpTimeoutAsAFailedRead()
+    {
+        BotImportMethodCapability.IsFailedRead(new HttpRequestException("down")).Should().BeTrue();
+        BotImportMethodCapability.IsFailedRead(new TaskCanceledException("timeout", new TimeoutException()))
+            .Should().BeTrue();
+        BotImportMethodCapability.IsFailedRead(new OperationCanceledException()).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Forbidden, "DataModelManagementRequired")]
     [InlineData(HttpStatusCode.BadRequest, null)]

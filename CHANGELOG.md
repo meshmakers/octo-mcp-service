@@ -8,7 +8,8 @@
   home tenant whose `System.Bot` is 3.10.0 or newer uses `ImportCk-1` / `ImportRt-1`; an older one uses the REST import
   (no more fallback on a 404/405 of the upload). When the method exists, a refused upload or call is returned and REST
   is not tried; an upload 403 and `METHOD_FORBIDDEN` return `ErrorCode` `DataModelManagementRequired`, like the REST
-  403. The method clients are generated from `System.Bot-[3.10,4.0)`.
+  403. Any failure of the capability query (GraphQL error, HTTP 401/403/5xx, network) takes the REST path; REST
+  enforces its own role gate. The method clients are generated from `System.Bot-[3.10,4.0)`.
 - AB#10950: `restore_tenant` keeps its 404/405 fallback on the restore upload (an older bot without the tenant tus
   route); a 403 or any other failed upload is shown and never retried through the job API.
 
@@ -23,7 +24,7 @@
 - AB#10950 (Feature AB#5706): `import_ck_model` and `import_runtime_model` import through the asynchronous bot methods
   `System.Bot/TenantRepository.ImportCk-1` / `ImportRt-1` in the caller's home tenant (tus upload, operation wait) and no
   longer poll the deprecated job status there. A compile refusal returns the same `errors`/`warnings` as the REST
-  refusal. The REST imports stay for another tenant, an older bot service (no tenant tus route) or a missing method.
+  refusal. The REST imports stay for another tenant, a `System.Bot` older than 3.10.0 (or a failed capability query) or a missing method.
 - AB#10910 (Feature AB#10899): `knowledge_get` takes `verified: true` and returns the newest Verified version of a page
   instead of the current one - the current version when it is Verified, else the newest version a person verified by
   the same rule as the answering conventions of `knowledge-schema` (none after a newer Rejected version, or when the

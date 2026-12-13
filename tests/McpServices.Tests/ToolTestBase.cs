@@ -132,8 +132,9 @@ public abstract class ToolTestBase : TestBase
         MockStreamDataClient = new Mock<IStreamDataServicesClient>();
         MockReportingClient = new Mock<IReportingServicesClient>();
         MockBotClient = new Mock<IBotServicesClient>();
-        // AB#10950: by default the bot has no tenant tus route (an older bot), so the model imports take their REST path;
-        // the method tests of import_ck_model / import_runtime_model set up the upload themselves.
+        // AB#10950: the model imports take their REST path in other tests because the capability query finds no
+        // System.Bot (SendQueryAsync returns null); this default upload failure only guards against an unexpected upload.
+        // The method tests of import_ck_model / import_runtime_model set up the query and the upload themselves.
         MockBotClient.Setup(c => c.UploadModelFileWithTusAsync(It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<Action<double>?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new Meshmakers.Octo.Sdk.ServiceClient.ServiceClientResultException("no tenant tus route",
