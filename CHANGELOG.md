@@ -20,7 +20,8 @@
   and `evidenceWorkItems` (validated and normalised; a scoped page without evidence is refused, without `reviewBy` it
   gets today + 90 days); `knowledge_search` filters by `scopeTeam`, `scopePerson`, `scopeRepository`,
   `scopeSoftwarePart` and `scopeFeature`, combinable with `kind` and `status`; page summaries carry `scope`. The scope
-  never changes who reads a page.
+  never changes who reads a page. The content guard reads every scope, review and evidence value as given, before
+  the normalisation; validation messages never repeat a value.
 - AB#10950 (Feature AB#5706): `restore_tenant` restores the caller's home tenant through the asynchronous bot method
   `System.Bot/TenantRepository.Restore-1` (tus upload, operation wait) and no longer polls the deprecated job status
   there. The answer adds `operationId` and names failed archives, not-checked rollups and warnings. The HTTP 404

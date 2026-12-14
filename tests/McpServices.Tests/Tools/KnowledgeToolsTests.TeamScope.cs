@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Meshmakers.Octo.Backend.McpServices.ContentGuard;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Services.Knowledge;
 using Meshmakers.Octo.Backend.McpServices.Tools;
@@ -179,6 +180,53 @@ public partial class KnowledgeToolsTests
         result.ErrorCode.Should().Be("InvalidArgument");
         result.ErrorMessage.Should().Contain(message);
         _entities.Values.Should().NotContain(e => e.RtWellKnownName == "page-invalid");
+    }
+
+    /// <summary>
+    ///     AB#11101 (Kassandra round 1): a fake secret planted in any scope, review or evidence field is refused and never
+    ///     written or echoed. Fields whose format a secret can pass (team, person, repository, software part) are refused
+    ///     by the content guard, which reads the value as given, before the lower-casing; the others by their format.
+    /// </summary>
+    [Theory]
+    [InlineData("team", "sk-ant-api03-AbCdEf123456", true)]
+    [InlineData("team", "ghp_FAKEfake0000FAKEfake0000FAKEfake0000", true)]
+    [InlineData("person", "sk-ant-api03-AbCdEf123456", true)]
+    [InlineData("person", "ghp_FAKEfake0000FAKEfake0000FAKEfake0000", true)]
+    [InlineData("repository", "sk-ant-api03-AbCdEf123456", true)]
+    [InlineData("repository", "ghp_FAKEfake0000FAKEfake0000FAKEfake0000", true)]
+    [InlineData("softwarePart", "sk-ant-api03-AbCdEf123456", true)]
+    [InlineData("softwarePart", "ghp_FAKEfake0000FAKEfake0000FAKEfake0000", true)]
+    [InlineData("feature", "sk-ant-api03-AbCdEf123456", false)]
+    [InlineData("reviewBy", "sk-ant-api03-AbCdEf123456", false)]
+    [InlineData("commit", "sk-ant-api03-AbCdEf123456", false)]
+    [InlineData("workItem", "sk-ant-api03-AbCdEf123456", false)]
+    public async Task TeamScope_Upsert_PlantedFakeSecretInAScopeField_IsRefused_NeverWrittenOrEchoed(string field,
+        string secret, bool byGuard)
+    {
+        var result = await UpsertScopedAsync("page-secret", team: field == "team" ? secret : "sbs-tss",
+            person: field == "person" ? secret : null, repositories: field == "repository" ? ["octo-sdk", secret] : null,
+            softwarePart: field == "softwarePart" ? secret : null, feature: field == "feature" ? secret : null,
+            reviewBy: field == "reviewBy" ? secret : null, commits: field == "commit" ? ["abcdef1", secret] : ["abcdef1"],
+            workItems: field == "workItem" ? ["AB#1", secret] : null);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(byGuard ? ContentGuardResult.ErrorCode : "InvalidArgument");
+        result.ErrorMessage.Should().NotContainEquivalentOf(secret[^12..]);
+        _entities.Values.Should().NotContain(e => e.RtWellKnownName != null && e.RtWellKnownName.StartsWith("page-secret"));
+    }
+
+    [Fact]
+    public void TeamScope_ScopeGuardFields_HoldEveryValueAsGiven_OneFieldPerListEntry()
+    {
+        var fields = KnowledgeTools.ScopeGuardFields(" SBS-TSS ", "Gerald", ["Octo-SDK", "x"], "AI Platform", "AB#7",
+            "2027-01-01", ["ABCDEF1"], ["ab#9"]).ToList();
+
+        fields.Select(f => (f.Name, f.Text)).Should().BeEquivalentTo(new (string, string?)[]
+        {
+            ("scopeTeam", " SBS-TSS "), ("scopePerson", "Gerald"), ("scopeSoftwarePart", "AI Platform"),
+            ("scopeFeature", "AB#7"), ("reviewBy", "2027-01-01"), ("scopeRepositories[0]", "Octo-SDK"),
+            ("scopeRepositories[1]", "x"), ("evidenceCommits[0]", "ABCDEF1"), ("evidenceWorkItems[0]", "ab#9")
+        });
     }
 
     [Fact]

@@ -35,9 +35,10 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   commits lower-case hex (7-40). Omitted on update: kept; `""` or `[]` clears. A scoped page without evidence is refused
   (`InvalidArgument`, "evidence is missing"); a scoped page without `reviewBy` gets today + 90 days. Page and new version
   carry the values; `knowledge_set_status` and `knowledge_restore_version` copy the page's values onto their version. A
-  page without any team knowledge is written as before (no team attribute). The values pass the content guard as the
-  extra field `scope`. `knowledge_search` filters with `scopeTeam`, `scopePerson`, `scopeRepository`,
-  `scopeSoftwarePart`, `scopeFeature` (normalised the same way; all given filters must match; combinable with `kind`
+  page without any team knowledge is written as before (no team attribute). Every scope, review and evidence value
+  passes the content guard as given, before the normalisation, one field per parameter and list entry (e.g.
+  `scopeRepositories[1]`); a validation message never repeats a value. `knowledge_search` filters with `scopeTeam`,
+  `scopePerson`, `scopeRepository`, `scopeSoftwarePart`, `scopeFeature` (normalised the same way; all given filters must match; combinable with `kind`
   and `status`): the filters go into the page query (`Equals`, `AnyEq` on the repository list), so the candidate cap
   counts only pages of the scope, and every page read is checked again; a page without scope never matches. With a
   scope filter, `unmatchedTerms` refer to the pages of that scope. Every page summary carries `scope` (null without

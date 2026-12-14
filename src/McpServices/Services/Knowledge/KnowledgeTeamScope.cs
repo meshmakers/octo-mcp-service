@@ -195,7 +195,7 @@ internal static partial class KnowledgeTeamScope
 
         if (key.Length == 0 || key.Length > MaxNameLength)
         {
-            error = $"{field} '{value}' is not a valid key: letters and digits, at most {MaxNameLength} characters (e.g. 'ai-platform').";
+            error = $"{field} is not a valid key: letters and digits, at most {MaxNameLength} characters (e.g. 'ai-platform').";
         }
 
         return key;
@@ -224,14 +224,17 @@ internal static partial class KnowledgeTeamScope
         var match = WorkItemPattern().Match(value.Trim());
         if (!match.Success || long.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture) == 0)
         {
-            error = $"{field} '{value}' is not a work item reference: use AB#<id>, e.g. AB#11017.";
+            error = $"{field} is not a work item reference: use AB#<id>, e.g. AB#11017.";
             return null;
         }
 
         return "AB#" + long.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Normalises a list; null keeps the stored list. An empty entry or more than 20 entries is an error.</summary>
+    /// <summary>
+    ///     Normalises a list; null keeps the stored list. An empty entry or more than 20 entries is an error. Error messages
+    ///     of this class never repeat the given value: it may hold a secret the content guard has not seen yet.
+    /// </summary>
     public static List<string>? List(List<string>? values, string field, Func<string, string?> normalise,
         out string? error)
     {
@@ -248,12 +251,14 @@ internal static partial class KnowledgeTeamScope
         }
 
         var result = new List<string>();
-        foreach (var value in values)
+        for (var index = 0; index < values.Count; index++)
         {
+            var value = values[index];
             var normalised = string.IsNullOrWhiteSpace(value) ? null : normalise(value);
             if (string.IsNullOrEmpty(normalised))
             {
-                error = $"{field} has an invalid entry '{value}'.";
+                // AB#11101: the message names the position, never the value (it may hold a secret).
+                error = $"{field} has an invalid entry at position {index + 1}.";
                 return null;
             }
 
@@ -284,7 +289,7 @@ internal static partial class KnowledgeTeamScope
         if (!DateTime.TryParseExact(value.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date))
         {
-            error = $"reviewBy '{value}' is not a date: use YYYY-MM-DD.";
+            error = "reviewBy is not a date: use YYYY-MM-DD.";
             return null;
         }
 
@@ -320,7 +325,7 @@ internal static partial class KnowledgeTeamScope
 
         if (name.Length > MaxNameLength || !pattern.IsMatch(name))
         {
-            error = $"{field} '{value}' is not a valid name: {allowed}, at most {MaxNameLength} characters.";
+            error = $"{field} is not a valid name: {allowed}, at most {MaxNameLength} characters.";
             return null;
         }
 

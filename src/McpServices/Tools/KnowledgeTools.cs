@@ -689,10 +689,15 @@ public static class KnowledgeTools
                 team = merged.IsEmpty && currentTeam.IsEmpty ? null : merged;
             }
 
+            // AB#11101: the guard reads the scope, review date and evidence as the caller gave them, before the
+            // normalisation lower-cases them, so a secret is found in its original spelling.
             var refusal = await GuardAsync(server, ctx, session, content, slug, "knowledge_upsert_page", cancellationToken,
-                new ContentGuardField("changeNote", changeNote), new ContentGuardField("promptName", promptName),
-                new ContentGuardField("modelId", modelId), new ContentGuardField("runRef", runRef),
-                new ContentGuardField("scope", team == null ? null : TeamGuardText(team)));
+                [
+                    new ContentGuardField("changeNote", changeNote), new ContentGuardField("promptName", promptName),
+                    new ContentGuardField("modelId", modelId), new ContentGuardField("runRef", runRef),
+                    ..ScopeGuardFields(scopeTeam, scopePerson, scopeRepositories, scopeSoftwarePart, scopeFeature,
+                        reviewBy, evidenceCommits, evidenceWorkItems)
+                ]);
             if (refusal != null)
             {
                 return refusal;
@@ -1177,10 +1182,29 @@ public static class KnowledgeTools
         return new TeamInput(team, person, repositories, softwarePart, feature, review, commits, workItems);
     }
 
-    /// <summary>The team knowledge as one text for the content guard (no secret in a scope or evidence either).</summary>
-    private static string TeamGuardText(KnowledgeTeamMeta team) => string.Join("\n",
-        new[] { team.Team, team.Person, team.SoftwarePart, team.Feature }.Where(x => x != null).Select(x => x!)
-            .Concat(team.Repositories).Concat(team.Commits).Concat(team.WorkItems));
+    /// <summary>
+    ///     AB#11101: the scope, review date and evidence parameters of knowledge_upsert_page as content guard fields, with
+    ///     the values exactly as given (before trimming and lower-casing), one field per parameter and list entry, so no
+    ///     secret is hidden by the normalisation. Omitted parameters give no field.
+    /// </summary>
+    internal static IEnumerable<ContentGuardField> ScopeGuardFields(string? scopeTeam, string? scopePerson,
+        List<string>? scopeRepositories, string? scopeSoftwarePart, string? scopeFeature, string? reviewBy,
+        List<string>? evidenceCommits, List<string>? evidenceWorkItems)
+    {
+        var single = new[]
+        {
+            new ContentGuardField("scopeTeam", scopeTeam), new ContentGuardField("scopePerson", scopePerson),
+            new ContentGuardField("scopeSoftwarePart", scopeSoftwarePart),
+            new ContentGuardField("scopeFeature", scopeFeature), new ContentGuardField("reviewBy", reviewBy)
+        };
+        return single
+            .Concat(ListFields("scopeRepositories", scopeRepositories))
+            .Concat(ListFields("evidenceCommits", evidenceCommits))
+            .Concat(ListFields("evidenceWorkItems", evidenceWorkItems));
+
+        static IEnumerable<ContentGuardField> ListFields(string name, List<string>? values) =>
+            (values ?? []).Select((value, index) => new ContentGuardField($"{name}[{index}]", value));
+    }
 
     /// <summary>
     ///     AB#11101: a write that does not change the team knowledge (status change, restore) copies the page's scope,
