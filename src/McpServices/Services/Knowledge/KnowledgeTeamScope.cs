@@ -296,13 +296,13 @@ internal static partial class KnowledgeTeamScope
         date = DateTime.SpecifyKind(date.Date, DateTimeKind.Utc);
         if (date < today.Date)
         {
-            error = $"reviewBy {value} is in the past: give a date from today on.";
+            error = "reviewBy is in the past: give a date from today on.";
             return null;
         }
 
         if (date > today.Date.AddDays(MaxReviewDays))
         {
-            error = $"reviewBy {value} is more than three years ahead.";
+            error = "reviewBy is more than three years ahead.";
             return null;
         }
 

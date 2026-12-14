@@ -179,6 +179,7 @@ public partial class KnowledgeToolsTests
         result.IsSuccess.Should().BeFalse();
         result.ErrorCode.Should().Be("InvalidArgument");
         result.ErrorMessage.Should().Contain(message);
+        result.ErrorMessage.Should().NotContain(value, "a refused value is never echoed (docs, CHANGELOG)");
         _entities.Values.Should().NotContain(e => e.RtWellKnownName == "page-invalid");
     }
 
@@ -326,6 +327,34 @@ public partial class KnowledgeToolsTests
         (await SearchSlugsAsync(team: "sbs-tss", repository: "octo-mcp-service", feature: "AB#11017"))
             .Should().Equal(["recipe-scoped"], "all given filters must match");
         (await SearchSlugsAsync(team: "sbs-tss", person: "gerald")).Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     AB#11101 (review app): the hint probe searches only the pages of the scope, like the search itself - a word that
+    ///     only a page outside the scope contains stays unmatched and gives the no-answer hint for the scoped search.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TeamScope_Search_HintProbeKeepsToTheScope_AWordOnlyOutsideTheScopeStaysUnmatched(
+        bool databaseIgnoresFilters)
+    {
+        await GivenScopedPagesAsync();
+        await UpsertAsync("lambda-unscoped", "Lambda functions", "What Lambda is.");
+        _textIndexReturnsEveryPage = true;
+        // true: the probe's own check of the pages it read must hold even when the database returned every page.
+        _ignoreScopeFieldFilters = databaseIgnoresFilters;
+
+        var scoped = await KnowledgeTools.KnowledgeSearch(MockServer.Object, "thing lambda",
+            scopeRepository: "octo-mcp-service");
+        var unscoped = await KnowledgeTools.KnowledgeSearch(MockServer.Object, "thing lambda");
+
+        scoped.IsSuccess.Should().BeTrue(scoped.ErrorMessage);
+        scoped.Pages.Select(p => p.Slug).Should().NotContain("lambda-unscoped");
+        scoped.UnmatchedTerms.Should().Equal(["lambda"], "no page of the scope contains it");
+        scoped.Message.Should().Contain("no knowledge page contains 'lambda'");
+        unscoped.UnmatchedTerms.Should().BeEmpty("without a scope lambda-unscoped contains the word");
+        unscoped.Message.Should().NotContain("no knowledge page contains");
     }
 
     [Fact]

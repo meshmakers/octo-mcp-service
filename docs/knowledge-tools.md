@@ -41,7 +41,8 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   `scopePerson`, `scopeRepository`, `scopeSoftwarePart`, `scopeFeature` (normalised the same way; all given filters must match; combinable with `kind`
   and `status`): the filters go into the page query (`Equals`, `AnyEq` on the repository list), so the candidate cap
   counts only pages of the scope, and every page read is checked again; a page without scope never matches. With a
-  scope filter, `unmatchedTerms` refer to the pages of that scope. Every page summary carries `scope` (null without
+  scope filter, `unmatchedTerms` and the no-answer hint refer to the pages of that scope (the hint probes search only
+  the scope too). Every page summary carries `scope` (null without
   team knowledge). The scope never changes who reads a page: person-scoped pages are for non-sensitive working
   preferences only. A tenant before System.Ai 4.30.0 gets `UnsupportedMessage` for any scope parameter or filter.
 - **Status**: every content write (upsert, restore) sets `Draft`; `knowledge_set_status` moves Draft/InReview/Rejected and

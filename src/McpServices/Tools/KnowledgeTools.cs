@@ -193,7 +193,7 @@ public static class KnowledgeTools
             var hintTerms = unmatchedTerms == null
                 ? []
                 : HintTerms(unmatchedTerms, searchable.SelectMany(x => PageWords(x.Content, x.Page.RtWellKnownName)));
-            var foundByProbe = await ProbeHintTermsAsync(ctx.Repo, session, hintTerms, statusFilter);
+            var foundByProbe = await ProbeHintTermsAsync(ctx.Repo, session, hintTerms, statusFilter, scopeFilter);
             unmatchedTerms?.RemoveAll(foundByProbe.Contains);
             hintTerms = hintTerms.Take(MaxHintProbes).Where(t => !foundByProbe.Contains(t)).ToList();
             var pages = matches.Take(limit).ToList();
@@ -269,10 +269,11 @@ public static class KnowledgeTools
     ///     <see cref="MaxHintProbes" /> words is searched on its own (<see cref="HintProbeCandidates" /> pages); a searchable
     ///     page (Rejected only when asked for) that contains it marks it found. Words beyond the first five are not
     ///     searched and give no hint (absence not confirmed). Limit: when all pages a probe reads are Rejected, the word
-    ///     counts as absent.
+    ///     counts as absent. AB#11101: a probe searches only the pages of the scope filter (in the query and checked again
+    ///     on the pages read), like the search itself, so a page outside the scope never marks a word found.
     /// </summary>
     private static async Task<HashSet<string>> ProbeHintTermsAsync(ITenantRepository repository, IOctoSession session,
-        List<string> hintTerms, int? statusFilter)
+        List<string> hintTerms, int? statusFilter, KnowledgeScopeFilter scopeFilter)
     {
         var found = new HashSet<string>(StringComparer.Ordinal);
         foreach (var term in hintTerms.Take(MaxHintProbes))
@@ -280,7 +281,8 @@ public static class KnowledgeTools
             IReadOnlyList<RtEntity> pages;
             try
             {
-                pages = await KnowledgePages.ListPagesAsync(repository, session, term, HintProbeCandidates);
+                pages = await KnowledgePages.ListPagesAsync(repository, session, term, HintProbeCandidates,
+                    scopeFilter.IsEmpty ? null : scopeFilter);
             }
             catch (Exception)
             {
@@ -290,6 +292,7 @@ public static class KnowledgeTools
             }
 
             if (pages
+                .Where(p => scopeFilter.IsEmpty || scopeFilter.Matches(KnowledgeTeamScope.Read(p)))
                 .Select(p => (Page: p, Content: KnowledgePages.ReadContent(p)))
                 .Where(x => statusFilter == KnowledgePages.StatusRejected ||
                             x.Content.Status != KnowledgePages.StatusRejected)
