@@ -164,13 +164,16 @@ internal static class KnowledgePages
     }
 
     public static async Task<IReadOnlyList<RtEntity>> ListPagesAsync(ITenantRepository repository,
-        IOctoSession session, string? textSearch, int take)
+        IOctoSession session, string? textSearch, int take, KnowledgeScopeFilter? scope = null)
     {
         var options = RtEntityQueryOptions.Create();
         if (!string.IsNullOrWhiteSpace(textSearch))
         {
             options.TextSearch(textSearch);
         }
+
+        // AB#11101: the scope filters of knowledge_search (System.Ai 4.30.0).
+        scope?.ApplyTo(options);
 
         var result = await repository.GetRtEntitiesByTypeAsync(session, PageTypeId, options, 0, take);
         return result.Items.Where(p => !string.IsNullOrEmpty(p.RtWellKnownName)).ToList();
@@ -216,7 +219,8 @@ internal static class KnowledgePages
             Summary = content.Summary,
             CurrentVersion = CurrentVersion(page),
             Score = score,
-            Uri = Uri(tenantId, slug)
+            Uri = Uri(tenantId, slug),
+            Scope = KnowledgeScopeDto.From(KnowledgeTeamScope.Read(page))
         };
     }
 
@@ -328,6 +332,10 @@ internal static class KnowledgePages
     ///     versions of a deleted page stay; the new version takes the next free number, so a version name is never used
     ///     twice.
     /// </param>
+    /// <param name="team">
+    ///     AB#11101: the team knowledge (scope, review date, evidence) the page and the new version get; <c>null</c> writes
+    ///     none of it (tenant before System.Ai 4.30.0, or a page that never had any).
+    /// </param>
     /// <param name="recordBase">
     ///     True when the tenant's model has <c>KnowledgePageVersion.BaseVersion</c> (System.Ai 4.11.0): the new version
     ///     records the page's current version as the one it was written on, so the platform-update rule can tell which
@@ -336,7 +344,7 @@ internal static class KnowledgePages
     public static (RtEntity Page, RtEntity Version, List<IEntityUpdateInfo<RtEntity>> Updates, int VersionNumber)
         BuildWrite(RtEntity? existing, string slug, KnowledgeContent content, int origin, string author,
             string changeNote, int? restoredFrom, KnowledgeRunMetadata? run, DateTime now, int highestVersion = 0,
-            bool recordBase = false)
+            bool recordBase = false, KnowledgeTeamMeta? team = null)
     {
         var versionNumber = Math.Max(existing == null ? 0 : CurrentVersion(existing), highestVersion) + 1;
         var hash = Hash(Render(content, slug, 0));
@@ -363,6 +371,14 @@ internal static class KnowledgePages
             RtWellKnownName = TenantVersionName(slug, versionNumber)
         };
         SetContent(version, content);
+        if (team != null)
+        {
+            // AB#11101: the page and each of its versions carry the team knowledge (System.Ai 4.30.0); null on a tenant
+            // without it and for a page that never had any, so such writes stay as before.
+            KnowledgeTeamScope.Write(page, team);
+            KnowledgeTeamScope.Write(version, team);
+        }
+
         version.SetAttributeValue("VersionNumber", AttributeValueTypesDto.Int, versionNumber);
         version.SetAttributeValue("ContentHash", AttributeValueTypesDto.String, hash);
         version.SetAttributeValue("Author", AttributeValueTypesDto.String, author);

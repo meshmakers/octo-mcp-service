@@ -26,6 +26,25 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   summary, sections, citations (all four fields), flags, the slug and the free-text extras (`changeNote`, `promptName`, `modelId`, `runRef`) before anything
   is written; tenant secrets come in as fingerprints read with the caller's session. No guard registered = refusal.
   `knowledge_link` writes only an association between two existing, slug-validated pages and carries no text.
+- **Team knowledge** (System.Ai 4.30.0, AB#11101, Feature AB#11017; `Services/Knowledge/KnowledgeTeamScope.cs`): a team
+  recipe is a `HowTo` page, a team lesson a `Feedback` page, a person's working preference a `Feedback` page with
+  `scopePerson` (no new kinds, Odin 2026-12-14). `knowledge_upsert_page` takes `scopeTeam`, `scopePerson`,
+  `scopeRepositories`, `scopeSoftwarePart`, `scopeFeature`, `reviewBy` (YYYY-MM-DD, from today, at most three years ahead)
+  and `evidenceCommits` / `evidenceWorkItems` (at most 20 each). Values are stored normalised: team and software part as
+  lower-case keys (`AI Platform` = `ai-platform`), person and repositories lower-case, Feature and work items `AB#<id>`,
+  commits lower-case hex (7-40). Omitted on update: kept; `""` or `[]` clears. A scoped page without evidence is refused
+  (`InvalidArgument`, "evidence is missing"); a scoped page without `reviewBy` gets today + 90 days. Page and new version
+  carry the values; `knowledge_set_status` and `knowledge_restore_version` copy the page's values onto their version. A
+  page without any team knowledge is written as before (no team attribute). Every scope, review and evidence value
+  passes the content guard as given, before the normalisation, one field per parameter and list entry (e.g.
+  `scopeRepositories[1]`); a validation message never repeats a value. `knowledge_search` filters with `scopeTeam`,
+  `scopePerson`, `scopeRepository`, `scopeSoftwarePart`, `scopeFeature` (normalised the same way; all given filters must match; combinable with `kind`
+  and `status`): the filters go into the page query (`Equals`, `AnyEq` on the repository list), so the candidate cap
+  counts only pages of the scope, and every page read is checked again; a page without scope never matches. With a
+  scope filter, `unmatchedTerms` and the no-answer hint refer to the pages of that scope (the hint probes search only
+  the scope too). Every page summary carries `scope` (null without
+  team knowledge). The scope never changes who reads a page: person-scoped pages are for non-sensitive working
+  preferences only. A tenant before System.Ai 4.30.0 gets `UnsupportedMessage` for any scope parameter or filter.
 - **Status**: every content write (upsert, restore) sets `Draft`; `knowledge_set_status` moves Draft/InReview/Rejected and
   refuses `Verified` for **every** caller, user token included (`VerifiedNotAllowedOverMcp`; MCP callers are always AI clients, also in a user's session). The check runs before the tenant is opened. A person
   sets `Verified` outside MCP through the curator endpoint of the AI service (`POST /{tenantId}/v1/knowledgePages/{slug}/status`,

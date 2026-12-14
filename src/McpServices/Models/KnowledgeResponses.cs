@@ -101,6 +101,58 @@ public class KnowledgePageSummaryDto
 
     /// <summary>The MCP resource URI of the page (<c>knowledge-page://{tenantId}/{slug}</c>).</summary>
     public string Uri { get; set; } = string.Empty;
+
+    /// <summary>
+    ///     AB#11101: the team knowledge of the page - scope, review date and evidence; <c>null</c> when the page has none
+    ///     (or the tenant's System.Ai is older than 4.30.0).
+    /// </summary>
+    public KnowledgeScopeDto? Scope { get; set; }
+}
+
+/// <summary>
+///     AB#11101: the team knowledge of a page. The scope selects where the page is found (knowledge_search filters); it
+///     never changes who reads the page.
+/// </summary>
+public class KnowledgeScopeDto
+{
+    /// <summary>Team key, e.g. <c>sbs-tss</c>.</summary>
+    public string? Team { get; set; }
+
+    /// <summary>Person (user name or subject id) of a working preference.</summary>
+    public string? Person { get; set; }
+
+    /// <summary>Repositories, lower-case names.</summary>
+    public List<string>? Repositories { get; set; }
+
+    /// <summary>Software part key, e.g. <c>ai-platform</c>.</summary>
+    public string? SoftwarePart { get; set; }
+
+    /// <summary>Feature reference, e.g. <c>AB#11017</c>.</summary>
+    public string? Feature { get; set; }
+
+    /// <summary>Review date (YYYY-MM-DD).</summary>
+    public string? ReviewBy { get; set; }
+
+    /// <summary>Evidence: commit SHAs.</summary>
+    public List<string>? EvidenceCommits { get; set; }
+
+    /// <summary>Evidence: work item references (AB#&lt;id&gt;).</summary>
+    public List<string>? EvidenceWorkItems { get; set; }
+
+    internal static KnowledgeScopeDto? From(Meshmakers.Octo.Backend.McpServices.Services.Knowledge.KnowledgeTeamMeta meta) =>
+        meta.IsEmpty
+            ? null
+            : new KnowledgeScopeDto
+            {
+                Team = meta.Team,
+                Person = meta.Person,
+                Repositories = meta.Repositories.Count == 0 ? null : meta.Repositories.ToList(),
+                SoftwarePart = meta.SoftwarePart,
+                Feature = meta.Feature,
+                ReviewBy = meta.ReviewBy?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                EvidenceCommits = meta.Commits.Count == 0 ? null : meta.Commits.ToList(),
+                EvidenceWorkItems = meta.WorkItems.Count == 0 ? null : meta.WorkItems.ToList()
+            };
 }
 
 /// <summary>Base envelope of the knowledge tools.</summary>

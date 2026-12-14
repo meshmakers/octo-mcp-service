@@ -22,7 +22,7 @@ namespace McpServices.Tests.Tools;
 ///     AB#8484: the knowledge tools against an in-memory repository that behaves like the engine for what they use
 ///     (entities by type and id, outbound associations, ApplyChanges with inserts, updates and association changes).
 /// </summary>
-public class KnowledgeToolsTests : TestBase
+public partial class KnowledgeToolsTests : TestBase
 {
     private const string SourceRtId = "672000000000000000000101";
 
@@ -56,8 +56,9 @@ public class KnowledgeToolsTests : TestBase
         TestServiceProvider.RegisterService<IContentGuard>(new ContentGuard(NullLogger<ContentGuard>.Instance));
 
         // One graph for page and version type; BaseVersion (System.Ai 4.11.0) lets the writes record their ancestor chain.
-        CkTypeGraph? pageType = CkGraphTestBuilder.BuildType("System.Ai-4.11.0/KnowledgePage-1",
-            ("BaseVersion", AttributeValueTypesDto.Int, null));
+        // AB#11101: the team knowledge attributes of System.Ai 4.30.0 (TeamScopeTenant), so every test also shows that a
+        // page without a scope is written as before on such a tenant.
+        CkTypeGraph? pageType = TeamScopeTenant();
         MockCkCacheService.Setup(c => c.TryGetRtCkType(It.IsAny<string>(), It.IsAny<RtCkId<CkTypeId>>(), out pageType))
             .Returns(true);
         MockCkCacheService.Setup(c => c.GetCkTypes(It.IsAny<string>())).Returns([]);
@@ -92,8 +93,14 @@ public class KnowledgeToolsTests : TestBase
                 {
                     _textSearches.Add(textSearch);
                 }
+                if (take != 2 && Equals(type, KnowledgePages.PageTypeId) && take != KnowledgeTools.SkillProbeCandidates)
+                {
+                    _pageListFieldFilters.Add(options.FieldFilters?.ToList() ?? []);
+                }
+
                 var items = _entities.Values.Where(e => Equals(e.CkTypeId, type))
                     .Where(e => textSearch == null || _textIndexReturnsEveryPage || MatchesTextIndex(e, textSearch))
+                    .Where(e => _ignoreScopeFieldFilters || MatchesScopeFieldFilters(e, options))
                     .ToList();
                 if (take == KnowledgeTools.SkillProbeCandidates && Equals(type, KnowledgePages.PageTypeId))
                 {
