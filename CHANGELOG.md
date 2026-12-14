@@ -15,6 +15,12 @@
 
 ### Added
 
+- AB#11101 (Feature AB#11017): team knowledge on knowledge pages (System.Ai 4.30.0). `knowledge_upsert_page` takes
+  `scopeTeam`, `scopePerson`, `scopeRepositories`, `scopeSoftwarePart`, `scopeFeature`, `reviewBy`, `evidenceCommits`
+  and `evidenceWorkItems` (validated and normalised; a scoped page without evidence is refused, without `reviewBy` it
+  gets today + 90 days); `knowledge_search` filters by `scopeTeam`, `scopePerson`, `scopeRepository`,
+  `scopeSoftwarePart` and `scopeFeature`, combinable with `kind` and `status`; page summaries carry `scope`. The scope
+  never changes who reads a page.
 - AB#10950 (Feature AB#5706): `restore_tenant` restores the caller's home tenant through the asynchronous bot method
   `System.Bot/TenantRepository.Restore-1` (tus upload, operation wait) and no longer polls the deprecated job status
   there. The answer adds `operationId` and names failed archives, not-checked rollups and warnings. The HTTP 404

@@ -80,7 +80,12 @@ public static class KnowledgeTools
         "[tool:<name>], and when neither a page nor a tool answers reply with exactly 'No knowledge page answers " +
         "this question.' and cite nothing. " +
         "When the tenant has no Skill pages (the OctoMesh builder knowledge, blueprint System.Ai.Builder, is not " +
-        "installed), builderKnowledgeHint says how a tenant administrator installs it.")]
+        "installed), builderKnowledgeHint says how a tenant administrator installs it. " +
+        "Team knowledge (System.Ai 4.30.0): scopeTeam, scopePerson, scopeRepository, scopeSoftwarePart and scopeFeature " +
+        "return only pages scoped to that team, person, repository, software part or Feature (all given filters must " +
+        "match; combinable with kind and status); a page without a scope is never returned by a scope filter. Each page " +
+        "lists its scope, review date and evidence. With a scope filter, unmatchedTerms are the query words no page of " +
+        "that scope contains.")]
     public static async Task<KnowledgeSearchResponse> KnowledgeSearch(
         McpServer server,
         [Description("Words to search for (title, summary and section content; words of 3 or more characters). Empty: " +
@@ -94,11 +99,28 @@ public static class KnowledgeTools
         [Description("Maximum number of pages (default 10, max 100).")]
         int limit = 10,
         [Description("Tenant to search. Falls back to URL route.")]
-        string? tenantId = null)
+        string? tenantId = null,
+        [Description("Only pages scoped to this team, e.g. 'sbs-tss'.")]
+        string? scopeTeam = null,
+        [Description("Only pages scoped to this person (user name), e.g. a person's working preferences.")]
+        string? scopePerson = null,
+        [Description("Only pages scoped to this repository, e.g. 'octo-mcp-service'.")]
+        string? scopeRepository = null,
+        [Description("Only pages scoped to this software part, e.g. 'AI Platform' or 'ai-platform'.")]
+        string? scopeSoftwarePart = null,
+        [Description("Only pages scoped to this Feature: AB#<id> or the id.")]
+        string? scopeFeature = null)
     {
         if (limit is < 1 or > 100)
         {
             return new KnowledgeSearchResponse { ErrorMessage = "limit must be between 1 and 100." };
+        }
+
+        var scopeFilter = ParseScopeFilter(scopeTeam, scopePerson, scopeRepository, scopeSoftwarePart, scopeFeature,
+            out var scopeError);
+        if (scopeError != null)
+        {
+            return new KnowledgeSearchResponse { ErrorMessage = scopeError };
         }
 
         int? kindFilter = null, statusFilter = null;
@@ -118,15 +140,26 @@ public static class KnowledgeTools
             return new KnowledgeSearchResponse { ErrorMessage = ctx.Error };
         }
 
+        if (!scopeFilter.IsEmpty && !ctx.SupportsTeamScope)
+        {
+            return new KnowledgeSearchResponse
+            {
+                TenantId = ctx.TenantId, ErrorMessage = KnowledgeTeamScope.UnsupportedMessage
+            };
+        }
+
         try
         {
             using var session = await ctx.Repo.GetSessionAsync(ctx.Security!);
             // AB#8566: a query searches only when it has a word of 3+ characters; otherwise it is the index (no query).
             var terms = Terms(query);
             var isSearch = terms.Length > 0;
+            // AB#11101: a scope filter goes into the page query, so the candidate cap counts only pages of the scope; the
+            // pages read are checked again, so a page outside the scope never passes.
             var candidates = await KnowledgePages.ListPagesAsync(ctx.Repo, session, isSearch ? query : null,
-                MaxSearchCandidates);
+                MaxSearchCandidates, scopeFilter.IsEmpty ? null : scopeFilter);
             var contents = candidates
+                .Where(p => scopeFilter.IsEmpty || scopeFilter.Matches(KnowledgeTeamScope.Read(p)))
                 .Select(p => (Page: p, Content: KnowledgePages.ReadContent(p)))
                 .ToList();
             // AB#9088: without a status filter, Rejected pages are left out - a person turned them down, yet on kb-test2
@@ -197,6 +230,37 @@ public static class KnowledgeTools
         {
             return new KnowledgeSearchResponse { TenantId = ctx.TenantId, ErrorMessage = ex.Message };
         }
+    }
+
+    /// <summary>AB#11101: the scope filters of knowledge_search, normalised like the values knowledge_upsert_page stores.</summary>
+    internal static KnowledgeScopeFilter ParseScopeFilter(string? scopeTeam, string? scopePerson, string? scopeRepository,
+        string? scopeSoftwarePart, string? scopeFeature, out string? error)
+    {
+        static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+
+        var team = KnowledgeTeamScope.Key(Blank(scopeTeam), "scopeTeam", out error);
+        string? person = null, repository = null, softwarePart = null, feature = null;
+        if (error == null)
+        {
+            person = KnowledgeTeamScope.Person(Blank(scopePerson), out error);
+        }
+
+        if (error == null)
+        {
+            repository = KnowledgeTeamScope.Repository(Blank(scopeRepository), "scopeRepository", out error);
+        }
+
+        if (error == null)
+        {
+            softwarePart = KnowledgeTeamScope.Key(Blank(scopeSoftwarePart), "scopeSoftwarePart", out error);
+        }
+
+        if (error == null)
+        {
+            feature = KnowledgeTeamScope.WorkItem(Blank(scopeFeature), "scopeFeature", out error);
+        }
+
+        return new KnowledgeScopeFilter(team, person, repository, softwarePart, feature);
     }
 
     /// <summary>
@@ -455,7 +519,14 @@ public static class KnowledgeTools
         "links (knowledge_link removes one); changeNote and the run metadata belong to the new version only. Run metadata " +
         "(all optional): promptName, promptVersion, modelId, inputTokens, outputTokens, cost (USD), reviewerRounds, " +
         "latencySeconds and runRef (the pipeline execution id); an omitted value is not stored, a negative number is " +
-        "refused.")]
+        "refused. Team knowledge (System.Ai 4.30.0): a team recipe is a HowTo page, a team lesson a Feedback page, a " +
+        "person's working preference a Feedback page with scopePerson. scopeTeam, scopePerson, scopeRepositories, " +
+        "scopeSoftwarePart and scopeFeature scope the page (keys and names are stored lower-case, 'AI Platform' as " +
+        "'ai-platform', features and work items as AB#<id>); a scoped page needs evidence (evidenceCommits or " +
+        "evidenceWorkItems) and is refused without it; a scoped page without reviewBy (YYYY-MM-DD, from today on) gets " +
+        "today + 90 days. Omitted on update: kept; \"\" or [] clears it. The scope only selects where a page is found; " +
+        "every page stays readable by the whole tenant, so a person-scoped page holds only non-sensitive working " +
+        "preferences.")]
     public static async Task<KnowledgeWriteResponse> KnowledgeUpsertPage(
         McpServer server,
         [Description("Slug of the page: lower-case words joined by hyphens, e.g. 'rollout-seed-change'.")] string slug,
@@ -498,11 +569,40 @@ public static class KnowledgeTools
                      "200 characters).")]
         string? runRef = null,
         [Description("Tenant to write to. Falls back to URL route.")] string? tenantId = null,
+        [Description("Team the page applies to, e.g. 'sbs-tss' (stored as a lower-case key). Omitted on update: kept; \"\" clears it.")]
+        string? scopeTeam = null,
+        [Description("Person the page applies to (user name), for a non-sensitive working preference that person wrote " +
+                     "on purpose. Omitted on update: kept; \"\" clears it.")]
+        string? scopePerson = null,
+        [Description("Repositories the page applies to, e.g. ['octo-mcp-service'] (at most 20). Omitted on update: " +
+                     "kept; [] clears them.")]
+        List<string>? scopeRepositories = null,
+        [Description("Software part the page applies to, e.g. 'AI Platform' (stored as 'ai-platform'). Omitted on " +
+                     "update: kept; \"\" clears it.")]
+        string? scopeSoftwarePart = null,
+        [Description("Feature the page applies to: AB#<id> or the id. Omitted on update: kept; \"\" clears it.")]
+        string? scopeFeature = null,
+        [Description("Review date YYYY-MM-DD (from today, at most three years ahead). A scoped page without one gets " +
+                     "today + 90 days. Omitted on update: kept.")]
+        string? reviewBy = null,
+        [Description("Evidence: commit SHAs (7-40 hex characters, at most 20) that show the page is true. Omitted on " +
+                     "update: kept; [] clears them.")]
+        List<string>? evidenceCommits = null,
+        [Description("Evidence: work items (AB#<id>, at most 20) that show the page is true. Omitted on update: kept; " +
+                     "[] clears them.")]
+        List<string>? evidenceWorkItems = null,
         CancellationToken cancellationToken = default)
     {
         if (!KnowledgePages.IsValidSlug(slug))
         {
             return Invalid($"Invalid slug '{slug}': lower-case letters, digits, '-', '.', '_' (2-120 characters).");
+        }
+
+        var teamInput = ParseTeamInput(scopeTeam, scopePerson, scopeRepositories, scopeSoftwarePart, scopeFeature,
+            reviewBy, evidenceCommits, evidenceWorkItems, DateTime.UtcNow, out var teamError);
+        if (teamError != null)
+        {
+            return Invalid(teamError);
         }
 
         var runDataError = ValidateRunData(inputTokens, outputTokens, cost, reviewerRounds, runRef, latencySeconds);
@@ -560,9 +660,38 @@ public static class KnowledgeTools
                 hallucinationFlags ?? current?.HallucinationFlags ?? [],
                 KnowledgePages.StatusDraft);
 
+            // AB#11101: the team knowledge of the write - the page's current one with the given values over it.
+            KnowledgeTeamMeta? team = null;
+            if (!teamInput.IsEmpty && !ctx.SupportsTeamScope)
+            {
+                return Invalid(KnowledgeTeamScope.UnsupportedMessage);
+            }
+
+            if (ctx.SupportsTeamScope)
+            {
+                var currentTeam = existing == null ? KnowledgeTeamMeta.Empty : KnowledgeTeamScope.Read(existing);
+                var merged = teamInput.MergeInto(currentTeam);
+                if (merged.HasScope && !merged.HasEvidence)
+                {
+                    return Invalid("evidence is missing: a page with a scope needs evidenceCommits (commit SHAs) or " +
+                                   "evidenceWorkItems (AB#<id>) that show it is true.");
+                }
+
+                if (merged.HasScope && merged.ReviewBy == null)
+                {
+                    merged = merged with
+                    {
+                        ReviewBy = DateTime.UtcNow.Date.AddDays(KnowledgeTeamScope.DefaultReviewDays)
+                    };
+                }
+
+                team = merged.IsEmpty && currentTeam.IsEmpty ? null : merged;
+            }
+
             var refusal = await GuardAsync(server, ctx, session, content, slug, "knowledge_upsert_page", cancellationToken,
                 new ContentGuardField("changeNote", changeNote), new ContentGuardField("promptName", promptName),
-                new ContentGuardField("modelId", modelId), new ContentGuardField("runRef", runRef));
+                new ContentGuardField("modelId", modelId), new ContentGuardField("runRef", runRef),
+                new ContentGuardField("scope", team == null ? null : TeamGuardText(team)));
             if (refusal != null)
             {
                 return refusal;
@@ -572,7 +701,7 @@ public static class KnowledgeTools
                 changeNote ?? (existing == null ? "created" : "updated"), null,
                 new KnowledgeRunMetadata(promptName, promptVersion, modelId, runRef, inputTokens, outputTokens, cost,
                     reviewerRounds, latencySeconds), DateTime.UtcNow,
-                await KnowledgePlatformUpdates.HighestVersionAsync(ctx.Repo, session, slug), ctx.RecordsBase);
+                await KnowledgePlatformUpdates.HighestVersionAsync(ctx.Repo, session, slug), ctx.RecordsBase, team);
 
             var associations = new List<AssociationUpdateInfo> { KnowledgePages.VersionOf(write.Version, write.Page) };
             var response = new KnowledgeWriteResponse();
@@ -732,7 +861,7 @@ public static class KnowledgeTools
 
             var write = KnowledgePages.BuildWrite(page, slug, content, 0, ctx.Author!, $"restore of version {version}",
                 version, null, DateTime.UtcNow, await KnowledgePlatformUpdates.HighestVersionAsync(ctx.Repo, session, slug),
-                ctx.RecordsBase);
+                ctx.RecordsBase, KeptTeam(ctx, page));
             var failure = await ApplyAsync(ctx.Repo, session, ctx.TenantId!, write.Updates,
                 [KnowledgePages.VersionOf(write.Version, write.Page)], slug, page);
             return failure ?? new KnowledgeWriteResponse
@@ -847,7 +976,7 @@ public static class KnowledgeTools
             var write = KnowledgePages.BuildWrite(page, slug, content, 0, ctx.Author!,
                 changeNote ?? $"status {KnowledgePages.Name(KnowledgePages.StatusNames, statusValue.Value)}", null, null,
                 DateTime.UtcNow, await KnowledgePlatformUpdates.HighestVersionAsync(ctx.Repo, session, slug),
-                ctx.RecordsBase);
+                ctx.RecordsBase, KeptTeam(ctx, page));
             var failure = await ApplyAsync(ctx.Repo, session, ctx.TenantId!, write.Updates,
                 [KnowledgePages.VersionOf(write.Version, write.Page)], slug, page);
             return failure ?? new KnowledgeWriteResponse
@@ -967,13 +1096,114 @@ public static class KnowledgeTools
         }
     }
 
+    /// <summary>
+    ///     AB#11101: the team knowledge parameters of knowledge_upsert_page, validated and normalised. A null field keeps
+    ///     the page's value, "" or [] clears it.
+    /// </summary>
+    internal sealed record TeamInput(
+        string? Team,
+        string? Person,
+        List<string>? Repositories,
+        string? SoftwarePart,
+        string? Feature,
+        DateTime? ReviewBy,
+        List<string>? Commits,
+        List<string>? WorkItems)
+    {
+        public bool IsEmpty => Team == null && Person == null && Repositories == null && SoftwarePart == null &&
+                               Feature == null && ReviewBy == null && Commits == null && WorkItems == null;
+
+        public KnowledgeTeamMeta MergeInto(KnowledgeTeamMeta current) => new(
+            Team == null ? current.Team : EmptyToNull(Team),
+            Person == null ? current.Person : EmptyToNull(Person),
+            Repositories ?? current.Repositories,
+            SoftwarePart == null ? current.SoftwarePart : EmptyToNull(SoftwarePart),
+            Feature == null ? current.Feature : EmptyToNull(Feature),
+            ReviewBy ?? current.ReviewBy,
+            Commits ?? current.Commits,
+            WorkItems ?? current.WorkItems);
+
+        private static string? EmptyToNull(string value) => value.Length == 0 ? null : value;
+    }
+
+    internal static TeamInput ParseTeamInput(string? scopeTeam, string? scopePerson, List<string>? scopeRepositories,
+        string? scopeSoftwarePart, string? scopeFeature, string? reviewBy, List<string>? evidenceCommits,
+        List<string>? evidenceWorkItems, DateTime now, out string? error)
+    {
+        var team = KnowledgeTeamScope.Key(scopeTeam, "scopeTeam", out error);
+        string? person = null, softwarePart = null, feature = null;
+        List<string>? repositories = null, commits = null, workItems = null;
+        DateTime? review = null;
+        if (error == null)
+        {
+            person = KnowledgeTeamScope.Person(scopePerson, out error);
+        }
+
+        if (error == null)
+        {
+            softwarePart = KnowledgeTeamScope.Key(scopeSoftwarePart, "scopeSoftwarePart", out error);
+        }
+
+        if (error == null)
+        {
+            feature = KnowledgeTeamScope.WorkItem(scopeFeature, "scopeFeature", out error);
+        }
+
+        if (error == null)
+        {
+            repositories = KnowledgeTeamScope.List(scopeRepositories, "scopeRepositories",
+                v => KnowledgeTeamScope.Repository(v, "scopeRepositories", out var e) is { } r && e == null ? r : null,
+                out error);
+        }
+
+        if (error == null)
+        {
+            commits = KnowledgeTeamScope.List(evidenceCommits, "evidenceCommits", KnowledgeTeamScope.Commit, out error);
+        }
+
+        if (error == null)
+        {
+            workItems = KnowledgeTeamScope.List(evidenceWorkItems, "evidenceWorkItems",
+                v => KnowledgeTeamScope.WorkItem(v, "evidenceWorkItems", out var e) is { } w && e == null ? w : null,
+                out error);
+        }
+
+        if (error == null)
+        {
+            review = KnowledgeTeamScope.ReviewBy(reviewBy, now, out error);
+        }
+
+        return new TeamInput(team, person, repositories, softwarePart, feature, review, commits, workItems);
+    }
+
+    /// <summary>The team knowledge as one text for the content guard (no secret in a scope or evidence either).</summary>
+    private static string TeamGuardText(KnowledgeTeamMeta team) => string.Join("\n",
+        new[] { team.Team, team.Person, team.SoftwarePart, team.Feature }.Where(x => x != null).Select(x => x!)
+            .Concat(team.Repositories).Concat(team.Commits).Concat(team.WorkItems));
+
+    /// <summary>
+    ///     AB#11101: a write that does not change the team knowledge (status change, restore) copies the page's scope,
+    ///     review date and evidence onto the new version, so every version carries them; none for a page without any.
+    /// </summary>
+    private static KnowledgeTeamMeta? KeptTeam(KnowledgeContext ctx, RtEntity page)
+    {
+        if (!ctx.SupportsTeamScope)
+        {
+            return null;
+        }
+
+        var team = KnowledgeTeamScope.Read(page);
+        return team.IsEmpty ? null : team;
+    }
+
     internal sealed record KnowledgeContext(
         ITenantRepository? Repository,
         RtSecurityContext? Security,
         string? TenantId,
         string? Author,
         string? Error,
-        bool RecordsBase = false)
+        bool RecordsBase = false,
+        bool SupportsTeamScope = false)
     {
         /// <summary>The repository of a context without error.</summary>
         public ITenantRepository Repo => Repository ?? throw new InvalidOperationException("No repository.");
@@ -1020,7 +1250,13 @@ public static class KnowledgeTools
                           versionType != null &&
                           versionType.AllAttributes.Values.Any(a =>
                               a.AttributeName == KnowledgePlatformUpdates.BaseVersionAttribute);
-        return new KnowledgeContext(repository, securityContext, repository.TenantId, author, null, recordsBase);
+        // AB#11101: System.Ai 4.30.0 adds the team knowledge (scope, review date, evidence) to pages and versions.
+        var pageAttributes = ckCache.TryGetRtCkType(repository.TenantId, KnowledgePages.PageTypeId, out var pageType) &&
+                             pageType != null
+            ? pageType.AllAttributes.Values.Select(a => a.AttributeName)
+            : [];
+        return new KnowledgeContext(repository, securityContext, repository.TenantId, author, null, recordsBase,
+            KnowledgeTeamScope.IsSupported(pageAttributes));
     }
 
     internal static async Task<KnowledgeWriteResponse?> GuardAsync(McpServer server, KnowledgeContext ctx,
