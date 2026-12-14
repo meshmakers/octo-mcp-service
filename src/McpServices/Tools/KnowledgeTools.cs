@@ -144,7 +144,8 @@ public static class KnowledgeTools
         {
             return new KnowledgeSearchResponse
             {
-                TenantId = ctx.TenantId, ErrorMessage = KnowledgeTeamScope.UnsupportedMessage
+                TenantId = ctx.TenantId,
+                ErrorMessage = KnowledgeTeamScope.UnsupportedMessage
             };
         }
 
