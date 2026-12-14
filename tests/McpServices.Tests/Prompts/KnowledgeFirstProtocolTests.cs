@@ -148,7 +148,9 @@ public sealed class KnowledgeFirstProtocolTests : IAsyncDisposable
         // AB#11110: Claude Code injects the instructions of every connected server, also into an agent session whose
         // tools: list filters this server's tools out. The text must not make such a session report the server broken.
         KnowledgeFirst.ServerInstructions.Should()
-            .Contain("If knowledge_search is not in your tool list in this session", Exactly.Once())
+            .Contain("If you cannot call knowledge_search in this session", Exactly.Once())
+            .And.Contain("nor after loading it with a tool search for deferred tools",
+                "a deferred tool is available: the fallback must not stop a session that can load it")
             .And.Contain("say once that the OctoMesh knowledge tools are not available in this session")
             .And.Contain("continue without them")
             .And.Contain("do not claim that this server is broken");

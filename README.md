@@ -339,7 +339,8 @@ Every MCP client connected to OctoMesh is told to consult the knowledge base fir
   reason as the built-in answering conventions). Host and tests register the server through `McpServerSetup`.
 - **Sessions without the tools** (AB#11110). Some clients put every connected server's instructions into a session even
   when they filter its tools out (a Claude Code agent whose `tools:` list does not name them). The instructions end with
-  a fallback: if `knowledge_search` is not in the tool list, say once that the OctoMesh knowledge tools are not available
+  a fallback: if `knowledge_search` cannot be called, neither from the tool list nor after loading it as a deferred tool
+  through a tool search, say once that the OctoMesh knowledge tools are not available
   in this session and continue without them, without claiming the server is broken. The prompt does not carry it.
 - **Prompt `octomesh-knowledge-first`** (argument `question`, required). `prompts/get` returns one user message: the same
   steps and index pages, then `Question: <question>`. An empty question is an error.
