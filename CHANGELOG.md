@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- AB#11110: the knowledge-first server instructions end with a fallback for sessions that receive them without this
+  server's tools (a Claude Code agent whose `tools:` list filters them out): say once that the OctoMesh knowledge tools
+  are not available in this session and continue, without claiming the server is broken. A new test over the real tool
+  registration keeps every tool name unique, `^[a-zA-Z0-9_-]+$` and at most 37 characters; the one longer name today,
+  `add_active_directory_identity_provider` (38), is listed, not renamed. The tools octo-claude-pm agents name
+  (`knowledge_search`, `knowledge_get`) fit 64 characters with the prefix of the user-scope server each developer
+  registers, `mcp__octomesh-knowledge__` (25; the plugin ships no OctoMesh server).
 - AB#10950: `import_ck_model` and `import_runtime_model` choose the import methods by capability before the upload: only a
   home tenant whose `System.Bot` is 3.10.0 or newer uses `ImportCk-1` / `ImportRt-1`; an older one uses the REST import
   (no more fallback on a 404/405 of the upload). When the method exists, a refused upload or call is returned and REST

@@ -54,10 +54,23 @@ internal static class KnowledgeFirst
         "administrator can install it (opt-in), and answer only from the pages that exist and the descriptions of this " +
         "server's tools.";
 
+    /// <summary>
+    ///     The fallback for a client session that sees these instructions but not this server's tools (AB#11110): a
+    ///     client may inject the instructions of every connected server while it filters the server's tools out of a
+    ///     session, e.g. a Claude Code agent whose <c>tools:</c> list does not name them. A deferred tool (listed by name,
+    ///     loaded through a tool search) counts as available, so the fallback never stops a session that has the tools. Only in the server
+    ///     instructions; the prompt is fetched through this server, so its tools are there.
+    /// </summary>
+    public const string ToolsUnavailableText =
+        "If you cannot call knowledge_search in this session, neither from your tool list nor after loading it with a " +
+        "tool search for deferred tools, say once that the OctoMesh knowledge tools are " +
+        "not available in this session and continue without them; do not claim that this server is broken or " +
+        "unreachable.";
+
     /// <summary>The <c>instructions</c> of the MCP <c>initialize</c> result.</summary>
     public const string ServerInstructions =
         "OctoMesh knowledge first. For questions on how to build, administer, deploy or diagnose something on " +
-        "OctoMesh:\n" + Steps + "\n" + AreaIndexText + "\n" + FallbackText;
+        "OctoMesh:\n" + Steps + "\n" + AreaIndexText + "\n" + FallbackText + "\n" + ToolsUnavailableText;
 
     /// <summary>
     ///     <c>builderKnowledgeHint</c> of a <c>knowledge_search</c> result when the tenant has no Skill page.
