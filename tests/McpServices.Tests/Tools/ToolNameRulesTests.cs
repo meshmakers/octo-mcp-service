@@ -71,5 +71,23 @@ public sealed class ToolNameRulesTests : IDisposable
             $"a tool name has at most {MaxNameLength} characters; an existing longer name is listed, never renamed here");
     }
 
+    /// <summary>
+    ///     octo-claude-pm ships this server as <c>octomesh-knowledge</c>, so its agents address the knowledge tools as
+    ///     <c>mcp__plugin_octo-claude-pm_octomesh-knowledge__&lt;tool&gt;</c> (47-character prefix). The tools its agent
+    ///     definitions name must stay within 64 characters with that prefix (AB#11110).
+    /// </summary>
+    [Fact]
+    public void AgentKnowledgeTools_FitThePluginServerPrefix()
+    {
+        const string pluginPrefix = "mcp__plugin_octo-claude-pm_octomesh-knowledge__";
+        var names = RegisteredNames();
+
+        foreach (var tool in new[] { "knowledge_search", "knowledge_get" })
+        {
+            names.Should().Contain(tool);
+            (pluginPrefix + tool).Length.Should().BeLessThanOrEqualTo(64, $"{tool} is named in octo-claude-pm agents");
+        }
+    }
+
     public void Dispose() => _services.Dispose();
 }
