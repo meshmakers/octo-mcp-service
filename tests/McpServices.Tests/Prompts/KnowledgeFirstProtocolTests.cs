@@ -63,7 +63,8 @@ public sealed class KnowledgeFirstProtocolTests : IAsyncDisposable
             .And.Contain("cite it as [tool:<name>]", "AB#9148: this server's tools are a source too")
             .And.Contain("reply with exactly the sentence `No knowledge page answers this question.`, cite nothing",
                 "AB#9088: q20")
-            .And.Contain("System.Ai.Builder", "the fallback for tenants without the builder knowledge");
+            .And.Contain("System.Ai.Builder", "the fallback for tenants without the builder knowledge")
+            .And.EndWith(KnowledgeFirst.ToolsUnavailableText, "AB#11110: the fallback for sessions without the tools");
         foreach (var slug in new[] { "admin-index", "app-index", "pipeline-index", "deploy-index", "diagnose-index" })
         {
             instructions.Should().Contain(slug);
@@ -139,6 +140,20 @@ public sealed class KnowledgeFirstProtocolTests : IAsyncDisposable
         {
             KnowledgeFirst.ServerInstructions.Should().Contain($"{slug} ({title})");
         }
+    }
+
+    [Fact]
+    public void Instructions_TellASessionWithoutTheToolsToSaySoOnce_AndNotToBlameTheServer()
+    {
+        // AB#11110: Claude Code injects the instructions of every connected server, also into an agent session whose
+        // tools: list filters this server's tools out. The text must not make such a session report the server broken.
+        KnowledgeFirst.ServerInstructions.Should()
+            .Contain("If knowledge_search is not in your tool list in this session", Exactly.Once())
+            .And.Contain("say once that the OctoMesh knowledge tools are not available in this session")
+            .And.Contain("continue without them")
+            .And.Contain("do not claim that this server is broken");
+        KnowledgeFirst.BuildPrompt(Question).Should().NotContain(KnowledgeFirst.ToolsUnavailableText,
+            "the prompt is fetched through this server, so its tools are in the session");
     }
 
     [Fact]

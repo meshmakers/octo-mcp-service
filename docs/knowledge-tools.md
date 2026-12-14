@@ -147,6 +147,13 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
 - The `initialize` result's `instructions` come from `KnowledgeFirst.ServerInstructions`
   (`Services/Knowledge/KnowledgeFirst.cs`), a `const` - never make it tenant-configurable (tenant text in every client
   session is an injection path; same reason as `KnowledgeConventions`). The five area index slugs live there too.
+  Its last sentence, `KnowledgeFirst.ToolsUnavailableText` (AB#11110), is for sessions that get the instructions but
+  not the tools (a client agent whose tool allowlist filters them): say once the tools are not available, never call
+  the server broken. It is not part of the prompt.
+- Tool names (AB#11110, `tests/McpServices.Tests/Tools/ToolNameRulesTests.cs`, over the real registration): unique,
+  `^[a-zA-Z0-9_-]+$`, at most 37 characters, so a client prefix such as `mcp__octomesh-prod1-aidev__` (27) stays within
+  64. Longer names that exist are listed in `KnownOverLongNames` (`add_active_directory_identity_provider`, 38) and are
+  not renamed: a rename breaks clients and agent mandates. A new tool keeps to 37.
 - Server options and capabilities are registered only through `Configuration/McpServerSetup.cs`
   (`AddMcpServer(McpServerSetup.ConfigureOptions)...WithOctoCapabilities()`: tools, resources, prompts of the
   assembly). `tests/McpServices.Tests/Prompts/KnowledgeFirstProtocolTests.cs` registers the same setup over in-memory
