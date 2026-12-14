@@ -72,20 +72,22 @@ public sealed class ToolNameRulesTests : IDisposable
     }
 
     /// <summary>
-    ///     octo-claude-pm ships this server as <c>octomesh-knowledge</c>, so its agents address the knowledge tools as
-    ///     <c>mcp__plugin_octo-claude-pm_octomesh-knowledge__&lt;tool&gt;</c> (47-character prefix). The tools its agent
-    ///     definitions name must stay within 64 characters with that prefix (AB#11110).
+    ///     octo-claude-pm agents address the knowledge tools of the user-scope server <c>octomesh-knowledge</c> (each
+    ///     developer registers it; the plugin ships no OctoMesh server) as
+    ///     <c>mcp__octomesh-knowledge__&lt;tool&gt;</c> (25-character prefix). The tools its agent definitions name must
+    ///     stay within 64 characters with that prefix (AB#11110).
     /// </summary>
     [Fact]
-    public void AgentKnowledgeTools_FitThePluginServerPrefix()
+    public void AgentKnowledgeTools_FitTheUserServerPrefix()
     {
-        const string pluginPrefix = "mcp__plugin_octo-claude-pm_octomesh-knowledge__";
+        const string userServerPrefix = "mcp__octomesh-knowledge__";
+        userServerPrefix.Length.Should().Be(25);
         var names = RegisteredNames();
 
         foreach (var tool in new[] { "knowledge_search", "knowledge_get" })
         {
             names.Should().Contain(tool);
-            (pluginPrefix + tool).Length.Should().BeLessThanOrEqualTo(64, $"{tool} is named in octo-claude-pm agents");
+            (userServerPrefix + tool).Length.Should().BeLessThanOrEqualTo(64, $"{tool} is named in octo-claude-pm agents");
         }
     }
 

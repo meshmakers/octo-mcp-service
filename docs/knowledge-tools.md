@@ -153,10 +153,12 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
 - Tool names (AB#11110, `tests/McpServices.Tests/Tools/ToolNameRulesTests.cs`, over the real registration): unique,
   `^[a-zA-Z0-9_-]+$`, at most 37 characters, so a client prefix such as `mcp__octomesh-prod1-aidev__` (27) stays within
   64. Longer names that exist are listed in `KnownOverLongNames` (`add_active_directory_identity_provider`, 38) and are
-  not renamed: a rename breaks clients and agent mandates. A new tool keeps to 37. octo-claude-pm ships this server
-  as `octomesh-knowledge` and its agents name only `knowledge_search` and `knowledge_get`, with the 47-character
-  prefix `mcp__plugin_octo-claude-pm_octomesh-knowledge__`; the test `AgentKnowledgeTools_FitThePluginServerPrefix` checks
-  these two names against it (17 characters left); a further tool named in an agent definition is added to that test.
+  not renamed: a rename breaks clients and agent mandates. A new tool keeps to 37. octo-claude-pm ships no OctoMesh
+  server: each developer registers this server in user scope as `octomesh-knowledge` (`claude mcp add --transport http
+  -s user octomesh-knowledge <url>`, then `/mcp` login), and its agents name only `knowledge_search` and
+  `knowledge_get`, with the 25-character prefix `mcp__octomesh-knowledge__`; the test
+  `AgentKnowledgeTools_FitTheUserServerPrefix` checks these two names against it (39 characters left); a further tool
+  named in an agent definition is added to that test.
 - Server options and capabilities are registered only through `Configuration/McpServerSetup.cs`
   (`AddMcpServer(McpServerSetup.ConfigureOptions)...WithOctoCapabilities()`: tools, resources, prompts of the
   assembly). `tests/McpServices.Tests/Prompts/KnowledgeFirstProtocolTests.cs` registers the same setup over in-memory
