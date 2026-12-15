@@ -293,6 +293,73 @@ public partial class KnowledgeToolsTests
         KnowledgeContextTools.ToolArgumentsOfPrompt(null).Should().BeEmpty();
     }
 
+    [Fact]
+    public void PromptArguments_ThePromptDoesNotBind_AreNotJudged_SoACallerSuppliedTenantNeverPassesTheMandateCheck()
+    {
+        // The prompt always reads the route tenant: a tenantId in prompts/get must not satisfy a grant that pins tenantId
+        // while the prompt reads another tenant (AB#11102 review).
+        var arguments = KnowledgeContextTools.ToolArgumentsOfPrompt(new Dictionary<string, JsonElement>
+        {
+            ["tenantId"] = JsonSerializer.SerializeToElement("pinned-tenant"),
+            ["somethingElse"] = JsonSerializer.SerializeToElement("x"),
+            ["team"] = JsonSerializer.SerializeToElement("sbs-tss"),
+            ["softwarePart"] = JsonSerializer.SerializeToElement("ai-platform")
+        });
+
+        arguments.Keys.Should().BeEquivalentTo("team", "softwarePart");
+    }
+
+    [Fact]
+    public async Task PromptTeamContext_WithoutAnAuthenticatedCaller_IsAnMcpError_AndTheAiServiceIsNotAsked()
+    {
+        var reader = GivenContextReader();
+        GivenUnauthenticatedCaller();
+
+        var call = () => KnowledgeContextTools.TeamContext(MockServer.Object, "octo-ai-services", null, null, null,
+            cancellationToken: Ct);
+
+        (await call.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("Not authenticated");
+        reader.LastQuery.Should().BeNull();
+        Reads().Should().BeEmpty();
+    }
+
+    private static HttpKnowledgeContextReader Reader(string? aiServiceUrl, HttpMessageHandler handler)
+    {
+        var factory = new Mock<IHttpClientFactory>();
+        factory.Setup(f => f.CreateClient(HttpKnowledgeContextReader.HttpClientName)).Returns(() => new HttpClient(handler));
+        return new HttpKnowledgeContextReader(factory.Object,
+            Microsoft.Extensions.Options.Options.Create(
+                new Meshmakers.Octo.Backend.McpServices.Options.OctoServiceUrlOptions { AiServiceUrl = aiServiceUrl! }));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task Reader_WithoutAnAiServiceUrl_IsUnavailable_AndSendsNothing(string? aiServiceUrl)
+    {
+        var handler = new StubHandler(_ => Answer(HttpStatusCode.OK, "{}"));
+
+        var call = () => Reader(aiServiceUrl, handler).ReadAsync(MockServer.Object, DefaultTestTenantId,
+            new KnowledgeContextQuery(["r"], null, null, null), Ct);
+
+        (await call.Should().ThrowAsync<KnowledgeContextReadException>()).Which.ErrorCode.Should().Be("Unavailable");
+        handler.Last.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Reader_WhenTheTokenLookupFails_IsForbidden_AndSendsNothing()
+    {
+        GivenUnauthenticatedCaller();
+        var handler = new StubHandler(_ => Answer(HttpStatusCode.OK, "{}"));
+
+        var call = () => Reader("https://ai.example", handler).ReadAsync(MockServer.Object, DefaultTestTenantId,
+            new KnowledgeContextQuery(["r"], null, null, null), Ct);
+
+        (await call.Should().ThrowAsync<KnowledgeContextReadException>()).Which.ErrorCode.Should().Be("Forbidden");
+        handler.Last.Should().BeNull();
+    }
+
     // ---- the HTTP read of the AI service (HttpKnowledgeContextReader.SendAsync) ----------------------------------------
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
@@ -335,11 +402,19 @@ public partial class KnowledgeToolsTests
     [InlineData(HttpStatusCode.BadGateway, "Unavailable")]
     public async Task Reader_MapsEveryRefusal_ToAnErrorCode(HttpStatusCode status, string code)
     {
-        var handler = new StubHandler(_ => Answer(status, "{\"detail\":\"reason\"}"));
+        var handler = new StubHandler(_ => Answer(status,
+            "{\"detail\":\"upstream-secret-value\",\"title\":\"Bearer eyJleak\"}"));
 
         var call = () => HttpKnowledgeContextReader.SendAsync(new HttpClient(handler), ReadUri, "t", Ct);
 
-        (await call.Should().ThrowAsync<KnowledgeContextReadException>()).Which.ErrorCode.Should().Be(code);
+        var refusal = (await call.Should().ThrowAsync<KnowledgeContextReadException>()).Which;
+        refusal.ErrorCode.Should().Be(code);
+        refusal.Message.Should().NotContain("upstream-secret-value", "the AI service's body is never echoed")
+            .And.NotContain("eyJleak");
+        if (status != HttpStatusCode.NotFound)
+        {
+            refusal.Message.Should().Contain(((int)status).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
     }
 
     [Fact]

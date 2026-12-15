@@ -94,19 +94,23 @@ public sealed class HttpKnowledgeContextReader(IHttpClientFactory httpClientFact
                        throw new KnowledgeContextReadException("The AI service sent no context.", "Unavailable");
             }
 
-            var detail = await DetailAsync(response, cancellationToken);
+            // AB#11102: the AI service's body is never echoed (it may carry upstream text or values) - a fixed message
+            // with the status, mapped to the error code.
+            var status = (int)response.StatusCode;
             throw response.StatusCode switch
             {
-                HttpStatusCode.BadRequest => new KnowledgeContextReadException(detail ?? "Invalid scope.", "InvalidArgument"),
+                HttpStatusCode.BadRequest => new KnowledgeContextReadException(
+                    $"The AI service refused the scope as invalid ({status}); check repositories, softwarePart, " +
+                    "featureId, team and maxChars.", "InvalidArgument"),
                 HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new KnowledgeContextReadException(
-                    detail ?? "The AI service refused the token for this tenant.", "Forbidden"),
+                    $"The AI service refused the token for this tenant ({status}).", "Forbidden"),
                 HttpStatusCode.Conflict => new KnowledgeContextReadException(
-                    detail ?? "The tenant has no team knowledge.", "Unsupported"),
+                    $"The tenant has no team knowledge ({status}).", "Unsupported"),
                 HttpStatusCode.NotFound => new KnowledgeContextReadException(
                     "The AI service of this tenant has no knowledge context read yet (it needs the AB#11102 release).",
                     "Unsupported"),
                 _ => new KnowledgeContextReadException(
-                    $"The AI service answered {(int)response.StatusCode}; try again later.", "Unavailable")
+                    $"The AI service answered {status}; try again later.", "Unavailable")
             };
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or NotSupportedException ||
@@ -156,21 +160,5 @@ public sealed class HttpKnowledgeContextReader(IHttpClientFactory httpClientFact
         }
 
         return new Uri(sb.ToString());
-    }
-
-    private static async Task<string?> DetailAsync(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            using var document = JsonDocument.Parse(body);
-            return document.RootElement.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String
-                ? detail.GetString()
-                : null;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
     }
 }

@@ -149,16 +149,28 @@ public static class KnowledgeContextTools
         return answer.Markdown;
     }
 
+    /// <summary>The arguments the prompt <see cref="TeamContext" /> binds; nothing else is judged or used.</summary>
+    private static readonly HashSet<string> PromptArgumentNames =
+        new(["repositories", "softwarePart", "featureId", "maxChars", "team"], StringComparer.Ordinal);
+
     /// <summary>
     ///     The arguments of a <c>prompts/get</c> of <see cref="PromptName" /> in the shape of the tool's arguments
     ///     (repositories as an array, maxChars as a number), so the mandate check judges the prompt as the tool call it is
     ///     (AgentMandateFilter.GetPromptFilter). A maxChars that is no number stays a string; the prompt refuses it.
+    ///     Only the arguments <see cref="TeamContext" /> binds are kept: the prompt always reads the route tenant, so a
+    ///     caller-supplied <c>tenantId</c> (or any other unbound argument) never reaches the mandate check, where it could
+    ///     satisfy a grant's pinned value while the prompt reads another tenant (AB#11102).
     /// </summary>
     internal static IReadOnlyDictionary<string, JsonElement> ToolArgumentsOfPrompt(IDictionary<string, JsonElement>? arguments)
     {
         var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var (name, value) in arguments ?? new Dictionary<string, JsonElement>())
         {
+            if (!PromptArgumentNames.Contains(name))
+            {
+                continue;
+            }
+
             var text = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
             result[name] = name switch
             {

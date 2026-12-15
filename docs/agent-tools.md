@@ -166,7 +166,7 @@ else nothing runs.
 
 **Reading tool** (interim rule, AB#9730): the tools of this server carry no read-only or destructive flag, and Low risk also
 holds single-instance writes (`create_entity`, `update_entity`). A tool therefore counts as reading only when it is named
-in the exact allow list `AgentMandateGuard.ReadingTools` (89 tools, reviewed one by one: the Low `get_`, `list_`, `query_`,
+in the exact allow list `AgentMandateGuard.ReadingTools` (90 tools, reviewed one by one: the Low `get_`, `list_`, `query_`,
 `search_`, `validate_`, `check_` and `preview_` tools, `knowledge_search`, `knowledge_get`,
 `knowledge_context`, `knowledge_list_platform_updates` and `whoami`; not `check_auth_status`, which completes a login) **and** its risk is Low.
 Every other tool counts as writing, also every tool added later until it is reviewed and listed; a test fails when a
