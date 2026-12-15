@@ -62,7 +62,8 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   (`InvalidArgument`) before the AI service is asked, so the answer never exceeds the value given. A `prompts/get` of
   `team-context` is judged by the agent mandate as a `tools/call` of `knowledge_context` with the prompt's arguments
   (`AgentMandateFilter.GetPromptFilter`): an agent that is switched off or has no grant for `knowledge_context` gets
-  no team knowledge through the prompt either. The selection is **not** implemented here: the tool calls the AI service's read
+  no team knowledge through the prompt either; a confirm token (`octo_proposal`) runs only its pinned call and gets
+  `ForbiddenForAgents` for the prompt. The selection is **not** implemented here: the tool calls the AI service's read
   `GET {tenantId}/v1/knowledgeContext` (`OctoServiceUrls:AiServiceUrl`) with the caller's own token for the tenant
   (session token, or the exchanged token of another tenant, AB#4338) - the one implementation Studio's preview uses too
   (rules and answer shape: octo-ai-services `docs/knowledge-base.md`, "Knowledge context") - and returns its answer
@@ -72,7 +73,7 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   read the tool records every returned page in the read log (below) with source `Context` and the version loaded, and
   every hint with `ContextHint` and the page's current version - best effort, a failure never changes the answer. Risk
   Low; it is in the agents' reading list (`AgentMandateGuard.ReadingTools`). Tests: `KnowledgeToolsTests.Context.cs` (also the HTTP read: token, status mapping, a body that is no context),
-  `AgentMandateGuardTests` (prompt mandate).
+  `AgentMandateGuardTests` (prompt mandate), `AgentMandateFilterProtocolTests` (the registered prompt filter).
 - **Verified read** (AB#10910): `knowledge_get verified: true` returns the newest Verified version instead of the
   current one (`KnowledgeConventions.NewestVerifiedVersionAsync(repo, session, slug, current)`, the rule of the
   answering conventions: tenant versions, Blueprint versions only in the ancestor chain, none after a newer Rejected

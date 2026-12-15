@@ -14,7 +14,8 @@
   log with source `Context` and the version loaded, every hint with `ContextHint`; `knowledge_get` now records source
   `Get` and the version (System.Ai 4.31.0, set only on tenants that have the attributes). Risk Low, in the agents'
   reading list. `maxChars` outside 1000 to 50000 is refused. New `prompts/get` filter: a prompt that reads tenant data
-  (`team-context`) is judged by the agent mandate as a call of the tool it mirrors.
+  (`team-context`) is judged by the agent mandate as a call of the tool it mirrors; a confirm token (`octo_proposal`)
+  reads no such prompt.
 
 ### Fixed
 

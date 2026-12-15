@@ -254,6 +254,16 @@ internal static class AgentMandateFilter
             return AgentMandateDecision.NotAnAgent;
         }
 
+        // AB#8480: a confirm token (octo_proposal) runs only the pinned call of its proposal (tools/call through
+        // AgentProposalFlow.ExecutePinnedAsync) and reads nothing else, so it reads no data prompt either - as
+        // resources/read refuses it.
+        if (caller?.ProposalBinding != null || caller?.ProposalClaimCount > 0)
+        {
+            return AgentMandateDecision.Refuse(AgentMandateGuard.ForbiddenForAgents,
+                $"A confirm token runs only the pinned call of its proposal; it reads no prompt such as '{promptName}'. " +
+                "The read is refused.");
+        }
+
         return await AgentMandateGuard.CheckAsync(caller, toolName, riskOf(toolName), tenantRepository, ckCache,
             Tools.KnowledgeContextTools.ToolArgumentsOfPrompt(promptArguments));
     }
