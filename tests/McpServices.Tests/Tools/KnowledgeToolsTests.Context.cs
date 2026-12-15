@@ -196,6 +196,37 @@ public partial class KnowledgeToolsTests
     }
 
     [Fact]
+    public async Task Ac4_PromptTeamContext_AtTheSmallestLimit_ReturnsTheLoadedPageAndTheWholeOmittedList()
+    {
+        // Ariadne's case (AB#11102 comment 6764947): the prompt is the AI service's markdown unchanged - one page loaded,
+        // the omitted list opened, its slugs listed, closed.
+        await UpsertAsync("ctx-a-feature", "A", "first text");
+        var reader = GivenContextReader();
+        const string markdown = "# Team knowledge\n\nScope: repositories octo-ai-services\n\n" +
+                                "<knowledge-page slug=\"ctx-a-feature\" version=\"1\">small</knowledge-page>\n" +
+                                "\n## Not loaded (size limit)\n\n<knowledge-omitted>\n- `ctx-big`\n- `ctx-stale`\n" +
+                                "</knowledge-omitted>\n";
+        reader.Answer = new KnowledgeContextResponse
+        {
+            Markdown = markdown, MaxChars = 1000, Pages = [ContextPage(PageEntity("ctx-a-feature"), 1)],
+            Omitted =
+            [
+                new KnowledgeContextPageDto { Slug = "ctx-big", Title = "B", Version = 1 },
+                new KnowledgeContextPageDto { Slug = "ctx-stale", Title = "S", Version = 1 }
+            ]
+        };
+
+        var prompt = await KnowledgeContextTools.TeamContext(MockServer.Object, "octo-ai-services", null, null, "1000",
+            cancellationToken: Ct);
+        var tool = await KnowledgeTools_Context(["octo-ai-services"], maxChars: 1000);
+
+        prompt.Should().Be(markdown).And.Be(tool.Markdown);
+        prompt.IndexOf("<knowledge-omitted>", StringComparison.Ordinal)
+            .Should().BeLessThan(prompt.IndexOf("</knowledge-omitted>", StringComparison.Ordinal));
+        reader.LastQuery!.MaxChars.Should().Be(1000);
+    }
+
+    [Fact]
     public async Task PromptTeamContext_ARefusal_IsAnMcpError()
     {
         var reader = GivenContextReader();

@@ -66,7 +66,8 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   `ForbiddenForAgents` for the prompt. The selection is **not** implemented here: the tool calls the AI service's read
   `GET {tenantId}/v1/knowledgeContext` (`OctoServiceUrls:AiServiceUrl`) with the caller's own token for the tenant
   (session token, or the exchanged token of another tenant, AB#4338) - the one implementation Studio's preview uses too
-  (rules and answer shape: octo-ai-services `docs/knowledge-base.md`, "Knowledge context") - and returns its answer
+  (rules and answer shape: section "Knowledge context" of the octo-ai-services knowledge base,
+  <https://github.com/meshmakers/octo-ai-services/blob/main/docs/knowledge-base.md>) - and returns its answer
   unchanged: `markdown`, `pages`, `hints`, `omitted`, `omittedHints`, `maxChars`, plus `readsRecorded` and a `message`.
   A refusal of the AI service is an error with `ErrorCode` `InvalidArgument` (400), `Forbidden` (401/403),
   `Unsupported` (409, or 404 of an AI service without the read) or `Unavailable`; nothing is recorded then. After the
