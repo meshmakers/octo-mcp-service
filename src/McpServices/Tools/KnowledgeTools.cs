@@ -479,7 +479,7 @@ public static class KnowledgeTools
                     .ToList();
             }
 
-            await RecordReadAsync(server, ctx, page);
+            await RecordReadAsync(server, ctx, page, KnowledgeReadSource.Get, shownVersion);
             return new KnowledgePageResponse
             {
                 IsSuccess = true,
@@ -1081,7 +1081,8 @@ public static class KnowledgeTools
     ///     caller) on the knowledge write channel, as the caller. Best effort: a failure is logged and never changes the
     ///     answer of <c>knowledge_get</c>.
     /// </summary>
-    private static async Task RecordReadAsync(McpServer server, KnowledgeContext ctx, RtEntity page)
+    internal static async Task<bool> RecordReadAsync(McpServer server, KnowledgeContext ctx, RtEntity page,
+        KnowledgeReadSource source = KnowledgeReadSource.Get, int? pageVersion = null)
     {
         try
         {
@@ -1091,17 +1092,18 @@ public static class KnowledgeTools
             var writeSecurity = ctx.Security?.WithWriteChannel(KnowledgePages.WriteChannel);
             if (writeSecurity == null)
             {
-                return;
+                return false;
             }
 
             var now = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
-            await KnowledgeReadLog.TryRecordAsync(ctx.Repo, writeSecurity, services.GetRequiredService<ICkCacheService>(),
+            return await KnowledgeReadLog.TryRecordAsync(ctx.Repo, writeSecurity, services.GetRequiredService<ICkCacheService>(),
                 services.GetService<KnowledgeReadPolicyGate>(), page, principal?.SubjectId, KnowledgeReadLog.ReadClaims(request), now,
-                services.GetService<ILoggerFactory>()?.CreateLogger(typeof(KnowledgeReadLog)));
+                services.GetService<ILoggerFactory>()?.CreateLogger(typeof(KnowledgeReadLog)), source, pageVersion);
         }
         catch
         {
             // Never fail the read because of its log (AB#10850).
+            return false;
         }
     }
 

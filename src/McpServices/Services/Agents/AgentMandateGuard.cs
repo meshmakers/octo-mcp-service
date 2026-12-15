@@ -80,7 +80,7 @@ internal static class AgentMandateGuard
     /// <summary>
     ///     The exact names of the tools that only read or validate (interim write-mode rule, AB#9730), reviewed one by one:
     ///     every Low tool of this server whose name reads (get_, list_, query_, search_, validate_, check_, preview_,
-    ///     knowledge_search/get/list_platform_updates, whoami), without <c>check_auth_status</c> (completes a login).
+    ///     knowledge_search/get/context/list_platform_updates, whoami), without <c>check_auth_status</c> (completes a login).
     ///     A new tool is writing until it is added here.
     /// </summary>
     internal static readonly HashSet<string> ReadingTools = new(StringComparer.Ordinal)
@@ -99,7 +99,7 @@ internal static class AgentMandateGuard
         "get_pipeline_executions", "get_pipeline_schema", "get_pipeline_status", "get_roles",
         "get_rollup_query_metadata", "get_rollup_repair_status", "get_secret_inventory", "get_secret_status",
         "get_tenant_features", "get_tenants", "get_tool_details", "get_tool_risk_metadata", "get_tool_statistics",
-        "get_type_schema", "get_users", "get_workload_resources", "get_workloads_by_chart", "knowledge_get",
+        "get_type_schema", "get_users", "get_workload_resources", "get_workloads_by_chart", "knowledge_context", "knowledge_get",
         "knowledge_list_platform_updates", "knowledge_search", "list_agents", "list_available_tools",
         "list_blueprint_installations", "list_blueprints", "list_ck_catalog_models", "list_ck_catalogs", "list_files",
         "list_kendo_components", "list_recompute_jobs", "list_rollups_for_archive", "list_tenants",

@@ -1,0 +1,231 @@
+using FluentAssertions;
+using Meshmakers.Octo.Backend.McpServices.Models;
+using Meshmakers.Octo.Backend.McpServices.Services.Knowledge;
+using Meshmakers.Octo.Backend.McpServices.Tools;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using ModelContextProtocol;
+using ModelContextProtocol.Server;
+using Moq;
+using Xunit;
+
+namespace McpServices.Tests.Tools;
+
+/// <summary>
+///     AB#11102 (Feature AB#11017): <c>knowledge_context</c> and the prompt <c>team-context</c>. The selection lives in the
+///     AI service (its own tests, <c>KnowledgeContextTests</c> of octo-ai-services); here the reader is a fake, and the
+///     tests show that the tool returns its answer unchanged, passes the arguments through, and records every returned
+///     page (source Context, the version loaded) and hint (ContextHint) in the read log as the caller - a record of its
+///     own beside the knowledge_get record of the same page and session.
+/// </summary>
+public partial class KnowledgeToolsTests
+{
+    private sealed class FakeContextReader : IKnowledgeContextReader
+    {
+        public KnowledgeContextQuery? LastQuery { get; private set; }
+        public string? LastTenantId { get; private set; }
+        public KnowledgeContextResponse Answer { get; set; } = new();
+        public KnowledgeContextReadException? Refusal { get; set; }
+
+        public Task<KnowledgeContextResponse> ReadAsync(McpServer server, string tenantId, KnowledgeContextQuery query,
+            CancellationToken cancellationToken)
+        {
+            LastQuery = query;
+            LastTenantId = tenantId;
+            return Refusal != null ? Task.FromException<KnowledgeContextResponse>(Refusal) : Task.FromResult(Answer);
+        }
+    }
+
+    private FakeContextReader GivenContextReader()
+    {
+        var reader = new FakeContextReader();
+        TestServiceProvider.RegisterService<IKnowledgeContextReader>(reader);
+        return reader;
+    }
+
+    /// <summary>The read log type of a tenant on System.Ai 4.31.0: Source and PageVersion.</summary>
+    private void GivenReadLogWithSourceAndVersion()
+    {
+        CkTypeGraph? readType = CkGraphTestBuilder.BuildType("System.Ai-4.31.0/KnowledgePageRead-1",
+            (KnowledgeReadLog.SourceAttribute, AttributeValueTypesDto.Enum, null),
+            (KnowledgeReadLog.PageVersionAttribute, AttributeValueTypesDto.Int, null));
+        MockCkCacheService.Setup(c => c.TryGetRtCkType(It.IsAny<string>(),
+                It.Is<RtCkId<CkTypeId>>(t => Equals(t, KnowledgeReadLog.ReadTypeId)), out readType))
+            .Returns(true);
+    }
+
+    private RtEntity PageEntity(string slug) =>
+        _entities.Values.Single(e => Equals(e.CkTypeId, KnowledgePages.PageTypeId) && e.RtWellKnownName == slug);
+
+    private static KnowledgeContextPageDto ContextPage(RtEntity page, int version) => new()
+    {
+        RtId = page.RtId.ToString(), Slug = page.RtWellKnownName!, Title = "T", Kind = "HowTo", Version = version,
+        MatchedBy = ["repository:octo-ai-services"]
+    };
+
+    [Fact]
+    public async Task Context_ReturnsTheAnswerOfTheAiService_AndPassesTheArgumentsThrough()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        var reader = GivenContextReader();
+        reader.Answer = new KnowledgeContextResponse
+        {
+            Markdown = "# Team knowledge\n<knowledge-page slug=\"page-a\">…</knowledge-page>\n", MaxChars = 8000,
+            Pages = [ContextPage(PageEntity("page-a"), 1)],
+            Omitted = [new KnowledgeContextPageDto { Slug = "page-z", Title = "Z", Version = 4 }]
+        };
+
+        var result = await KnowledgeTools_Context(["octo-ai-services", "octo-mcp-service"], "AI Platform", "AB#11017", 2000);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.Markdown.Should().Be(reader.Answer.Markdown);
+        result.Pages.Select(p => p.Slug).Should().Equal("page-a");
+        result.Omitted.Select(p => p.Slug).Should().Equal("page-z");
+        result.Message.Should().Contain("1 Verified page(s) loaded").And.Contain("1 page(s) not loaded");
+        reader.LastQuery!.Repositories.Should().Equal("octo-ai-services", "octo-mcp-service");
+        reader.LastQuery.SoftwarePart.Should().Be("AI Platform", "the AI service normalises, the tool passes through");
+        reader.LastQuery.FeatureId.Should().Be("AB#11017");
+        reader.LastQuery.MaxChars.Should().Be(2000);
+        reader.LastTenantId.Should().Be(result.TenantId);
+    }
+
+    [Fact]
+    public async Task Ac5_EveryReturnedPageAndHint_IsRecordedInTheReadLog_WithSourceAndVersion_AsTheCaller()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        await UpsertAsync("page-b", "Page B", "draft text");
+        GivenReadLogWithSourceAndVersion();
+        GivenReadHeaders(ReadSessionId, "octo-claude-pm:dev-builder", "machine");
+        var reader = GivenContextReader();
+        reader.Answer = new KnowledgeContextResponse
+        {
+            Markdown = "md", Pages = [ContextPage(PageEntity("page-a"), 3)],
+            Hints = [new KnowledgeContextHintDto { RtId = PageEntity("page-b").RtId.ToString(), Slug = "page-b", Version = 1 }]
+        };
+
+        var result = await KnowledgeTools_Context(["octo-ai-services"]);
+
+        result.ReadsRecorded.Should().Be(2);
+        var reads = Reads().ToList();
+        reads.Should().HaveCount(2);
+        var pageRead = reads.Single(r => (int)r.GetAttributeValueOrDefault(KnowledgeReadLog.SourceAttribute)! ==
+                                         (int)KnowledgeReadSource.Context);
+        pageRead.GetAttributeValueOrDefault(KnowledgeReadLog.PageVersionAttribute).Should().Be(3);
+        pageRead.GetAttributeValueOrDefault("SessionId").Should().Be(ReadSessionId);
+        pageRead.GetAttributeValueOrDefault("AgentType").Should().Be("octo-claude-pm:dev-builder");
+        pageRead.GetAttributeValueOrDefault("OwnerUserIds").Should().BeEquivalentTo(new List<string> { DefaultCallerSubjectId });
+        var hintRead = reads.Single(r => (int)r.GetAttributeValueOrDefault(KnowledgeReadLog.SourceAttribute)! ==
+                                         (int)KnowledgeReadSource.ContextHint);
+        hintRead.GetAttributeValueOrDefault(KnowledgeReadLog.PageVersionAttribute).Should().Be(1);
+        _associations.Where(a => a.Role == KnowledgeReadLog.ReadOfRole).Select(a => a.Target.RtId)
+            .Should().BeEquivalentTo([PageEntity("page-a").RtId, PageEntity("page-b").RtId]);
+    }
+
+    [Fact]
+    public async Task Ac5_AContextReadAndAKnowledgeGetOfTheSamePage_AreTwoRecords()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        GivenReadLogWithSourceAndVersion();
+        GivenReadHeaders(ReadSessionId, "dev-builder", "pod");
+        var reader = GivenContextReader();
+        reader.Answer = new KnowledgeContextResponse { Markdown = "md", Pages = [ContextPage(PageEntity("page-a"), 1)] };
+
+        await KnowledgeTools_Context(["octo-ai-services"]);
+        await KnowledgeTools_Context(["octo-ai-services"]);
+        (await KnowledgeTools.KnowledgeGet(MockServer.Object, "page-a")).IsSuccess.Should().BeTrue();
+
+        var reads = Reads().ToList();
+        reads.Should().HaveCount(2, "the session shows what it loaded at start apart from what it read on demand");
+        reads.Single(r => (int)r.GetAttributeValueOrDefault(KnowledgeReadLog.SourceAttribute)! == (int)KnowledgeReadSource.Context)
+            .GetAttributeValueOrDefault("ReadCount").Should().Be(2);
+        reads.Single(r => (int)r.GetAttributeValueOrDefault(KnowledgeReadLog.SourceAttribute)! == (int)KnowledgeReadSource.Get)
+            .GetAttributeValueOrDefault(KnowledgeReadLog.PageVersionAttribute).Should().Be(1);
+        reads.Select(r => r.RtWellKnownName).Should().OnlyHaveUniqueItems();
+    }
+
+    [Fact]
+    public async Task ATenantBefore431_StillRecordsTheRead_WithoutSourceAndVersion()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        var reader = GivenContextReader();
+        reader.Answer = new KnowledgeContextResponse { Markdown = "md", Pages = [ContextPage(PageEntity("page-a"), 1)] };
+
+        (await KnowledgeTools_Context(["octo-ai-services"])).ReadsRecorded.Should().Be(1);
+
+        var read = Reads().Should().ContainSingle().Subject;
+        read.Attributes.Should().NotContainKey(KnowledgeReadLog.SourceAttribute)
+            .And.NotContainKey(KnowledgeReadLog.PageVersionAttribute);
+    }
+
+    [Fact]
+    public async Task ARefusalOfTheAiService_IsAnError_AndRecordsNothing()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        var reader = GivenContextReader();
+        reader.Refusal = new KnowledgeContextReadException("Give at least one scope value.", "InvalidArgument");
+
+        var result = await KnowledgeTools_Context([]);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be("InvalidArgument");
+        result.ErrorMessage.Should().Be("Give at least one scope value.");
+        Reads().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Ac6_PromptTeamContext_ReturnsTheSameMarkdown_WithTheSameArguments()
+    {
+        await UpsertAsync("page-a", "Page A", "first text");
+        var reader = GivenContextReader();
+        reader.Answer = new KnowledgeContextResponse { Markdown = "# Team knowledge\nsame", Pages = [ContextPage(PageEntity("page-a"), 1)] };
+
+        var prompt = await KnowledgeContextTools.TeamContext(MockServer.Object, " octo-ai-services , octo-mcp-service ",
+            "ai-platform", "AB#11017", "3000", Ct);
+        var tool = await KnowledgeTools_Context(["octo-ai-services", "octo-mcp-service"], "ai-platform", "AB#11017", 3000);
+
+        prompt.Should().Be(tool.Markdown);
+        reader.LastQuery!.Repositories.Should().Equal("octo-ai-services", "octo-mcp-service");
+        reader.LastQuery.MaxChars.Should().Be(3000);
+    }
+
+    [Fact]
+    public async Task PromptTeamContext_ARefusal_IsAnMcpError()
+    {
+        var reader = GivenContextReader();
+        reader.Refusal = new KnowledgeContextReadException("Give at least one scope value.", "InvalidArgument");
+
+        var call = () => KnowledgeContextTools.TeamContext(MockServer.Object, null, null, null, null, Ct);
+
+        (await call.Should().ThrowAsync<McpException>()).WithMessage("Give at least one scope value.");
+        var notANumber = () => KnowledgeContextTools.TeamContext(MockServer.Object, "r", null, null, "many", Ct);
+        await notANumber.Should().ThrowAsync<McpException>();
+    }
+
+    [Fact]
+    public void ReaderUri_EscapesEveryValue_AndRepeatsRepositories()
+    {
+        var uri = HttpKnowledgeContextReader.Uri("https://ai.example/", "tenant-a",
+            new KnowledgeContextQuery(["repo-a", "x&maxChars=50000"], "AI Platform", "AB#11017", 2000));
+
+        uri.AbsoluteUri.Should().Be(
+            "https://ai.example/tenant-a/v1/knowledgeContext?repositories=repo-a&repositories=x%26maxChars%3D50000" +
+            "&softwarePart=AI%20Platform&featureId=AB%2311017&maxChars=2000");
+    }
+
+    [Fact]
+    public void KnowledgeContext_IsAReadingTool()
+    {
+        Meshmakers.Octo.Backend.McpServices.Services.Agents.AgentMandateGuard.ReadingTools.Should()
+            .Contain("knowledge_context");
+        typeof(KnowledgeContextTools).GetMethod(nameof(KnowledgeContextTools.KnowledgeContext))!
+            .GetCustomAttributes(typeof(Meshmakers.Octo.Backend.McpServices.Models.McpRiskAttribute), false)
+            .Should().BeEmpty("a read tool carries the default risk Low");
+    }
+
+    private Task<KnowledgeContextResponse> KnowledgeTools_Context(string[] repositories, string? softwarePart = null,
+        string? featureId = null, int? maxChars = null) =>
+        KnowledgeContextTools.KnowledgeContext(MockServer.Object, repositories, softwarePart, featureId, maxChars,
+            cancellationToken: Ct);
+}
