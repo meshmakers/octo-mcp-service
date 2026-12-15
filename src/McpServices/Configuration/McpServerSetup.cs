@@ -27,7 +27,8 @@ internal static class McpServerSetup
     ///     mandate grants. The same check runs in front of every <c>resources/read</c>
     ///     (<see cref="AgentMandateFilter.ReadResourceFilter" />): agents read no resources. In front of every
     ///     <c>tools/list</c> (<see cref="AgentMandateFilter.ListToolsFilter" />) an agent's client sees only the tools its
-    ///     mandate grants. After the mandate check, <see cref="ToolArgumentValidationFilter" /> refuses a call without a
+    ///     mandate grants. In front of every <c>prompts/get</c> (<see cref="AgentMandateFilter.GetPromptFilter" />,
+    ///     AB#11102) a prompt that reads tenant data is judged as a call of the tool it mirrors. After the mandate check, <see cref="ToolArgumentValidationFilter" /> refuses a call without a
     ///     required argument with a structured error naming it (AB#10573).
     /// </summary>
     public static IMcpServerBuilder WithOctoCapabilities(this IMcpServerBuilder builder) =>
@@ -39,5 +40,6 @@ internal static class McpServerSetup
                 .AddCallToolFilter(AgentMandateFilter.Filter)
                 .AddCallToolFilter(ToolArgumentValidationFilter.Filter)
                 .AddListToolsFilter(AgentMandateFilter.ListToolsFilter)
-                .AddReadResourceFilter(AgentMandateFilter.ReadResourceFilter));
+                .AddReadResourceFilter(AgentMandateFilter.ReadResourceFilter)
+                .AddGetPromptFilter(AgentMandateFilter.GetPromptFilter));
 }

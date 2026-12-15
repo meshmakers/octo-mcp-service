@@ -162,6 +162,12 @@ try
     // AB#8712: answering conventions of knowledge_search, cached per tenant and schema page version.
     builder.Services.AddSingleton<Meshmakers.Octo.Backend.McpServices.Services.Knowledge.KnowledgeConventionsCache>();
     builder.Services.AddSingleton<IKnowledgeUrlFetcher, KnowledgeUrlFetcher>();
+    // AB#11102: knowledge_context and the prompt team-context read the composed context from the AI service with the
+    // caller's token (the one implementation, shared with Studio's preview); a stuck AI service never blocks a slot long.
+    builder.Services.AddHttpClient(Meshmakers.Octo.Backend.McpServices.Services.Knowledge.HttpKnowledgeContextReader.HttpClientName,
+        c => c.Timeout = TimeSpan.FromSeconds(30));
+    builder.Services.AddSingleton<Meshmakers.Octo.Backend.McpServices.Services.Knowledge.IKnowledgeContextReader,
+        Meshmakers.Octo.Backend.McpServices.Services.Knowledge.HttpKnowledgeContextReader>();
     // AB#8475: content guard of knowledge page writes (credentials, PEM, JWT, high-entropy tokens, tenant secrets).
     builder.Services.AddSingleton<Meshmakers.Octo.Backend.McpServices.ContentGuard.IContentGuard,
         Meshmakers.Octo.Backend.McpServices.ContentGuard.ContentGuard>();

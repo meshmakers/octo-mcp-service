@@ -18,9 +18,30 @@ namespace Meshmakers.Octo.Backend.McpServices.Services.Knowledge;
 /// <param name="RunTarget">0 Unknown, 1 Pod, 2 Machine (System.Ai/KnowledgeReadRunTarget).</param>
 public sealed record KnowledgeReadClaims(string? SessionId, string? AgentType, int RunTarget);
 
+/// <summary>How a session read a page (System.Ai/KnowledgeReadSource, System.Ai 4.31.0, AB#11102).</summary>
+public enum KnowledgeReadSource
+{
+    /// <summary>A read recorded before System.Ai 4.31.0.</summary>
+    Unknown = 0,
+
+    /// <summary><c>knowledge_get</c>, on demand.</summary>
+    Get = 1,
+
+    /// <summary><c>knowledge_search</c> (reserved; the search records no reads).</summary>
+    Search = 2,
+
+    /// <summary><c>knowledge_context</c> loaded the page text.</summary>
+    Context = 3,
+
+    /// <summary><c>knowledge_context</c> listed the page as an unverified hint (slug and title only).</summary>
+    ContextHint = 4
+}
+
 /// <summary>
 ///     The knowledge read log (AB#10850, Feature AB#10091): every successful <c>knowledge_get</c> upserts one
-///     <c>System.Ai/KnowledgePageRead</c> per page, session and caller (last read time, read count).
+///     <c>System.Ai/KnowledgePageRead</c> per page, session and caller (last read time, read count); since System.Ai
+///     4.31.0 (AB#11102) also the read source and the page version, and <c>knowledge_context</c> upserts one record per
+///     loaded page (source Context) and per unverified hint (ContextHint).
 /// </summary>
 /// <remarks>
 ///     <para>
@@ -51,6 +72,12 @@ public static class KnowledgeReadLog
 
     /// <summary>Header with where the calling session runs: <c>pod</c> or <c>machine</c>.</summary>
     public const string RunTargetHeader = "X-Octo-Agent-Run-Target";
+
+    /// <summary>Attribute name of the read source (System.Ai 4.31.0, AB#11102).</summary>
+    public const string SourceAttribute = "Source";
+
+    /// <summary>Attribute name of the page version read (System.Ai 4.31.0, AB#11102).</summary>
+    public const string PageVersionAttribute = "PageVersion";
 
     /// <summary>Prefix of the rtWellKnownName of a read record (followed by a hash of page, session and caller).</summary>
     public const string KeyPrefix = "read-";
@@ -95,9 +122,19 @@ public static class KnowledgeReadLog
     ///     The rtWellKnownName of the read record of <paramref name="pageRtId" />, <paramref name="sessionId" /> and
     ///     <paramref name="ownerSubject" />: a hash, so the name reveals neither the session nor the caller.
     /// </summary>
-    public static string Key(OctoObjectId pageRtId, string? sessionId, string ownerSubject)
+    /// <remarks>
+    ///     AB#11102: a read of <c>knowledge_context</c> (<see cref="KnowledgeReadSource.Context" />,
+    ///     <see cref="KnowledgeReadSource.ContextHint" />) is a record of its own beside the <c>knowledge_get</c> record of
+    ///     the same page and session, so the session shows what it loaded at its start apart from what it read on demand;
+    ///     the key of a <c>knowledge_get</c> read is unchanged.
+    /// </remarks>
+    public static string Key(OctoObjectId pageRtId, string? sessionId, string ownerSubject,
+        KnowledgeReadSource source = KnowledgeReadSource.Get)
     {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes($"{pageRtId}\n{sessionId}\n{ownerSubject}"));
+        var text = source is KnowledgeReadSource.Context or KnowledgeReadSource.ContextHint
+            ? $"{pageRtId}\n{sessionId}\n{ownerSubject}\n{source}"
+            : $"{pageRtId}\n{sessionId}\n{ownerSubject}";
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(text));
         return KeyPrefix + Convert.ToHexStringLower(bytes)[..32];
     }
 
@@ -108,7 +145,8 @@ public static class KnowledgeReadLog
     /// </summary>
     public static async Task<bool> TryRecordAsync(ITenantRepository repository, RtSecurityContext writeSecurity,
         ICkCacheService ckCache, KnowledgeReadPolicyGate? policyGate, RtEntity page, string? ownerSubject,
-        KnowledgeReadClaims claims, DateTime now, ILogger? logger)
+        KnowledgeReadClaims claims, DateTime now, ILogger? logger,
+        KnowledgeReadSource source = KnowledgeReadSource.Get, int? pageVersion = null)
     {
         try
         {
@@ -127,7 +165,7 @@ public static class KnowledgeReadLog
                 return false;
             }
 
-            var key = Key(page.RtId, claims.SessionId, ownerSubject);
+            var key = Key(page.RtId, claims.SessionId, ownerSubject, source);
             using var session = await repository.GetSessionAsync(writeSecurity);
             session.StartTransaction();
             var options = RtEntityQueryOptions.Create();
@@ -143,6 +181,17 @@ public static class KnowledgeReadLog
             record.SetAttributeValue("ReadCount", AttributeValueTypesDto.Int,
                 (existing == null ? 0 : KnowledgePages.ToInt(existing.GetAttributeValueOrDefault("ReadCount"))) + 1);
             record.SetAttributeValue("RunTarget", AttributeValueTypesDto.Enum, claims.RunTarget);
+            // AB#11102 (System.Ai 4.31.0): how and which version was read - only on a tenant whose type has them.
+            var attributes = type.AllAttributes.Values.Select(a => a.AttributeName).ToHashSet(StringComparer.Ordinal);
+            if (attributes.Contains(SourceAttribute))
+            {
+                record.SetAttributeValue(SourceAttribute, AttributeValueTypesDto.Enum, (int)source);
+            }
+
+            if (pageVersion != null && attributes.Contains(PageVersionAttribute))
+            {
+                record.SetAttributeValue(PageVersionAttribute, AttributeValueTypesDto.Int, pageVersion.Value);
+            }
             if (claims.AgentType != null)
             {
                 record.SetAttributeValue("AgentType", AttributeValueTypesDto.String, claims.AgentType);

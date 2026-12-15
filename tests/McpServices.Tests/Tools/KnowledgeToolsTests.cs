@@ -1581,7 +1581,7 @@ public partial class KnowledgeToolsTests : TestBase
     }
 
     public static TheoryData<string> AllTools =>
-        ["search", "get", "upsert", "link", "restore", "set_status"];
+        ["search", "get", "upsert", "link", "restore", "set_status", "context"];
 
     private Task<KnowledgeResponse> CallAsync(string tool) => tool switch
     {
@@ -1591,6 +1591,8 @@ public partial class KnowledgeToolsTests : TestBase
         "link" => Cast(KnowledgeTools.KnowledgeLink(MockServer.Object, "page-a", "page-b")),
         "restore" => Cast(KnowledgeTools.KnowledgeRestoreVersion(MockServer.Object, "page-a", 1, cancellationToken: Ct)),
         "set_status" => Cast(KnowledgeTools.KnowledgeSetStatus(MockServer.Object, "page-a", "InReview",
+            cancellationToken: Ct)),
+        "context" => Cast(KnowledgeContextTools.KnowledgeContext(MockServer.Object, ["octo-ai-services"],
             cancellationToken: Ct)),
         _ => throw new ArgumentOutOfRangeException(nameof(tool))
     };

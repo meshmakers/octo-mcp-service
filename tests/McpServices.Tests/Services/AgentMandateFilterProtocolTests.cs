@@ -540,6 +540,88 @@ public sealed class AgentMandateFilterProtocolTests : IAsyncDisposable
         ToolRan(false);
     }
 
+    // ---- AB#11102: prompts/get team-context through the registered prompt filter ---------------------------------------
+
+    private static readonly Dictionary<string, object?> TeamContextArgs = new() { ["repositories"] = "octo-ai-services" };
+
+    private async Task<Exception?> GetTeamContextAsync(McpClient client)
+    {
+        try
+        {
+            await client.GetPromptAsync("team-context", TeamContextArgs,
+                cancellationToken: TestContext.Current.CancellationToken);
+            return null;
+        }
+        catch (McpException e)
+        {
+            return e;
+        }
+    }
+
+    /// <summary>An agent without the knowledge_context grant is refused before the prompt reads anything.</summary>
+    [Fact]
+    public async Task AgentClient_TeamContextPrompt_WithoutTheGrant_GetsToolNotGranted_AndThePromptDoesNotRun()
+    {
+        _tenant.AddAgent("Builder", AgentClient, 2, ("knowledge_get", 2));
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        var error = await GetTeamContextAsync(client);
+
+        error.Should().NotBeNull();
+        error!.Message.Should().Contain(AgentMandateGuard.ToolNotGranted);
+        ToolRan(false);
+    }
+
+    /// <summary>A disabled agent is refused even with the grant (kill switch).</summary>
+    [Fact]
+    public async Task DisabledAgent_TeamContextPrompt_GetsAgentDisabled_AndThePromptDoesNotRun()
+    {
+        var (agent, _) = _tenant.AddAgent("Builder", AgentClient, 2, ("knowledge_context", 2));
+        _tenant.SetEnabled(agent, false);
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        var error = await GetTeamContextAsync(client);
+
+        error.Should().NotBeNull();
+        error!.Message.Should().Contain(AgentMandateGuard.AgentDisabled);
+        ToolRan(false);
+    }
+
+    /// <summary>
+    ///     With the grant the filter passes and the prompt runs (it opens the tenant; the test tenant has no knowledge
+    ///     base, so the prompt itself ends with that error, not with a mandate refusal).
+    /// </summary>
+    [Fact]
+    public async Task AgentClient_TeamContextPrompt_WithTheGrant_PassesTheFilter_AndThePromptRuns()
+    {
+        _tenant.AddAgent("Builder", AgentClient, 2, ("knowledge_context", 2));
+        await using var client = await ConnectAsync(Principal(null, AgentClient));
+
+        var error = await GetTeamContextAsync(client);
+
+        error?.Message.Should().NotContain(AgentMandateGuard.ToolNotGranted)
+            .And.NotContain(AgentMandateGuard.AgentDisabled).And.NotContain(AgentMandateGuard.ForbiddenForAgents);
+        ToolRan(true);
+    }
+
+    /// <summary>
+    ///     A confirm token (octo_proposal) is bound to its pinned call and reads nothing else: prompts/get team-context is
+    ///     refused even when the agent holds the knowledge_context grant.
+    /// </summary>
+    [Fact]
+    public async Task ConfirmToken_TeamContextPrompt_IsRefused_AndThePromptDoesNotRun()
+    {
+        GivenTheBuilderWith(0, ("knowledge_*", 2), ("Echo", 2));
+        var binding = GivenAStoredProposal("Echo", """{"message":"ping"}""");
+        await using var client = await ConnectAsync(DelegatedToken("octo_proposal", binding));
+
+        var error = await GetTeamContextAsync(client);
+
+        error.Should().NotBeNull();
+        error!.Message.Should().Contain(AgentMandateGuard.ForbiddenForAgents);
+        ToolRan(false);
+    }
+
     /// <summary>
     ///     Product decision: a pipeline deploy with a definition stays proposable over the protocol (the secret
     ///     parameter refusals are in AgentProposalFlowTests and SecretParameters_OfTheRealTools).
