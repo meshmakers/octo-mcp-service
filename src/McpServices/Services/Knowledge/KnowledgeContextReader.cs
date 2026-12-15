@@ -69,22 +69,24 @@ public sealed class HttpKnowledgeContextReader(IHttpClientFactory httpClientFact
         }
 
         using var client = httpClientFactory.CreateClient(HttpClientName);
-        using var request = new HttpRequestMessage(HttpMethod.Get, Uri(baseUrl, tenantId, query));
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.AccessToken);
+        return await SendAsync(client, Uri(baseUrl, tenantId, query), token.AccessToken, cancellationToken);
+    }
+
+    /// <summary>
+    ///     Sends the read with <paramref name="accessToken" /> and maps the answer: 200 with a JSON body is the context;
+    ///     400 InvalidArgument, 401/403 Forbidden, 404 and 409 Unsupported, any other status, a transport failure or a body
+    ///     that is no context Unavailable - always a <see cref="KnowledgeContextReadException" />, never another exception
+    ///     (except a cancellation the caller asked for).
+    /// </summary>
+    internal static async Task<KnowledgeContextResponse> SendAsync(HttpClient client, Uri uri, string accessToken,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        HttpResponseMessage response;
         try
         {
-            response = await client.SendAsync(request, cancellationToken);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException &&
-                                   !cancellationToken.IsCancellationRequested)
-        {
-            throw new KnowledgeContextReadException("The AI service cannot be reached; try again later.", "Unavailable");
-        }
-
-        using (response)
-        {
+            using var response = await client.SendAsync(request, cancellationToken);
             if (response.IsSuccessStatusCode)
             {
                 return await response.Content.ReadFromJsonAsync<KnowledgeContextResponse>(Json, cancellationToken) ??
@@ -105,6 +107,13 @@ public sealed class HttpKnowledgeContextReader(IHttpClientFactory httpClientFact
                 _ => new KnowledgeContextReadException(
                     $"The AI service answered {(int)response.StatusCode}; try again later.", "Unavailable")
             };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or NotSupportedException ||
+                                   (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            // A proxy answering HTML, a cut body or a timeout is no context: an error result, never an escaped exception.
+            throw new KnowledgeContextReadException("The AI service cannot be reached or sent no context; try again later.",
+                "Unavailable");
         }
     }
 

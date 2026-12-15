@@ -55,8 +55,12 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
 - **Knowledge context** (AB#11102, Feature AB#11017; `Tools/KnowledgeContextTools.cs`,
   `Services/Knowledge/KnowledgeContextReader.cs`): `knowledge_context(repositories[], softwarePart?, featureId?,
   maxChars = 8000, tenantId?)` loads the Verified team knowledge of a session's scope in one call; the prompt
-  `team-context` takes the same arguments (`repositories` comma-separated, `maxChars` as text) and returns the same
-  markdown as one user message. The selection is **not** implemented here: the tool calls the AI service's read
+  `team-context` takes the same arguments except `tenantId` (`repositories` comma-separated, `maxChars` as text; the
+  tenant is the route's) and returns the same markdown as one user message. `maxChars` outside 1000 to 50000 is refused
+  (`InvalidArgument`) before the AI service is asked, so the answer never exceeds the value given. A `prompts/get` of
+  `team-context` is judged by the agent mandate as a `tools/call` of `knowledge_context` with the prompt's arguments
+  (`AgentMandateFilter.GetPromptFilter`): an agent that is switched off or has no grant for `knowledge_context` gets
+  no team knowledge through the prompt either. The selection is **not** implemented here: the tool calls the AI service's read
   `GET {tenantId}/v1/knowledgeContext` (`OctoServiceUrls:AiServiceUrl`) with the caller's own token for the tenant
   (session token, or the exchanged token of another tenant, AB#4338) - the one implementation Studio's preview uses too
   (rules and answer shape: octo-ai-services `docs/knowledge-base.md`, "Knowledge context") - and returns its answer
@@ -65,7 +69,8 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   `Unsupported` (409, or 404 of an AI service without the read) or `Unavailable`; nothing is recorded then. After the
   read the tool records every returned page in the read log (below) with source `Context` and the version loaded, and
   every hint with `ContextHint` and the page's current version - best effort, a failure never changes the answer. Risk
-  Low; it is in the agents' reading list (`AgentMandateGuard.ReadingTools`). Tests: `KnowledgeToolsTests.Context.cs`.
+  Low; it is in the agents' reading list (`AgentMandateGuard.ReadingTools`). Tests: `KnowledgeToolsTests.Context.cs` (also the HTTP read: token, status mapping, a body that is no context),
+  `AgentMandateGuardTests` (prompt mandate).
 - **Verified read** (AB#10910): `knowledge_get verified: true` returns the newest Verified version instead of the
   current one (`KnowledgeConventions.NewestVerifiedVersionAsync(repo, session, slug, current)`, the rule of the
   answering conventions: tenant versions, Blueprint versions only in the ancestor chain, none after a newer Rejected

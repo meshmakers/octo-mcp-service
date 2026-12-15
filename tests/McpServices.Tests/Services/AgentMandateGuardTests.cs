@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentAssertions;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Services;
@@ -574,6 +575,59 @@ public class AgentMandateGuardTests
 
         (await ReadResourceAsync(new McpCallerPrincipal("user-1", null, Tenant, []))).Allowed.Should().BeTrue();
         (await ReadResourceAsync(new McpCallerPrincipal(null, "octo-cli", Tenant, []))).Allowed.Should().BeTrue();
+    }
+
+    // ---- AB#11102: prompts/get of a prompt that reads tenant data -----------------------------------------------------
+
+    private Task<AgentMandateDecision> GetPromptAsync(McpCallerPrincipal? caller, string prompt = "team-context") =>
+        AgentMandateFilter.JudgePromptAsync(caller, prompt,
+            new Dictionary<string, JsonElement> { ["repositories"] = JsonSerializer.SerializeToElement("octo-ai-services") },
+            tenantId => Task.FromResult(tenantId == OtherTenant ? _otherTenant.Repository.Object : _tenant.Repository.Object),
+            () => _tenant.CkCache.Object, _ => McpRiskLevel.Low);
+
+    [Fact]
+    public async Task PromptTeamContext_OfAnAgentWithoutTheKnowledgeContextGrant_IsRefused()
+    {
+        _tenant.AddAgent("Builder", AgentClient, High, ("knowledge_get", Low));
+
+        var decision = await GetPromptAsync(Client(AgentClient));
+
+        decision.Allowed.Should().BeFalse();
+        decision.Code.Should().Be(AgentMandateGuard.ToolNotGranted);
+    }
+
+    [Fact]
+    public async Task PromptTeamContext_OfADisabledAgent_IsRefused_EvenWithTheGrant()
+    {
+        var (agent, _) = _tenant.AddAgent("Builder", AgentClient, Low, ("knowledge_context", Low));
+        _tenant.SetEnabled(agent, false);
+
+        (await GetPromptAsync(Client(AgentClient))).Code.Should().Be(AgentMandateGuard.AgentDisabled);
+    }
+
+    [Fact]
+    public async Task PromptTeamContext_OfAnAgentWithTheGrant_IsAllowed_AsTheToolCall()
+    {
+        _tenant.AddAgent("Builder", AgentClient, Low, ("knowledge_context", Low));
+
+        (await GetPromptAsync(Client(AgentClient))).Allowed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task PromptTeamContext_WithTheAgentScopeOnAClientThatIsNoAgent_IsRefused()
+    {
+        (await GetPromptAsync(new McpCallerPrincipal(null, "not-an-agent", Tenant, [], ["octo_agent"]))).Code
+            .Should().Be(AgentMandateGuard.NotAnAgent);
+    }
+
+    [Fact]
+    public async Task APromptThatReadsNoTenantData_AndAUserCaller_AreUnaffected()
+    {
+        _tenant.AddAgent("Builder", AgentClient, Low, ("knowledge_get", Low));
+
+        (await GetPromptAsync(Client(AgentClient), "knowledge-first")).Allowed.Should().BeTrue();
+        (await GetPromptAsync(new McpCallerPrincipal("user-1", null, Tenant, []))).Allowed.Should().BeTrue();
+        AgentMandateFilter.DataPromptTools.Should().ContainKey("team-context").WhoseValue.Should().Be("knowledge_context");
     }
     // ---- interim write-mode rule (AB#9730) ---------------------------------------------------------------------------
 

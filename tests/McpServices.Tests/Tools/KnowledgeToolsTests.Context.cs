@@ -1,3 +1,6 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
 using FluentAssertions;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Services.Knowledge;
@@ -222,6 +225,100 @@ public partial class KnowledgeToolsTests
         typeof(KnowledgeContextTools).GetMethod(nameof(KnowledgeContextTools.KnowledgeContext))!
             .GetCustomAttributes(typeof(Meshmakers.Octo.Backend.McpServices.Models.McpRiskAttribute), false)
             .Should().BeEmpty("a read tool carries the default risk Low");
+    }
+
+    [Theory]
+    [InlineData(999)]
+    [InlineData(0)]
+    [InlineData(50001)]
+    public async Task Ac4_AMaxCharsOutsideTheRange_IsRefused_BeforeTheAiServiceIsAsked(int maxChars)
+    {
+        var reader = GivenContextReader();
+
+        var result = await KnowledgeTools_Context(["octo-ai-services"], maxChars: maxChars);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be("InvalidArgument");
+        reader.LastQuery.Should().BeNull("a value the AI service would raise or cut never reaches it");
+        Reads().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void PromptArguments_AreJudgedInTheShapeOfTheToolArguments()
+    {
+        var arguments = KnowledgeContextTools.ToolArgumentsOfPrompt(new Dictionary<string, JsonElement>
+        {
+            ["repositories"] = JsonSerializer.SerializeToElement(" repo-a , repo-b "),
+            ["maxChars"] = JsonSerializer.SerializeToElement("3000"),
+            ["featureId"] = JsonSerializer.SerializeToElement("AB#11017")
+        });
+
+        arguments["repositories"].EnumerateArray().Select(e => e.GetString()).Should().Equal("repo-a", "repo-b");
+        arguments["maxChars"].GetInt32().Should().Be(3000);
+        arguments["featureId"].GetString().Should().Be("AB#11017");
+        KnowledgeContextTools.ToolArgumentsOfPrompt(null).Should().BeEmpty();
+    }
+
+    // ---- the HTTP read of the AI service (HttpKnowledgeContextReader.SendAsync) ----------------------------------------
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        public HttpRequestMessage? Last { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Last = request;
+            return Task.FromResult(answer(request));
+        }
+    }
+
+    private static readonly Uri ReadUri = new("https://ai.example/tenant-a/v1/knowledgeContext?repositories=r");
+
+    private static HttpResponseMessage Answer(HttpStatusCode status, string body, string mediaType = "application/json") =>
+        new(status) { Content = new StringContent(body, Encoding.UTF8, mediaType) };
+
+    [Fact]
+    public async Task Reader_SendsTheCallersTokenForTheTenant_AndReturnsTheContext()
+    {
+        var handler = new StubHandler(_ => Answer(HttpStatusCode.OK,
+            "{\"markdown\":\"# Team knowledge\",\"maxChars\":8000,\"pages\":[{\"slug\":\"page-a\",\"version\":2}]}"));
+
+        var answer = await HttpKnowledgeContextReader.SendAsync(new HttpClient(handler), ReadUri, "caller-token", Ct);
+
+        answer.Markdown.Should().Be("# Team knowledge");
+        answer.Pages.Single().Slug.Should().Be("page-a");
+        handler.Last!.RequestUri.Should().Be(ReadUri);
+        handler.Last.Headers.Authorization!.Scheme.Should().Be("Bearer");
+        handler.Last.Headers.Authorization.Parameter.Should().Be("caller-token");
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "InvalidArgument")]
+    [InlineData(HttpStatusCode.Unauthorized, "Forbidden")]
+    [InlineData(HttpStatusCode.Forbidden, "Forbidden")]
+    [InlineData(HttpStatusCode.NotFound, "Unsupported")]
+    [InlineData(HttpStatusCode.Conflict, "Unsupported")]
+    [InlineData(HttpStatusCode.BadGateway, "Unavailable")]
+    public async Task Reader_MapsEveryRefusal_ToAnErrorCode(HttpStatusCode status, string code)
+    {
+        var handler = new StubHandler(_ => Answer(status, "{\"detail\":\"reason\"}"));
+
+        var call = () => HttpKnowledgeContextReader.SendAsync(new HttpClient(handler), ReadUri, "t", Ct);
+
+        (await call.Should().ThrowAsync<KnowledgeContextReadException>()).Which.ErrorCode.Should().Be(code);
+    }
+
+    [Fact]
+    public async Task Reader_ABodyThatIsNoContext_OrATransportFailure_IsUnavailable_NeverAnotherException()
+    {
+        var html = new StubHandler(_ => Answer(HttpStatusCode.OK, "<html>proxy</html>", "text/html"));
+        var down = new StubHandler(_ => throw new HttpRequestException("refused"));
+
+        foreach (var handler in new[] { html, down })
+        {
+            var call = () => HttpKnowledgeContextReader.SendAsync(new HttpClient(handler), ReadUri, "t", Ct);
+            (await call.Should().ThrowAsync<KnowledgeContextReadException>()).Which.ErrorCode.Should().Be("Unavailable");
+        }
     }
 
     private Task<KnowledgeContextResponse> KnowledgeTools_Context(string[] repositories, string? softwarePart = null,

@@ -206,6 +206,58 @@ internal static class AgentMandateFilter
                 "grants. The read is refused.", decision.AgentName);
     }
 
+    /// <summary>
+    ///     AB#11102: the prompts that read tenant data, each with the tool whose content it returns. A <c>prompts/get</c> of
+    ///     such a prompt is judged as a <c>tools/call</c> of that tool (kill switch, grants, ArgumentConstraints), so an
+    ///     agent reads knowledge only through what its mandate grants. A prompt not listed here reads no tenant data.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, string> DataPromptTools = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [Tools.KnowledgeContextTools.PromptName] = Tools.KnowledgeContextTools.ToolName
+    };
+
+    /// <summary>The <c>prompts/get</c> filter, registered by <c>McpServerSetup.WithOctoCapabilities</c>.</summary>
+    public static McpRequestHandler<GetPromptRequestParams, GetPromptResult> GetPromptFilter(
+        McpRequestHandler<GetPromptRequestParams, GetPromptResult> next) =>
+        async (context, cancellationToken) =>
+        {
+            var services = context.Server.Services;
+            var caller = McpCallerPrincipal.FromServer(context.Server);
+            var promptName = context.Params?.Name ?? string.Empty;
+
+            var decision = await JudgePromptAsync(caller, promptName, context.Params?.Arguments,
+                tenantId => FindTenantRepositoryAsync(services, tenantId), () => CkCache(services),
+                toolName => RiskOf(services, toolName));
+            if (decision.AgentName != null || !decision.Allowed)
+            {
+                Log(services, caller, $"prompts/get:{promptName}", decision);
+            }
+
+            if (!decision.Allowed)
+            {
+                throw new McpProtocolException($"{decision.Code}: {decision.Message}", McpErrorCode.InvalidRequest);
+            }
+
+            return await next(context, cancellationToken);
+        };
+
+    /// <summary>
+    ///     Judges a <c>prompts/get</c>: a prompt of <see cref="DataPromptTools" /> as a call of its tool with the prompt's
+    ///     arguments in the tool's shape; every other prompt passes for every caller (it reads no tenant data).
+    /// </summary>
+    internal static async Task<AgentMandateDecision> JudgePromptAsync(McpCallerPrincipal? caller, string promptName,
+        IDictionary<string, JsonElement>? promptArguments, Func<string, Task<ITenantRepository>> tenantRepository,
+        Func<ICkCacheService> ckCache, Func<string, McpRiskLevel> riskOf)
+    {
+        if (!DataPromptTools.TryGetValue(promptName, out var toolName))
+        {
+            return AgentMandateDecision.NotAnAgent;
+        }
+
+        return await AgentMandateGuard.CheckAsync(caller, toolName, riskOf(toolName), tenantRepository, ckCache,
+            Tools.KnowledgeContextTools.ToolArgumentsOfPrompt(promptArguments));
+    }
+
     /// <summary>The error result of a refused call: the code and reason as JSON text, <c>isError</c> set.</summary>
     internal static CallToolResult Refusal(string toolName, AgentMandateDecision decision) => new()
     {

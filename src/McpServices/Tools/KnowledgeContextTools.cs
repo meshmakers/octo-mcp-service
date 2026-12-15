@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Text.Json;
 using Meshmakers.Octo.Backend.McpServices.Models;
 using Meshmakers.Octo.Backend.McpServices.Services.Knowledge;
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -30,8 +31,17 @@ public static class KnowledgeContextTools
     /// <summary>Name of the MCP prompt.</summary>
     public const string PromptName = "team-context";
 
+    /// <summary>Name of the MCP tool.</summary>
+    public const string ToolName = "knowledge_context";
+
+    /// <summary>Smallest maxChars the AI service accepts (a smaller value would be raised to it, so it is refused here).</summary>
+    public const int MinMaxChars = 1000;
+
+    /// <summary>Largest maxChars the AI service accepts.</summary>
+    public const int MaxMaxChars = 50000;
+
     /// <summary>Loads the Verified team knowledge of a scope.</summary>
-    [McpServerTool(Name = "knowledge_context")]
+    [McpServerTool(Name = ToolName)]
     [Description(
         "Load the Verified team knowledge for a session's scope in one call, e.g. at session start: the knowledge pages " +
         "a person verified that are scoped to one of the repositories, the software part or the Feature (newest Verified " +
@@ -55,6 +65,16 @@ public static class KnowledgeContextTools
         string? tenantId = null,
         CancellationToken cancellationToken = default)
     {
+        if (maxChars is < MinMaxChars or > MaxMaxChars)
+        {
+            // AB#11102: the answer never exceeds maxChars - a value the AI service would raise or cut is refused.
+            return new KnowledgeContextResponse
+            {
+                TenantId = tenantId, ErrorCode = "InvalidArgument",
+                ErrorMessage = $"The argument 'maxChars' must be between {MinMaxChars} and {MaxMaxChars}."
+            };
+        }
+
         var ctx = await KnowledgeTools.OpenAsync(server, tenantId);
         if (ctx.Error != null)
         {
@@ -120,6 +140,30 @@ public static class KnowledgeContextTools
         }
 
         return answer.Markdown;
+    }
+
+    /// <summary>
+    ///     The arguments of a <c>prompts/get</c> of <see cref="PromptName" /> in the shape of the tool's arguments
+    ///     (repositories as an array, maxChars as a number), so the mandate check judges the prompt as the tool call it is
+    ///     (AgentMandateFilter.GetPromptFilter). A maxChars that is no number stays a string; the prompt refuses it.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, JsonElement> ToolArgumentsOfPrompt(IDictionary<string, JsonElement>? arguments)
+    {
+        var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var (name, value) in arguments ?? new Dictionary<string, JsonElement>())
+        {
+            var text = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            result[name] = name switch
+            {
+                "repositories" when text != null => JsonSerializer.SerializeToElement(
+                    text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)),
+                "maxChars" when text != null && int.TryParse(text.Trim(), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out var number) => JsonSerializer.SerializeToElement(number),
+                _ => value
+            };
+        }
+
+        return result;
     }
 
     /// <summary>Records every returned page and hint (best effort, AB#10850); returns how many were recorded.</summary>

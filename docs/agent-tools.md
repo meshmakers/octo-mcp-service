@@ -168,7 +168,7 @@ else nothing runs.
 holds single-instance writes (`create_entity`, `update_entity`). A tool therefore counts as reading only when it is named
 in the exact allow list `AgentMandateGuard.ReadingTools` (89 tools, reviewed one by one: the Low `get_`, `list_`, `query_`,
 `search_`, `validate_`, `check_` and `preview_` tools, `knowledge_search`, `knowledge_get`,
-`knowledge_list_platform_updates` and `whoami`; not `check_auth_status`, which completes a login) **and** its risk is Low.
+`knowledge_context`, `knowledge_list_platform_updates` and `whoami`; not `check_auth_status`, which completes a login) **and** its risk is Low.
 Every other tool counts as writing, also every tool added later until it is reviewed and listed; a test fails when a
 listed tool is renamed, removed or classified above Low. `dry_run_pipeline` stays writing: it executes the deployed
 pipeline and records an execution, and load nodes that are not retrofitted still fire their real side effect. So until
