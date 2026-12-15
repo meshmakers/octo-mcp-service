@@ -4,12 +4,13 @@
 
 ### Added
 
-- AB#11102: `knowledge_context(repositories[], softwarePart?, featureId?, maxChars = 8000)` and the prompt
+- AB#11102: `knowledge_context(repositories[], softwarePart?, featureId?, maxChars = 8000, team?)` and the prompt
   `team-context` load the Verified team knowledge of a session's scope in one call, for any agent engine (Claude Code,
   Codex, the AI service's own sessions). The selection lives in the AI service (`GET {tenantId}/v1/knowledgeContext`,
   also Studio's preview), called with the caller's token: only text a person verified, Drafts only as slug and title
-  under "unverified hints", pages past `ReviewBy` marked "stale since YYYY-MM-DD", page text wrapped as data, the answer
-  at most `maxChars` with the pages that did not fit listed by slug. Every returned page is recorded in the knowledge read
+  under "unverified hints", pages past `ReviewBy` marked "stale since YYYY-MM-DD", page text, hints and the omitted list
+  wrapped as data, Verified pages first within `maxChars` with the pages that did not fit listed by slug, person-scoped
+  pages only for that person's own token and team-scoped pages only for their own `team`. Every returned page is recorded in the knowledge read
   log with source `Context` and the version loaded, every hint with `ContextHint`; `knowledge_get` now records source
   `Get` and the version (System.Ai 4.31.0, set only on tenants that have the attributes). Risk Low, in the agents'
   reading list. `maxChars` outside 1000 to 50000 is refused. New `prompts/get` filter: a prompt that reads tenant data

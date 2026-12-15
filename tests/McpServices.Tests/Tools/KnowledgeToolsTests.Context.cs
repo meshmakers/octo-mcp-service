@@ -80,7 +80,8 @@ public partial class KnowledgeToolsTests
             Omitted = [new KnowledgeContextPageDto { Slug = "page-z", Title = "Z", Version = 4 }]
         };
 
-        var result = await KnowledgeTools_Context(["octo-ai-services", "octo-mcp-service"], "AI Platform", "AB#11017", 2000);
+        var result = await KnowledgeTools_Context(["octo-ai-services", "octo-mcp-service"], "AI Platform", "AB#11017", 2000,
+            "SBS TSS");
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage);
         result.Markdown.Should().Be(reader.Answer.Markdown);
@@ -91,6 +92,7 @@ public partial class KnowledgeToolsTests
         reader.LastQuery.SoftwarePart.Should().Be("AI Platform", "the AI service normalises, the tool passes through");
         reader.LastQuery.FeatureId.Should().Be("AB#11017");
         reader.LastQuery.MaxChars.Should().Be(2000);
+        reader.LastQuery.Team.Should().Be("SBS TSS", "the AI service normalises the team, the tool passes it through");
         reader.LastTenantId.Should().Be(result.TenantId);
     }
 
@@ -185,7 +187,7 @@ public partial class KnowledgeToolsTests
         reader.Answer = new KnowledgeContextResponse { Markdown = "# Team knowledge\nsame", Pages = [ContextPage(PageEntity("page-a"), 1)] };
 
         var prompt = await KnowledgeContextTools.TeamContext(MockServer.Object, " octo-ai-services , octo-mcp-service ",
-            "ai-platform", "AB#11017", "3000", Ct);
+            "ai-platform", "AB#11017", "3000", cancellationToken: Ct);
         var tool = await KnowledgeTools_Context(["octo-ai-services", "octo-mcp-service"], "ai-platform", "AB#11017", 3000);
 
         prompt.Should().Be(tool.Markdown);
@@ -199,10 +201,11 @@ public partial class KnowledgeToolsTests
         var reader = GivenContextReader();
         reader.Refusal = new KnowledgeContextReadException("Give at least one scope value.", "InvalidArgument");
 
-        var call = () => KnowledgeContextTools.TeamContext(MockServer.Object, null, null, null, null, Ct);
+        var call = () => KnowledgeContextTools.TeamContext(MockServer.Object, null, null, null, null, cancellationToken: Ct);
 
         (await call.Should().ThrowAsync<McpException>()).WithMessage("Give at least one scope value.");
-        var notANumber = () => KnowledgeContextTools.TeamContext(MockServer.Object, "r", null, null, "many", Ct);
+        var notANumber = () => KnowledgeContextTools.TeamContext(MockServer.Object, "r", null, null, "many",
+            cancellationToken: Ct);
         await notANumber.Should().ThrowAsync<McpException>();
     }
 
@@ -210,11 +213,11 @@ public partial class KnowledgeToolsTests
     public void ReaderUri_EscapesEveryValue_AndRepeatsRepositories()
     {
         var uri = HttpKnowledgeContextReader.Uri("https://ai.example/", "tenant-a",
-            new KnowledgeContextQuery(["repo-a", "x&maxChars=50000"], "AI Platform", "AB#11017", 2000));
+            new KnowledgeContextQuery(["repo-a", "x&maxChars=50000"], "AI Platform", "AB#11017", 2000, "SBS TSS&x=1"));
 
         uri.AbsoluteUri.Should().Be(
             "https://ai.example/tenant-a/v1/knowledgeContext?repositories=repo-a&repositories=x%26maxChars%3D50000" +
-            "&softwarePart=AI%20Platform&featureId=AB%2311017&maxChars=2000");
+            "&softwarePart=AI%20Platform&featureId=AB%2311017&team=SBS%20TSS%26x%3D1&maxChars=2000");
     }
 
     [Fact]
@@ -322,7 +325,7 @@ public partial class KnowledgeToolsTests
     }
 
     private Task<KnowledgeContextResponse> KnowledgeTools_Context(string[] repositories, string? softwarePart = null,
-        string? featureId = null, int? maxChars = null) =>
+        string? featureId = null, int? maxChars = null, string? team = null) =>
         KnowledgeContextTools.KnowledgeContext(MockServer.Object, repositories, softwarePart, featureId, maxChars,
-            cancellationToken: Ct);
+            team: team, cancellationToken: Ct);
 }

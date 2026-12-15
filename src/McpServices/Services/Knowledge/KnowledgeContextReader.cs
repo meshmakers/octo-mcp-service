@@ -15,7 +15,8 @@ public sealed record KnowledgeContextQuery(
     IReadOnlyList<string> Repositories,
     string? SoftwarePart,
     string? FeatureId,
-    int? MaxChars);
+    int? MaxChars,
+    string? Team = null);
 
 /// <summary>A knowledge context read the AI service refused or could not answer.</summary>
 /// <param name="message">What failed; never carries the token.</param>
@@ -142,6 +143,11 @@ public sealed class HttpKnowledgeContextReader(IHttpClientFactory httpClientFact
         if (!string.IsNullOrWhiteSpace(query.FeatureId))
         {
             Add("featureId", query.FeatureId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Team))
+        {
+            Add("team", query.Team);
         }
 
         if (query.MaxChars != null)

@@ -54,7 +54,9 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   status of a seeded Blueprint version, which can be `Verified`, `docs/knowledge-write-guards.md`), and the generic tools are closed (`docs/knowledge-write-guards.md`).
 - **Knowledge context** (AB#11102, Feature AB#11017; `Tools/KnowledgeContextTools.cs`,
   `Services/Knowledge/KnowledgeContextReader.cs`): `knowledge_context(repositories[], softwarePart?, featureId?,
-  maxChars = 8000, tenantId?)` loads the Verified team knowledge of a session's scope in one call; the prompt
+  maxChars = 8000, tenantId?, team?)` loads the Verified team knowledge of a session's scope in one call (a team-scoped
+  page only for its own `team`, a person-scoped page only for that person's own token - the AI service takes the person
+  from the token, never from an argument); the prompt
   `team-context` takes the same arguments except `tenantId` (`repositories` comma-separated, `maxChars` as text; the
   tenant is the route's) and returns the same markdown as one user message. `maxChars` outside 1000 to 50000 is refused
   (`InvalidArgument`) before the AI service is asked, so the answer never exceeds the value given. A `prompts/get` of
