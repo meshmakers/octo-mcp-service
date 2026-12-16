@@ -173,7 +173,9 @@ are unchanged.
 
 Since System.Communication 4.19 the communication write tools run a CK method of `System.Communication` on the tenant client
 (`CommunicationClientContext.TryBuildAsync(…, withTenantClient: true)`); `construction-kits.yaml` imports
-`System.Communication-[4.19,5.0)` and `System-[2.7,3.0)` (the communication types derive from `System/Configuration`). The
+`System.Communication-[4.29,5.0)` and `System-[2.7,3.0)` (the communication types derive from `System/Configuration`).
+4.19 is the first version with every method of wave 3; the import floor is 4.29 since AB#11118, the first version with
+`AgentHostWorkload` and its `Deploy-1`, `Undeploy-1` and `SetChartVersion-1` methods. The
 reads (`get_*`), the communication lifecycle and enable/disable tools, the workload resource tools and the service account
 impersonation switch stay on REST. Tool names, parameters and response fields are unchanged.
 
