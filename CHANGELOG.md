@@ -28,7 +28,8 @@
   date too). A `knowledge_upsert_page` that removes a page's last scope value also clears its review date, unless the
   write gives one. `reviewBy: ""` clears the review date of a page that ends up unscoped and is refused on a page that
   keeps a scope; an omitted `reviewBy` keeps it. Renewing a stale page is a curator action of the AI service (Refinery
-  Studio, octo-cli): MCP has no path to it, every content write puts a Verified page back to Draft and
+  Studio, octo-cli): MCP has no path to it, every `knowledge_upsert_page` and `knowledge_restore_version` puts a Verified page back to Draft (and
+  `knowledge_adopt_platform_updates` never touches the review date) and
   `knowledge_set_status` never sets Verified. Retiring is the curator's `POST …/retire`; `knowledge_set_status` can
   still set a page `Rejected` (unchanged MCP design, AB#8565), which also takes it out of `knowledge_context` and
   `knowledge_search`, and its version then names the MCP caller as author.

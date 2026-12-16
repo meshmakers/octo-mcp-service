@@ -676,7 +676,8 @@ public static class KnowledgeTools
                 var currentTeam = existing == null ? KnowledgeTeamMeta.Empty : KnowledgeTeamScope.Read(existing);
                 var merged = teamInput.MergeInto(currentTeam);
                 // AB#11105: a write that removes the scope also removes the review date (an unscoped page is no team
-                // page and is never reviewed), unless the write gives a review date itself.
+                // page), unless the write gives a review date itself - an explicit date on an unscoped page is kept
+                // and the lint then reports it as stale once it passes.
                 if (currentTeam.HasScope && !merged.HasScope && teamInput.ReviewBy == null)
                 {
                     merged = merged with { ReviewBy = null };
