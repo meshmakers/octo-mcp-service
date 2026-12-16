@@ -14,9 +14,11 @@
 # AB#10950: System.Bot 3.10.0 adds ImportCk-1, ImportRt-1 and ImportFromCatalog-1 and the rich Restore-1 result
 # (failed archives, rollups, warnings, overrideForeignOwnership) that import_ck_model, import_runtime_model and
 # restore_tenant call; a tenant with an older System.Bot gets the REST import (BotImportMethodCapability).
+# AB#11118: System.Communication 4.29.0 adds AgentHostWorkload with Deploy-1, Undeploy-1 and SetChartVersion-1, which
+# deploy_workload, undeploy_workload and update_workload_chart_version call (RtAgentHostWorkloadMethodClient).
 imports:
   - System-[2.7,3.0)
   - System.Bot-[3.10,4.0)
-  - System.Communication-[4.19,5.0)
+  - System.Communication-[4.29,5.0)
   - System.Identity-[3.9,4.0)
   - System.StreamData-[1.30,2.0)

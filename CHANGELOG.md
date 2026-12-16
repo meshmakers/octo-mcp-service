@@ -7,7 +7,8 @@
 - AB#11118: `deploy_workload`, `undeploy_workload` and `update_workload_chart_version` handle an `AgentHostWorkload`
   (System.Communication 4.29.0) through its own CK method client; before, it was refused as no Adapter, AdapterPool or
   Application. The descriptions of `deploy_workload` and `undeploy_workload` name AgentHost (host client rotated on
-  deploy, `enable_ai` first; revoked on undeploy).
+  deploy, `enable_ai` first; revoked on undeploy) and all four kinds (Adapter, AdapterPool, Application, AgentHost). The
+  method clients import `System.Communication-[4.29,5.0)`, the first range with `AgentHostWorkload`.
 - AB#11102: `knowledge_context(repositories[], softwarePart?, featureId?, maxChars = 8000, team?)` and the prompt
   `team-context` load the Verified team knowledge of a session's scope in one call, for any agent engine (Claude Code,
   Codex, the AI service's own sessions). The selection lives in the AI service (`GET {tenantId}/v1/knowledgeContext`,
