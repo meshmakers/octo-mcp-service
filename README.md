@@ -296,6 +296,10 @@ answers reply with exactly `No knowledge page answers this question.` and cite n
   generic write tools refuse `System.Ai/KnowledgeLintReport` with `GENERIC_WRITE_REPLACED_BY_KNOWLEDGE_TOOL` (`tool`
   `knowledge_write_lint_report`; delete: `none`, a person deletes old reports outside MCP). Needs the System.Ai version
   with `KnowledgeLintReport.IsValidated`; the kind `PlatformUpdateAvailable` (AB#8780) needs System.Ai 4.10.0.
+  The answer also holds `staleTeamPages` (AB#11105): the number of pages with a `Stale` finding whose detail starts with
+  `Review date passed` (a Verified page past its `ReviewBy`, the lint rule of System.Ai.Knowledge 1.6.0), counted once
+  per page; it is derived from the findings, not stored on the report. A knowledge curator renews or retires such a
+  page through the AI service; MCP has no renew path.
 - **Platform updates** (AB#8780, System.Ai 4.10.0): a blueprint update (System.Ai.Builder, System.Ai.Default) brings new
   `KnowledgePageVersion` entities but never refreshes an existing page (AB#8778). A *Blueprint version* has the author
   `blueprint:<id>-<version>` and the engine's `rtBlueprintSource` stamp. `knowledge_list_platform_updates` (read) lists

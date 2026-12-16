@@ -272,6 +272,25 @@ public partial class KnowledgeToolsTests
     }
 
     [Fact]
+    public async Task TeamScope_ReviewByOnlyUpsert_OfAStaleVerifiedPage_IsNoRenewal_ThePageGoesBackToDraft()
+    {
+        // AB#11105 AC 2: an MCP session cannot renew - a write that only moves the review date of a stale Verified team
+        // page leaves it Draft, so it drops out of knowledge_context until a curator verifies it again.
+        await UpsertScopedAsync("recipe-stale", team: "sbs-tss", workItems: ["AB#5"]);
+        var page = Page("recipe-stale");
+        page.SetAttributeValue("VerificationStatus", AttributeValueTypesDto.Enum, KnowledgePages.StatusVerified);
+        page.SetAttributeValue("ReviewBy", AttributeValueTypesDto.DateTime, DateTime.UtcNow.Date.AddDays(-10));
+
+        var later = DateTime.UtcNow.Date.AddDays(200).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var result = await UpsertScopedAsync("recipe-stale", reviewBy: later);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.Page!.Status.Should().Be("Draft", "only the curator endpoint renews a Verified page");
+        Convert.ToInt32(Page("recipe-stale").GetAttributeValueOrDefault("VerificationStatus"))
+            .Should().NotBe(KnowledgePages.StatusVerified);
+    }
+
+    [Fact]
     public async Task TeamScope_Update_RemovingTheWholeScope_ClearsTheReviewDate_UnlessTheWriteGivesOne()
     {
         // AB#11105 (review-app minor on octo-ai-services#159): an unscoped page is no team page and is never reviewed.
