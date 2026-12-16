@@ -114,6 +114,8 @@ public class WorkloadToolsTests : ToolTestBase
     [InlineData("System.Communication/Adapter-2", "Adapter")]
     [InlineData("System.Communication/AdapterPool", "AdapterPool")]
     [InlineData("System.Communication/Application-17", "Application")]
+    [InlineData("System.Communication/AgentHostWorkload-1", "AgentHost")]
+    [InlineData("System.Ai/AgentHost-1", null)]
     [InlineData("System.Communication/Pipeline-1", null)]
     [InlineData("System.Communication/Adapter-", null)]
     [InlineData("Other.Model/Adapter-1", null)]

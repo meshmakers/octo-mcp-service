@@ -173,7 +173,7 @@ internal static class CommunicationMethodCall
 
         var kind = ParseWorkloadKind(ckTypeId);
         return kind == null
-            ? (null, $"Workload '{workloadId}' is of type '{ckTypeId}', which is no Adapter, AdapterPool or Application.")
+            ? (null, $"Workload '{workloadId}' is of type '{ckTypeId}', which is no Adapter, AdapterPool, Application or AgentHostWorkload.")
             : (kind, null);
     }
 
@@ -202,6 +202,8 @@ internal static class CommunicationMethodCall
             "Adapter" => WorkloadKind.Adapter,
             "AdapterPool" => WorkloadKind.AdapterPool,
             "Application" => WorkloadKind.Application,
+            // AB#11118 (System.Communication 4.29.0): an agent host goes through its own client, never another type's.
+            "AgentHostWorkload" => WorkloadKind.AgentHost,
             _ => null
         };
     }
@@ -211,7 +213,8 @@ internal static class CommunicationMethodCall
         string workloadId,
         Func<RtAdapterMethodClient, Task<CkMethodResult<T>>> adapter,
         Func<RtAdapterPoolMethodClient, Task<CkMethodResult<T>>> pool,
-        Func<RtApplicationMethodClient, Task<CkMethodResult<T>>> application)
+        Func<RtApplicationMethodClient, Task<CkMethodResult<T>>> application,
+        Func<RtAgentHostWorkloadMethodClient, Task<CkMethodResult<T>>> agentHost)
     {
         var (kind, error) = await ResolveWorkloadKindAsync(tenantClient, workloadId);
         if (kind == null)
@@ -223,6 +226,8 @@ internal static class CommunicationMethodCall
         {
             WorkloadKind.Adapter => adapter(new RtAdapterMethodClient(tenantClient)),
             WorkloadKind.AdapterPool => pool(new RtAdapterPoolMethodClient(tenantClient)),
+            // AB#11118: an agent host goes through its own client, never through the client of another type.
+            WorkloadKind.AgentHost => agentHost(new RtAgentHostWorkloadMethodClient(tenantClient)),
             _ => application(new RtApplicationMethodClient(tenantClient))
         });
     }
@@ -232,10 +237,11 @@ internal static class CommunicationMethodCall
         string workloadId,
         Func<RtAdapterMethodClient, Task<CkMethodResult>> adapter,
         Func<RtAdapterPoolMethodClient, Task<CkMethodResult>> pool,
-        Func<RtApplicationMethodClient, Task<CkMethodResult>> application) =>
+        Func<RtApplicationMethodClient, Task<CkMethodResult>> application,
+        Func<RtAgentHostWorkloadMethodClient, Task<CkMethodResult>> agentHost) =>
         RunOnWorkloadAsync<bool>(tenantClient, workloadId,
             async c => ToBool(await adapter(c)), async c => ToBool(await pool(c)),
-            async c => ToBool(await application(c)));
+            async c => ToBool(await application(c)), async c => ToBool(await agentHost(c)));
 
     private static CkMethodResult<bool> ToBool(CkMethodResult result) =>
         result.IsSuccess
@@ -272,7 +278,8 @@ internal static class CommunicationMethodCall
     {
         Adapter,
         AdapterPool,
-        Application
+        Application,
+        AgentHost
     }
 
     /// <summary>The fields of the workload type query.</summary>

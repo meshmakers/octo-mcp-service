@@ -99,6 +99,7 @@ public sealed class WorkloadTools
             var outcome = await CommunicationMethodCall.RunOnWorkloadAsync(ctx.TenantClient!, workloadId,
                 c => c.SetChartVersionAsync(workloadId, chartVersion),
                 c => c.SetChartVersionAsync(workloadId, chartVersion),
+                c => c.SetChartVersionAsync(workloadId, chartVersion),
                 c => c.SetChartVersionAsync(workloadId, chartVersion));
             if (!outcome.IsSuccess)
             {
@@ -310,7 +311,8 @@ public sealed class WorkloadTools
         try
         {
             var outcome = await CommunicationMethodCall.RunOnWorkloadAsync(ctx.TenantClient!, workloadId,
-                c => c.DeployAsync(workloadId), c => c.DeployAsync(workloadId), c => c.DeployAsync(workloadId));
+                c => c.DeployAsync(workloadId), c => c.DeployAsync(workloadId), c => c.DeployAsync(workloadId),
+                c => c.DeployAsync(workloadId));
             if (!outcome.IsSuccess)
             {
                 return new CommunicationActionResponse { IsSuccess = false, ErrorMessage = outcome.Error };
@@ -371,7 +373,8 @@ public sealed class WorkloadTools
         try
         {
             var outcome = await CommunicationMethodCall.RunOnWorkloadAsync(ctx.TenantClient!, workloadId,
-                c => c.UndeployAsync(workloadId), c => c.UndeployAsync(workloadId), c => c.UndeployAsync(workloadId));
+                c => c.UndeployAsync(workloadId), c => c.UndeployAsync(workloadId), c => c.UndeployAsync(workloadId),
+                c => c.UndeployAsync(workloadId));
             if (!outcome.IsSuccess)
             {
                 return new CommunicationActionResponse { IsSuccess = false, ErrorMessage = outcome.Error };
