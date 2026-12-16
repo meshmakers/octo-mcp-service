@@ -49,6 +49,23 @@ public static class KnowledgeLintTools
     public static readonly string[] FindingKindNames =
         ["Contradiction", "Orphan", "Stale", "MissingLink", "UnsupportedClaim", "CitationNotInSource", "PlatformUpdateAvailable"];
 
+    /// <summary>
+    ///     AB#11105: the start of the detail of a Stale finding about a Verified page past its review date (the lint rule
+    ///     of System.Ai.Knowledge 1.6.0). One such finding per page, so their number is the number of stale team pages.
+    /// </summary>
+    public const string ReviewDatePassedDetail = "Review date passed";
+
+    /// <summary>Key of <c>Stale</c> in <see cref="FindingKindNames" />.</summary>
+    internal const int StaleKind = 2;
+
+    /// <summary>The number of stale team pages among <paramref name="findings" /> (see <see cref="ReviewDatePassedDetail" />).</summary>
+    internal static int StaleTeamPages(IEnumerable<KnowledgeLintFindingDto> findings) =>
+        findings.Where(f => KnowledgePages.ParseEnum(f.Kind, FindingKindNames) == StaleKind &&
+                            f.Detail.TrimStart().StartsWith(ReviewDatePassedDetail, StringComparison.OrdinalIgnoreCase))
+            .Select(f => f.PageRef.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+
     /// <summary>Key of <c>PlatformUpdateAvailable</c> (System.Ai 4.10.0, AB#8780).</summary>
     internal const int PlatformUpdateAvailableKind = 6;
 
@@ -65,7 +82,8 @@ public static class KnowledgeLintTools
         "yet, so nothing may act on it automatically. Text that looks like a credential or a secret value of the tenant " +
         "is refused with ContentRejected and nothing is written. Run data (all optional): inputTokens, outputTokens, " +
         "cost (USD), verifiedThrough (the compile time up to which pages were checked with the LLM, the cursor of the " +
-        "next run) and runRef; a negative number is refused.")]
+        "next run) and runRef; a negative number is refused. The answer counts the stale team pages: Stale findings " +
+        "whose detail starts with 'Review date passed' (a Verified page past its review date).")]
     public static async Task<KnowledgeLintReportResponse> KnowledgeWriteLintReport(
         McpServer server,
         [Description("When the lint run started (UTC).")] DateTime startedAt,
@@ -173,8 +191,9 @@ public static class KnowledgeLintTools
                 FindingCount = list.Count,
                 FindingsByKind = byKind,
                 IsValidated = false,
+                StaleTeamPages = StaleTeamPages(list),
                 Message = $"Wrote lint report '{reportName}' with {list.Count} finding(s) over {pagesChecked} page(s) " +
-                          "(unvalidated)."
+                          $"(unvalidated); {StaleTeamPages(list)} team page(s) past their review date."
             };
         }
         catch (Exception ex)

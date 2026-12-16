@@ -19,6 +19,16 @@
   (`octo_proposal`) reads no such prompt. A refusal of the AI service is a fixed message with its status, never the
   service's response body.
 
+### Changed
+
+- AB#11105: `knowledge_write_lint_report` answers `staleTeamPages`, the number of team pages past their review date
+  (Stale findings whose detail starts with `Review date passed`, counted once per page; the lint rule of
+  System.Ai.Knowledge 1.6.0). A `knowledge_upsert_page` that removes a page's last scope value also clears its review
+  date, unless the write gives one: an unscoped page is no team page and is never reviewed. `reviewBy: ""` clears
+  the review date of a page that ends up unscoped and is refused on a page that keeps a scope; an omitted `reviewBy`
+  keeps it. Renewing and retiring a
+  stale page stay curator actions in Refinery Studio; MCP has no path to them.
+
 ### Fixed
 
 - AB#11110: the knowledge-first server instructions end with a fallback for sessions that receive them without this

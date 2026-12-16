@@ -143,7 +143,7 @@ internal static partial class KnowledgeTeamScope
         Strings(entity, WorkItemsAttribute));
 
     /// <summary>
-    ///     Writes every team attribute (an unset key as "", an unset list as []); the review date only when set. Used for a
+    ///     Writes every team attribute (an unset key as "", an unset list as [], an unset review date as null). Used for a
     ///     page update (partial: the values written replace the stored ones) and for every new version.
     /// </summary>
     public static void Write(RtEntity entity, KnowledgeTeamMeta meta)
@@ -153,10 +153,8 @@ internal static partial class KnowledgeTeamScope
         entity.SetAttributeValue(RepositoriesAttribute, AttributeValueTypesDto.StringArray, meta.Repositories.ToList());
         entity.SetAttributeValue(SoftwarePartAttribute, AttributeValueTypesDto.String, meta.SoftwarePart ?? string.Empty);
         entity.SetAttributeValue(FeatureAttribute, AttributeValueTypesDto.String, meta.Feature ?? string.Empty);
-        if (meta.ReviewBy != null)
-        {
-            entity.SetAttributeValue(ReviewByAttribute, AttributeValueTypesDto.DateTime, meta.ReviewBy.Value);
-        }
+        // AB#11105: an unset review date is written as null, so a write that removes it clears the stored one.
+        entity.SetAttributeValue(ReviewByAttribute, AttributeValueTypesDto.DateTime, meta.ReviewBy);
 
         entity.SetAttributeValue(CommitsAttribute, AttributeValueTypesDto.StringArray, meta.Commits.ToList());
         entity.SetAttributeValue(WorkItemsAttribute, AttributeValueTypesDto.StringArray, meta.WorkItems.ToList());

@@ -272,6 +272,46 @@ public partial class KnowledgeToolsTests
     }
 
     [Fact]
+    public async Task TeamScope_Update_RemovingTheWholeScope_ClearsTheReviewDate_UnlessTheWriteGivesOne()
+    {
+        // AB#11105 (review-app minor on octo-ai-services#159): an unscoped page is no team page and is never reviewed.
+        await UpsertScopedAsync("recipe-unscope", team: "sbs-tss", repositories: ["octo-sdk"], workItems: ["AB#5"]);
+        Page("recipe-unscope").GetAttributeValueOrDefault("ReviewBy").Should().NotBeNull();
+
+        var cleared = await UpsertScopedAsync("recipe-unscope", team: "", repositories: []);
+        cleared.IsSuccess.Should().BeTrue(cleared.ErrorMessage);
+        Page("recipe-unscope").GetAttributeValueOrDefault("ReviewBy").Should().BeNull();
+        Versions("recipe-unscope").Single(v => v.RtWellKnownName == "recipe-unscope@t2")
+            .GetAttributeValueOrDefault("ReviewBy").Should().BeNull();
+
+        await UpsertScopedAsync("recipe-unscope-2", team: "sbs-tss", workItems: ["AB#5"]);
+        var given = DateTime.UtcNow.Date.AddDays(20).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        (await UpsertScopedAsync("recipe-unscope-2", team: "", reviewBy: given)).IsSuccess.Should().BeTrue();
+        Page("recipe-unscope-2").GetAttributeValueOrDefault("ReviewBy").Should().NotBeNull("the write gave a date itself");
+    }
+
+    [Fact]
+    public async Task TeamScope_Update_EmptyReviewBy_ClearsTheDateOfAnUnscopedPage_AndIsRefusedOnAScopedOne()
+    {
+        // AB#11105 (Odin): no silent keep - "" clears the review date of an unscoped page; omitted keeps it.
+        await UpsertScopedAsync("recipe-clear", team: "sbs-tss", workItems: ["AB#5"]);
+        var given = DateTime.UtcNow.Date.AddDays(20).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        (await UpsertScopedAsync("recipe-clear", team: "", reviewBy: given)).IsSuccess.Should().BeTrue();
+        (await UpsertScopedAsync("recipe-clear")).IsSuccess.Should().BeTrue();
+        Page("recipe-clear").GetAttributeValueOrDefault("ReviewBy").Should().NotBeNull("an omitted reviewBy keeps it");
+
+        var cleared = await UpsertScopedAsync("recipe-clear", reviewBy: "");
+        cleared.IsSuccess.Should().BeTrue(cleared.ErrorMessage);
+        Page("recipe-clear").GetAttributeValueOrDefault("ReviewBy").Should().BeNull();
+
+        await UpsertScopedAsync("recipe-clear-scoped", team: "sbs-tss", workItems: ["AB#5"]);
+        var refused = await UpsertScopedAsync("recipe-clear-scoped", reviewBy: "");
+        refused.IsSuccess.Should().BeFalse();
+        refused.ErrorMessage.Should().Contain("reviewBy cannot be cleared on a scoped page");
+        Page("recipe-clear-scoped").GetAttributeValueOrDefault("ReviewBy").Should().NotBeNull("a refused write changes nothing");
+    }
+
+    [Fact]
     public async Task TeamScope_PageWithoutScope_IsWrittenWithoutTeamAttributes()
     {
         await UpsertAsync("plain-page", "Plain", "text");

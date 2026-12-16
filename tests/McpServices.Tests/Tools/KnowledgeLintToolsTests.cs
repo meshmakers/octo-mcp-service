@@ -158,6 +158,25 @@ public class KnowledgeLintToolsTests : TestBase
     }
 
     [Fact]
+    public async Task Write_CountsTheStaleTeamPages_ReviewDateFindingsOnly_OncePerPage()
+    {
+        // AB#11105: the number of stale team pages = the Stale findings "Review date passed: ..." (one per page);
+        // a Stale finding about a changed source and other kinds do not count.
+        var result = await WriteAsync([
+            Finding("Stale", "page-a", null, "Review date passed: the page was to be reviewed by 2026-01-31."),
+            Finding("2", "page-b", null, "review date passed: the page was to be reviewed by 2026-02-01."),
+            Finding("Stale", "page-a", null, "Review date passed: duplicate of the same page."),
+            Finding("Stale", "page-c", null, "Source 'rollout.md' changed: SourceArtifact 67b0 has another content hash."),
+            Finding("Orphan", "page-d", null, "Review date passed but an orphan finding.")
+        ]);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage);
+        result.StaleTeamPages.Should().Be(2);
+        result.Message.Should().Contain("2 team page(s) past their review date");
+        KnowledgeLintTools.StaleTeamPages([]).Should().Be(0);
+    }
+
+    [Fact]
     public async Task Write_CleanRun_StoresAReportWithoutFindings_AndNoRunData()
     {
         var result = await WriteAsync(pagesChecked: 0, name: "nightly");
