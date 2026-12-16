@@ -587,7 +587,7 @@ public static class KnowledgeTools
         [Description("Feature the page applies to: AB#<id> or the id. Omitted on update: kept; \"\" clears it.")]
         string? scopeFeature = null,
         [Description("Review date YYYY-MM-DD (from today, at most three years ahead). A scoped page without one gets " +
-                     "today + 90 days. Omitted on update: kept.")]
+                     "today + 90 days. Omitted on update: kept; \"\" clears it, refused on a page that keeps a scope.")]
         string? reviewBy = null,
         [Description("Evidence: commit SHAs (7-40 hex characters, at most 20) that show the page is true. Omitted on " +
                      "update: kept; [] clears them.")]
@@ -675,6 +675,20 @@ public static class KnowledgeTools
             {
                 var currentTeam = existing == null ? KnowledgeTeamMeta.Empty : KnowledgeTeamScope.Read(existing);
                 var merged = teamInput.MergeInto(currentTeam);
+                // AB#11105: a write that removes the scope also removes the review date (an unscoped page is no team
+                // page), unless the write gives a review date itself - an explicit date on an unscoped page is kept
+                // and the lint then reports it as stale once it passes.
+                if (currentTeam.HasScope && !merged.HasScope && teamInput.ReviewBy == null)
+                {
+                    merged = merged with { ReviewBy = null };
+                }
+
+                // AB#11105: reviewBy "" clears the date of a page that ends up unscoped; a scoped page keeps needing one.
+                if (teamInput.ClearReviewBy && merged.HasScope)
+                {
+                    return Invalid(ReviewByRequiredMessage);
+                }
+
                 if (merged.HasScope && !merged.HasEvidence)
                 {
                     return Invalid("evidence is missing: a page with a scope needs evidenceCommits (commit SHAs) or " +
@@ -1109,7 +1123,7 @@ public static class KnowledgeTools
 
     /// <summary>
     ///     AB#11101: the team knowledge parameters of knowledge_upsert_page, validated and normalised. A null field keeps
-    ///     the page's value, "" or [] clears it.
+    ///     the page's value, "" or [] clears it; reviewBy "" clears the review date (refused on a scoped page, AB#11105).
     /// </summary>
     internal sealed record TeamInput(
         string? Team,
@@ -1121,8 +1135,12 @@ public static class KnowledgeTools
         List<string>? Commits,
         List<string>? WorkItems)
     {
+        /// <summary>AB#11105: the write clears the stored review date (reviewBy "").</summary>
+        public bool ClearReviewBy { get; init; }
+
         public bool IsEmpty => Team == null && Person == null && Repositories == null && SoftwarePart == null &&
-                               Feature == null && ReviewBy == null && Commits == null && WorkItems == null;
+                               Feature == null && ReviewBy == null && !ClearReviewBy && Commits == null &&
+                               WorkItems == null;
 
         public KnowledgeTeamMeta MergeInto(KnowledgeTeamMeta current) => new(
             Team == null ? current.Team : EmptyToNull(Team),
@@ -1130,12 +1148,16 @@ public static class KnowledgeTools
             Repositories ?? current.Repositories,
             SoftwarePart == null ? current.SoftwarePart : EmptyToNull(SoftwarePart),
             Feature == null ? current.Feature : EmptyToNull(Feature),
-            ReviewBy ?? current.ReviewBy,
+            ClearReviewBy ? null : ReviewBy ?? current.ReviewBy,
             Commits ?? current.Commits,
             WorkItems ?? current.WorkItems);
 
         private static string? EmptyToNull(string value) => value.Length == 0 ? null : value;
     }
+
+    /// <summary>AB#11105: the refusal of reviewBy "" on a page that keeps a scope (the text of the curator page write).</summary>
+    internal const string ReviewByRequiredMessage =
+        "reviewBy cannot be cleared on a scoped page: give a review date (YYYY-MM-DD) or remove the scope.";
 
     internal static TeamInput ParseTeamInput(string? scopeTeam, string? scopePerson, List<string>? scopeRepositories,
         string? scopeSoftwarePart, string? scopeFeature, string? reviewBy, List<string>? evidenceCommits,
@@ -1179,12 +1201,16 @@ public static class KnowledgeTools
                 out error);
         }
 
-        if (error == null)
+        var clearReview = reviewBy != null && reviewBy.Trim().Length == 0;
+        if (error == null && !clearReview)
         {
             review = KnowledgeTeamScope.ReviewBy(reviewBy, now, out error);
         }
 
-        return new TeamInput(team, person, repositories, softwarePart, feature, review, commits, workItems);
+        return new TeamInput(team, person, repositories, softwarePart, feature, review, commits, workItems)
+        {
+            ClearReviewBy = clearReview
+        };
     }
 
     /// <summary>

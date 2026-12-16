@@ -47,6 +47,12 @@ public class KnowledgeLintReportResponse : KnowledgeResponse
 
     /// <summary>Always <c>false</c>: a report written over MCP is unvalidated until its precision is measured.</summary>
     public bool IsValidated { get; set; }
+
+    /// <summary>
+    ///     AB#11105: the number of stale team pages of the run - the Stale findings whose detail starts with
+    ///     <c>Review date passed</c> (one per Verified page past its review date).
+    /// </summary>
+    public int StaleTeamPages { get; set; }
 }
 
 /// <summary>AB#8780: a knowledge page for which a blueprint update brought a newer Blueprint version.</summary>

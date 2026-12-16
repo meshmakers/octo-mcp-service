@@ -32,7 +32,9 @@ markdown rendering) + `Resources/KnowledgePageResources.cs`. Types: System.Ai 4.
   `scopeRepositories`, `scopeSoftwarePart`, `scopeFeature`, `reviewBy` (YYYY-MM-DD, from today, at most three years ahead)
   and `evidenceCommits` / `evidenceWorkItems` (at most 20 each). Values are stored normalised: team and software part as
   lower-case keys (`AI Platform` = `ai-platform`), person and repositories lower-case, Feature and work items `AB#<id>`,
-  commits lower-case hex (7-40). Omitted on update: kept; `""` or `[]` clears. A scoped page without evidence is refused
+  commits lower-case hex (7-40). Omitted on update: kept; `""` or `[]` clears - except `reviewBy: ""`, which clears the
+  review date only of a page that ends up without a scope and is refused (`InvalidArgument`) on a page that keeps one;
+  a write that removes the last scope value also clears the review date unless it gives one (AB#11105). A scoped page without evidence is refused
   (`InvalidArgument`, "evidence is missing"); a scoped page without `reviewBy` gets today + 90 days. Page and new version
   carry the values; `knowledge_set_status` and `knowledge_restore_version` copy the page's values onto their version. A
   page without any team knowledge is written as before (no team attribute). Every scope, review and evidence value
