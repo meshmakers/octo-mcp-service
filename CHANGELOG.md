@@ -27,6 +27,12 @@
 
 ### Changed
 
+- AB#11227: the stream-data tools (`query_stream_data_*`, `execute_stream_data_query`, the archive and rollup
+  metadata tools) follow the default reader rule (AB#10501). `DataPermissionStreamGuard` judges the caller with the
+  engine's read filter, like the asset-repo GraphQL guard: in Enforce a caller without a role of the type's reader set
+  (role-less or an unrelated role) is refused with `Access denied: missing read permission on '<type>' for stream data.`,
+  also in a tenant without any data policy; a reader passes, AuditOnly refuses nothing. Before, the guard judged only
+  the policy table and returned rows to role-less callers in Enforce.
 - AB#11105: `knowledge_write_lint_report` answers `staleTeamPages`, the number of team pages past their review date
   (Stale findings whose detail starts with `Review date passed`, counted once per page; the lint rule of
   System.Ai.Knowledge 1.6.0). The count is part of the tool's answer and message, not a stored attribute of the
