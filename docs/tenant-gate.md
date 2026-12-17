@@ -195,14 +195,34 @@ out of the tool on an unknown tenant.
 ## Stream-data CK-type permission gate
 
 `Services/DataPermissionStreamGuard` is the MCP mirror of the asset-repo GraphQL
-`GraphQL/Utils/DataPermissionStreamGuard` (decision F4). Same three short-circuits in the
-same order (system context → services not wired → `!policyTable.HasRules`), same
-`RtDataAccessEvaluator.Classify(..., RtDataAction.Read, ..., includeAuditOnlyPolicies: false)`, same
-rejection condition **`Denied or OwnedOnly`**, and the same message text verbatim:
+`GraphQL/Utils/DataPermissionStreamGuard` (decision F4, default reader rule AB#10501). Same steps in the same
+order:
 
-```
-Access denied: missing data permission 'Read' on '<SemanticVersionedFullName>' for stream data.
-```
+1. system context: pass;
+2. data-permission services not wired: pass;
+3. **the caller's read filter** (`IDataSecurityFilterFactory.CreateAsync`, the filter the entity queries use, with
+   the data policies and the default reader rule): when it enforces (`HasEnforcement`), the caller must be able to
+   read the archive's type **and every type derived from it** in full (`IsFullyReadable`; a type the CK cache does
+   not know is judged by itself). Otherwise the read is refused with
+
+   ```
+   Access denied: missing read permission on '<SemanticVersionedFullName>' for stream data.
+   ```
+
+   This step runs **before** the policy table's early return: in Enforce the default reader rule restricts a tenant
+   without any data policy too, so a role-less caller or one with only an unrelated role (`FileViewer`) is refused
+   there, and a caller with a role of the type's reader set passes. In AuditOnly the filter enforces nothing and the
+   read passes (stream reads are not reported as violations);
+4. `!policyTable.HasRules`: pass;
+5. `RtDataAccessEvaluator.Classify(..., RtDataAction.Read, ..., includeAuditOnlyPolicies: false)`, rejection
+   condition **`Denied or OwnedOnly`**, message
+
+   ```
+   Access denied: missing data permission 'Read' on '<SemanticVersionedFullName>' for stream data.
+   ```
+
+The type is named by the runtime id's `SemanticVersionedFullName` (model name without version, the type version only
+from 2 on), the key the read filter is asked with.
 
 Keeping the wording identical is the point — a caller must get the same answer through MCP and
 through GraphQL, and `StreamDataPermissionGateTests` pins the literal string. The one deliberate
@@ -228,7 +248,9 @@ Two shape notes on the metadata tools. `get_archive_storage_stats` is **fail-clo
 single protected archive refuses the whole call rather than blanking one row, because the response is
 index-aligned with the caller's input list and a blanked row is indistinguishable from "table does not
 exist yet". And it only resolves archive snapshots when `DataPermissionStreamGuard.IsEnforcingAsync`
-says the tenant has policies — on the (overwhelmingly common) unprotected tenant it stays the single
+says the guard can refuse: the tenant has policies **or the caller's read filter enforces** (the default reader rule
+in Enforce for a caller outside a reader set, also in a tenant without policies). For a system context, an
+unprotected tenant in AuditOnly or a caller the filter does not restrict it stays the single
 `GetArchiveStatsAsync` round-trip it has always been. `IsEnforcingAsync` is cheap to pair with the
 follow-up check because `IDataPermissionResolver` TTL-caches the policy table per tenant (60 s).
 

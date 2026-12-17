@@ -14,7 +14,9 @@ namespace Meshmakers.Octo.Backend.McpServices.Services;
 ///     A stream-data read on a protected CK type is rejected before any CrateDB SQL is built when the
 ///     caller has no <b>full</b> Read grant. Stream rows carry no creator, so an owned-only grant cannot
 ///     be honored per row and denies stream reads (conservative — accepted limitation F4 of AB#4969).
-///     Tenants without policies pass through untouched.
+///     The caller's read filter decides first (AB#10501): a type the default reader rule denies the caller in
+///     Enforce is refused, also in a tenant without policies. Otherwise tenants without policies pass through
+///     untouched.
 ///     </para>
 ///     <para>
 ///     <b>Why this gate is the barrier.</b> The engine-side stream stores
@@ -43,7 +45,7 @@ internal static class DataPermissionStreamGuard
     /// <summary>
     ///     True when the guard would actually classify something for this caller and tenant — i.e. the
     ///     caller is not a system context, the data-permission services are wired, and the tenant has at
-    ///     least one policy rule.
+    ///     least one policy rule or the caller's read filter enforces (the default reader rule, AB#10501).
     ///     <para>
     ///     Call sites that would have to fetch extra state <i>just</i> to know the CK type (e.g. the
     ///     archive snapshots behind <c>get_archive_storage_stats</c>) use this to skip that work on the
@@ -72,7 +74,15 @@ internal static class DataPermissionStreamGuard
         }
 
         var policyTable = await resolver.GetPolicyTableAsync(tenantRepository).ConfigureAwait(false);
-        return policyTable.HasRules;
+        if (policyTable.HasRules)
+        {
+            return true;
+        }
+
+        // AB#10501: the default reader rule restricts a tenant without any policy too (Enforce, a caller
+        // outside the reader set), so the guard is enforcing whenever the caller's read filter is.
+        var filter = await CreateReadFilterAsync(server, tenantRepository, securityContext).ConfigureAwait(false);
+        return filter is { HasEnforcement: true };
     }
 
     /// <summary>
@@ -112,6 +122,13 @@ internal static class DataPermissionStreamGuard
             return null;
         }
 
+        var defaultReaderDenied = await EnsureDefaultReaderRuleAllowsAsync(server, tenantRepository,
+            ckCacheService, tenantId, ckTypeId, securityContext).ConfigureAwait(false);
+        if (defaultReaderDenied != null)
+        {
+            return defaultReaderDenied;
+        }
+
         var policyTable = await resolver.GetPolicyTableAsync(tenantRepository).ConfigureAwait(false);
         if (!policyTable.HasRules)
         {
@@ -134,5 +151,55 @@ internal static class DataPermissionStreamGuard
             ? $"Access denied: missing data permission 'Read' on '{ckTypeId.SemanticVersionedFullName}' "
               + $"for {StreamDataSurface}."
             : null;
+    }
+
+    /// <summary>
+    ///     AB#10501, the MCP mirror of the GraphQL guard's <c>EnsureDefaultReaderRuleAllowsAsync</c>: the caller's
+    ///     read filter (data policies and the default reader rule) must let it read the type and every type derived
+    ///     from it in full. Stream rows cannot be filtered per row, so a type the default reader rule denies in
+    ///     Enforce (a caller without a role of the type's reader set) refuses the read; in AuditOnly the filter
+    ///     enforces nothing and the read passes. The check reads the filter the entity queries use, so the guard and
+    ///     the query paths cannot drift apart. It runs before the policy table's early return: the default reader
+    ///     rule restricts tenants without any policy too.
+    /// </summary>
+    /// <returns><c>null</c> when the read may proceed; otherwise the refusal message.</returns>
+    private static async ValueTask<string?> EnsureDefaultReaderRuleAllowsAsync(
+        McpServer server,
+        ITenantRepository tenantRepository,
+        ICkCacheService ckCacheService,
+        string tenantId,
+        RtCkId<CkTypeId> ckTypeId,
+        RtSecurityContext securityContext)
+    {
+        var filter = await CreateReadFilterAsync(server, tenantRepository, securityContext).ConfigureAwait(false);
+        if (filter is not { HasEnforcement: true })
+        {
+            return null;
+        }
+
+        // Derived types are read with the type, so the cache must hold the tenant's model to list them.
+        await tenantRepository.LoadCacheForTenantAsync(ckCacheService).ConfigureAwait(false);
+        var readTypes = ckCacheService.TryGetRtCkType(tenantId, ckTypeId, out var typeGraph)
+            ? typeGraph.GetAllDerivedTypes(true).Select(t => t.ToRtCkId().SemanticVersionedFullName)
+            : [ckTypeId.SemanticVersionedFullName];
+        var denied = readTypes.FirstOrDefault(t => !filter.IsFullyReadable(t));
+        return denied == null
+            ? null
+            : $"Access denied: missing read permission on '{denied}' for {StreamDataSurface}.";
+    }
+
+    /// <summary>
+    ///     The caller's read filter, or <c>null</c> when the host did not wire <see cref="IDataSecurityFilterFactory" />
+    ///     (dormant, like the policy part) or nothing must be filtered.
+    /// </summary>
+    private static async ValueTask<RtDataSecurityQueryFilter?> CreateReadFilterAsync(
+        McpServer server,
+        ITenantRepository tenantRepository,
+        RtSecurityContext securityContext)
+    {
+        var filterFactory = server.Services?.GetService<IDataSecurityFilterFactory>();
+        return filterFactory == null
+            ? null
+            : await filterFactory.CreateAsync(tenantRepository, securityContext).ConfigureAwait(false);
     }
 }
