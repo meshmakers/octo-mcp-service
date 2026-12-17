@@ -53,8 +53,12 @@ public class DefaultReaderRuleReadToolsTests : TestBase
                 RtId = OctoObjectId.GenerateNewId(), CkTypeId = new RtCkId<CkTypeId>(CkTypeId)
             })
             .ToList();
+        // Grouped: one group holding every row the caller may read, none when it may read nothing.
+        List<FieldAggregationResult> groups = readable
+            ? [new FieldAggregationResult(["FacilityId"], ["F1"], count, [], [], [], [], [])]
+            : [];
         return new ResultSet<RtEntity>(rows, count,
-            new AggregationResult(count, [], [], [], [], []), null);
+            new AggregationResult(count, [], [], [], [], []), groups);
     }
 
     private void GivenCaller(params string[] roles)
@@ -118,6 +122,31 @@ public class DefaultReaderRuleReadToolsTests : TestBase
 
         result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
         result.Rows.Single()["n"].Should().Be((long)expectedRows);
+        VerifyOnlyTheCallersOwnContext(roles);
+    }
+
+    [Theory]
+    [MemberData(nameof(Callers))]
+    public async Task QueryEntitiesGrouping_GroupsOnlyWhatTheReadRuleAllowsTheCaller(string[] roles, int expectedRows)
+    {
+        GivenCaller(roles);
+
+        var result = await RuntimeAggregationTools.QueryEntitiesGrouping(MockServer.Object, CkTypeId,
+            groupByAttributePaths: ["FacilityId"],
+            aggregations: [new() { Function = AggregationFunctionDto.count, Alias = "n" }]);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        if (expectedRows == 0)
+        {
+            result.Rows.Should().BeEmpty();
+        }
+        else
+        {
+            result.Rows.Should().ContainSingle();
+            result.Rows[0]["FacilityId"].Should().Be("F1");
+            result.Rows[0]["n"].Should().Be((long)expectedRows);
+        }
+
         VerifyOnlyTheCallersOwnContext(roles);
     }
 }
