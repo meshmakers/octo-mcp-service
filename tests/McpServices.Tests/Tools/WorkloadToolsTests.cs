@@ -98,6 +98,7 @@ public class WorkloadToolsTests : ToolTestBase
     [InlineData("System.Communication/Adapter-1", "SystemCommunicationAdapterDeploy")]
     [InlineData("System.Communication/AdapterPool-2", "SystemCommunicationAdapterPoolDeploy")]
     [InlineData("System.Communication/Application-2", "SystemCommunicationApplicationDeploy")]
+    [InlineData("System.Communication/AgentHostWorkload-1", "SystemCommunicationAgentHostWorkloadDeploy")]
     public async Task DeployWorkload_UsesTheClientOfTheConcreteType_WhateverTheElementVersion(string ckTypeId,
         string operationName)
     {
@@ -110,10 +111,57 @@ public class WorkloadToolsTests : ToolTestBase
         CkMethods.OperationNames.Should().ContainSingle().Which.Should().Be(operationName);
     }
 
+    [Fact]
+    public async Task UndeployWorkload_AnAgentHostWorkload_UsesTheAgentHostClient()
+    {
+        CkMethods.GivenQueryReturns(new CommunicationMethodCall.WorkloadTypeDto
+            { RtId = WorkloadId, CkTypeId = "System.Communication/AgentHostWorkload-1" });
+
+        var result = await WorkloadTools.UndeployWorkload(MockServer.Object, WorkloadId, confirm: true);
+
+        result.IsSuccess.Should().BeTrue();
+        CkMethods.OperationNames.Should().ContainSingle()
+            .Which.Should().Be("SystemCommunicationAgentHostWorkloadUndeploy");
+        CkMethods.RtIdOf("SystemCommunicationAgentHostWorkloadUndeploy").Should().Be(WorkloadId);
+        AssertNoCommunicationRestWrite();
+    }
+
+    [Fact]
+    public async Task UpdateWorkloadChartVersion_AnAgentHostWorkload_UsesTheAgentHostClient()
+    {
+        CkMethods.GivenQueryReturns(new CommunicationMethodCall.WorkloadTypeDto
+            { RtId = WorkloadId, CkTypeId = "System.Communication/AgentHostWorkload-1" });
+
+        var result = await WorkloadTools.UpdateWorkloadChartVersion(MockServer.Object, WorkloadId, "0.3.0");
+
+        result.IsSuccess.Should().BeTrue();
+        CkMethods.OperationNames.Should().ContainSingle()
+            .Which.Should().Be("SystemCommunicationAgentHostWorkloadSetChartVersion");
+        CkMethodFake.Str(CkMethods.InputOf("SystemCommunicationAgentHostWorkloadSetChartVersion"), "chartVersion")
+            .Should().Be("0.3.0");
+        AssertNoCommunicationRestWrite();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WorkloadToolDescriptions_NameAllFourKinds(bool deploy)
+    {
+        var method = typeof(WorkloadTools).GetMethod(deploy
+            ? nameof(WorkloadTools.DeployWorkload)
+            : nameof(WorkloadTools.UndeployWorkload))!;
+        var description = method.GetCustomAttributes(typeof(System.ComponentModel.DescriptionAttribute), false)
+            .Cast<System.ComponentModel.DescriptionAttribute>().Single().Description;
+
+        description.Should().Contain("Adapter, AdapterPool, Application or AgentHost");
+    }
+
     [Theory]
     [InlineData("System.Communication/Adapter-2", "Adapter")]
     [InlineData("System.Communication/AdapterPool", "AdapterPool")]
     [InlineData("System.Communication/Application-17", "Application")]
+    [InlineData("System.Communication/AgentHostWorkload-1", "AgentHost")]
+    [InlineData("System.Ai/AgentHost-1", null)]
     [InlineData("System.Communication/Pipeline-1", null)]
     [InlineData("System.Communication/Adapter-", null)]
     [InlineData("Other.Model/Adapter-1", null)]

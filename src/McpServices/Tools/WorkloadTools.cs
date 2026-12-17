@@ -99,6 +99,7 @@ public sealed class WorkloadTools
             var outcome = await CommunicationMethodCall.RunOnWorkloadAsync(ctx.TenantClient!, workloadId,
                 c => c.SetChartVersionAsync(workloadId, chartVersion),
                 c => c.SetChartVersionAsync(workloadId, chartVersion),
+                c => c.SetChartVersionAsync(workloadId, chartVersion),
                 c => c.SetChartVersionAsync(workloadId, chartVersion));
             if (!outcome.IsSuccess)
             {
@@ -284,7 +285,9 @@ public sealed class WorkloadTools
     [McpServerTool(Name = "deploy_workload")]
     [McpRisk(McpRiskLevel.High)]
     [Description(
-        "Trigger a deploy of one workload through its parent pool. Equivalent to octo-cli DeployWorkload.")]
+        "Trigger a deploy of one workload (Adapter, AdapterPool, Application or AgentHost) through its parent pool. An AgentHost " +
+        "deploy gives the workload's own host client a new secret and needs AI services enabled in the tenant first " +
+        "(enable_ai). Equivalent to octo-cli DeployWorkload.")]
     public static async Task<CommunicationActionResponse> DeployWorkload(
         McpServer server,
         [Description("Workload runtime ID.")] string workloadId,
@@ -310,7 +313,8 @@ public sealed class WorkloadTools
         try
         {
             var outcome = await CommunicationMethodCall.RunOnWorkloadAsync(ctx.TenantClient!, workloadId,
-                c => c.DeployAsync(workloadId), c => c.DeployAsync(workloadId), c => c.DeployAsync(workloadId));
+                c => c.DeployAsync(workloadId), c => c.DeployAsync(workloadId), c => c.DeployAsync(workloadId),
+                c => c.DeployAsync(workloadId));
             if (!outcome.IsSuccess)
             {
                 return new CommunicationActionResponse { IsSuccess = false, ErrorMessage = outcome.Error };
@@ -334,7 +338,8 @@ public sealed class WorkloadTools
     [McpServerTool(Name = "undeploy_workload")]
     [McpRisk(McpRiskLevel.High)]
     [Description(
-        "Trigger an undeploy of one workload. DESTRUCTIVE — workload stops running until re-deployed. " +
+        "Trigger an undeploy of one workload (Adapter, AdapterPool, Application or AgentHost). DESTRUCTIVE — workload stops " +
+        "running until re-deployed; an AgentHost's host client is revoked first. " +
         "Requires confirm=true. Equivalent to octo-cli UndeployWorkload.")]
     public static async Task<CommunicationActionResponse> UndeployWorkload(
         McpServer server,
@@ -371,7 +376,8 @@ public sealed class WorkloadTools
         try
         {
             var outcome = await CommunicationMethodCall.RunOnWorkloadAsync(ctx.TenantClient!, workloadId,
-                c => c.UndeployAsync(workloadId), c => c.UndeployAsync(workloadId), c => c.UndeployAsync(workloadId));
+                c => c.UndeployAsync(workloadId), c => c.UndeployAsync(workloadId), c => c.UndeployAsync(workloadId),
+                c => c.UndeployAsync(workloadId));
             if (!outcome.IsSuccess)
             {
                 return new CommunicationActionResponse { IsSuccess = false, ErrorMessage = outcome.Error };

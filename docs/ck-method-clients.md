@@ -173,7 +173,9 @@ are unchanged.
 
 Since System.Communication 4.19 the communication write tools run a CK method of `System.Communication` on the tenant client
 (`CommunicationClientContext.TryBuildAsync(…, withTenantClient: true)`); `construction-kits.yaml` imports
-`System.Communication-[4.19,5.0)` and `System-[2.7,3.0)` (the communication types derive from `System/Configuration`). The
+`System.Communication-[4.29,5.0)` and `System-[2.7,3.0)` (the communication types derive from `System/Configuration`).
+4.19 is the first version with every method of wave 3; the import floor is 4.29 since AB#11118, the first version with
+`AgentHostWorkload` and its `Deploy-1`, `Undeploy-1` and `SetChartVersion-1` methods. The
 reads (`get_*`), the communication lifecycle and enable/disable tools, the workload resource tools and the service account
 impersonation switch stay on REST. Tool names, parameters and response fields are unchanged.
 
@@ -191,6 +193,8 @@ impersonation switch stay on REST. Tool names, parameters and response fields ar
   the client of the concrete type. `ResolveWorkloadKindAsync` reads the workload's `ckTypeId` with a GraphQL query and
   compares the version-less form (`System.Communication/Adapter-1`, `-2`, … are all `Adapter`); an unknown workload is
   `Workload '<id>' not found.` without a method call.
+  An `AgentHostWorkload` (AB#11118) runs on `RtAgentHostWorkloadMethodClient`; that type exists from System.Communication
+  4.29.0, so `construction-kits.yaml` imports `System.Communication-[4.29,5.0)`.
 - **Results.** A method that always returns a record (`Pipeline.Execute`, `Pipeline.SetDebugging`) and answers success without
   it is a failure (`returned no result`). `move_pipelines` calls `Pipeline.MoveToAdapter` once per pipeline and builds the
   former per-item list, as the controller's REST facade does: every error of one pipeline (declared, unknown pipeline,
