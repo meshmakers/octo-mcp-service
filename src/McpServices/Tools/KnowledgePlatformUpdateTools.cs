@@ -29,6 +29,14 @@ namespace Meshmakers.Octo.Backend.McpServices.Tools;
 ///     writes carry the write channel <see cref="KnowledgePages.WriteChannel" /> (AB#8575). No tool here sets Verified on
 ///     anything the tenant wrote (AB#8565): the adopt copies the status of a seeded Blueprint version onto a page whose
 ///     current version is itself a seeded Blueprint version, and refuses every other page.
+///     <para>
+///     AB#11293: the AI service's 15-minute pass (<c>KnowledgePlatformUpdateRunner</c>) calls the adopt with the trusted
+///     pair (<see cref="AiServiceClientTrust" />), a client without any role in the tenant. With the default reader rule
+///     in Enforce its own session reads no page, so for exactly this tool and exactly this caller the reads of the adopt
+///     (scan, links, content guard fingerprints, re-read) run on a read-only system session; every write stays on the
+///     caller's session with the knowledge write channel (audit actor: the AI service client) and names the RtVersion
+///     of the page it read. Every other caller, and every other tool of the same caller, reads under its own rules.
+///     </para>
 /// </summary>
 [McpServerToolType]
 public static class KnowledgePlatformUpdateTools
@@ -118,12 +126,16 @@ public static class KnowledgePlatformUpdateTools
             return new KnowledgeAdoptPlatformUpdatesResponse { TenantId = ctx.TenantId, ErrorMessage = modelError };
         }
 
+        // AB#11293: platform maintenance of the trusted pair reads on a system session; everyone else under own rules
+        var platformRead = RuntimeSecurityContextResolver.IsAiServiceClientOfSystemTenant(server);
+        var readSecurity = platformRead ? PlatformMaintenanceReadContext : ctx.Security!;
+
         // Built before the run: when it fails part-way, the pages already switched (committed) stay in the answer.
         var response = new KnowledgeAdoptPlatformUpdatesResponse { TenantId = ctx.TenantId, RunRef = runRef };
         try
         {
             PlatformUpdateScan scan;
-            using (var scanSession = await ctx.Repo.GetSessionAsync(ctx.Security!))
+            using (var scanSession = await ctx.Repo.GetSessionAsync(readSecurity))
             {
                 scan = await KnowledgePlatformUpdates.FindAsync(ctx.Repo, scanSession);
             }
@@ -143,10 +155,11 @@ public static class KnowledgePlatformUpdateTools
                 // session. Opening it stays outside the per-page catch: a session that cannot be opened is an
                 // infrastructure failure of the run, not a skipped page.
                 using var pageSession = await ctx.Repo.GetSessionAsync(ctx.Security!);
+                using var readSession = platformRead ? await ctx.Repo.GetSessionAsync(readSecurity) : null;
                 KnowledgePlatformAdoptionDto outcome;
                 try
                 {
-                    outcome = await AdoptAsync(server, ctx, pageSession, update, runRef, cancellationToken);
+                    outcome = await AdoptAsync(server, ctx, pageSession, readSession, update, runRef, cancellationToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -288,11 +301,24 @@ public static class KnowledgePlatformUpdateTools
         }
     }
 
-    /// <summary>Switches one unedited page to its target Blueprint version (one transaction per page).</summary>
+    /// <summary>
+    ///     AB#11293: the read-only context of the trusted pair's platform maintenance read (no write channel, never used
+    ///     for a write).
+    /// </summary>
+    internal static RtSecurityContext PlatformMaintenanceReadContext => RtSecurityContext.System;
+
+    /// <summary>
+    ///     Switches one unedited page to its target Blueprint version (one transaction per page). Writes go through
+    ///     <paramref name="session" /> (the caller's, with the knowledge write channel); <paramref name="readSession" />,
+    ///     set only for the trusted pair's platform maintenance (AB#11293), takes every read.
+    /// </summary>
     private static async Task<KnowledgePlatformAdoptionDto> AdoptAsync(McpServer server,
-        KnowledgeTools.KnowledgeContext ctx, IOctoSession session, PlatformUpdate update, string runRef,
-        CancellationToken ct)
+        KnowledgeTools.KnowledgeContext ctx, IOctoSession session, IOctoSession? readSession, PlatformUpdate update,
+        string runRef, CancellationToken ct)
     {
+        var reads = readSession ?? session;
+        // the version the scan read: a page write of the platform maintenance read lands only on exactly this version
+        var scannedVersion = update.Page.RtVersion;
         var target = update.Target;
         var result = new KnowledgePlatformAdoptionDto
         {
@@ -305,7 +331,7 @@ public static class KnowledgePlatformUpdateTools
         // The content of the seeded version, its status included: a Blueprint version is reviewed with the product, and
         // the page it replaces is a Blueprint version as well (Decide only returns Adoptable then).
         var content = KnowledgePages.ReadContent(target.Entity);
-        var refusal = await KnowledgeTools.GuardAsync(server, ctx, session, content, update.Slug,
+        var refusal = await KnowledgeTools.GuardAsync(server, ctx, reads, content, update.Slug,
             "knowledge_adopt_platform_updates", ct, new ContentGuardField("runRef", runRef));
         if (refusal != null)
         {
@@ -336,17 +362,21 @@ public static class KnowledgePlatformUpdateTools
         var declared = KnowledgePlatformUpdates.DeclaredLinks(target.Entity);
         if (declared != null)
         {
-            await FollowLinksAsync(ctx.Repo, session, update.Page, declared, associations, result);
+            await FollowLinksAsync(ctx.Repo, reads, update.Page, declared, associations, result);
         }
 
         // A direct page edit by a signed-in user in between keeps CurrentVersion; compare the content as well.
         var readContent = KnowledgePages.Render(KnowledgePages.ReadContent(update.Page), update.Slug, 0);
-        var failure = await KnowledgeTools.ApplyAsync(ctx.Repo, session, ctx.TenantId!,
-            [EntityUpdateInfo<RtEntity>.CreateUpdate(new RtEntityId(KnowledgePages.PageTypeId, update.Page.RtId), page)],
+        var pageId = new RtEntityId(KnowledgePages.PageTypeId, update.Page.RtId);
+        // AB#11293: with the reads outside the write's transaction the page update names the version it read
+        var pageUpdate = readSession == null
+            ? EntityUpdateInfo<RtEntity>.CreateUpdate(pageId, page)
+            : EntityUpdateInfo<RtEntity>.CreateUpdate(pageId, page, scannedVersion);
+        var failure = await KnowledgeTools.ApplyAsync(ctx.Repo, session, ctx.TenantId!, [pageUpdate],
             associations, update.Slug, update.Page,
             stored => KnowledgePages.Render(KnowledgePages.ReadContent(stored), update.Slug, 0) == readContent
                 ? null
-                : $"'{update.Slug}' was edited while the adopt ran.");
+                : $"'{update.Slug}' was edited while the adopt ran.", readSession);
         if (failure != null)
         {
             result.Reason = $"{failure.ErrorCode ?? "WriteFailed"}: {failure.ErrorMessage}";

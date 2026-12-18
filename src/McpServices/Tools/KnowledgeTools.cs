@@ -1433,12 +1433,15 @@ public static class KnowledgeTools
     ///     <c>VersionConflict</c> as well, so two writers can never both write version <c>n + 1</c> of an existing page.
     ///     The transaction is started on <paramref name="session" />, and a session carries exactly one transaction:
     ///     a caller that writes several times (one transaction per page) opens a session per write (AB#9114).
+    ///     AB#11293: <paramref name="readSession" /> (only the platform update adoption of the trusted pair) re-reads the
+    ///     page on its own session instead; that re-read is outside the transaction, so such a caller's page update names
+    ///     the RtVersion it read and a change in between is a <c>VersionConflict</c> as well.
     /// </summary>
     /// <returns>The failure response, or <c>null</c> when the write was committed.</returns>
     internal static async Task<KnowledgeWriteResponse?> ApplyAsync(ITenantRepository repository, IOctoSession session,
         string tenantId, IReadOnlyList<IEntityUpdateInfo<RtEntity>> updates,
         IReadOnlyList<AssociationUpdateInfo> associations, string? slug = null, RtEntity? readPage = null,
-        Func<RtEntity, string?>? recheck = null)
+        Func<RtEntity, string?>? recheck = null, IOctoSession? readSession = null)
     {
         var readVersion = readPage == null ? 0 : KnowledgePages.CurrentVersion(readPage);
         session.StartTransaction();
@@ -1447,7 +1450,8 @@ public static class KnowledgeTools
         {
             if (slug != null)
             {
-                var current = await KnowledgePages.FindBySlugAsync(repository, session, KnowledgePages.PageType, slug);
+                var current = await KnowledgePages.FindBySlugAsync(repository, readSession ?? session,
+                    KnowledgePages.PageType, slug);
                 var currentVersion = current == null ? 0 : KnowledgePages.CurrentVersion(current);
                 if ((current == null) != (readPage == null) || currentVersion != readVersion)
                 {
@@ -1483,7 +1487,7 @@ public static class KnowledgeTools
             await session.CommitTransactionAsync();
             return null;
         }
-        catch (Exception ex) when (IsWriteConflict(ex))
+        catch (Exception ex) when (IsWriteConflict(ex) || ex is RtVersionConflictException)
         {
             await TryAbortAsync(session);
             return Conflict(tenantId, null, readVersion);

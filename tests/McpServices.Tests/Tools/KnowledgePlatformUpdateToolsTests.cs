@@ -24,7 +24,7 @@ namespace McpServices.Tests.Tools;
 ///     inserting seeded version entities (author <c>blueprint:…</c>, <c>rtBlueprintSource</c> stamp) the way the engine
 ///     inserts them (AB#8778: new versions arrive, the page is not refreshed).
 /// </summary>
-public class KnowledgePlatformUpdateToolsTests : TestBase
+public partial class KnowledgePlatformUpdateToolsTests : TestBase
 {
     private const string RunRef = "knowledge-platform-updates/2026-11-12T02:15:00Z";
 
@@ -42,7 +42,7 @@ public class KnowledgePlatformUpdateToolsTests : TestBase
         // that accepts any number of StartTransaction calls hid that the adopt run reused one session for all pages.
         MockSecureSessionFactory
             .Setup(f => f.GetSessionAsync(It.IsAny<RtSecurityContext>()))
-            .ReturnsAsync(() => OneTransactionSession());
+            .ReturnsAsync((RtSecurityContext context) => OneTransactionSession(context));
         MockCkCacheService.Setup(c => c.GetCkTypes(It.IsAny<string>())).Returns([]);
         MockCkCacheService
             .Setup(c => c.TryGetRtCkType(It.IsAny<string>(), It.IsAny<RtCkId<CkTypeId>>(), out It.Ref<CkTypeGraph?>.IsAny))
@@ -62,11 +62,11 @@ public class KnowledgePlatformUpdateToolsTests : TestBase
         MockTenantRepository
             .Setup(r => r.GetRtEntitiesByTypeAsync(It.IsAny<IOctoSession>(), It.IsAny<RtCkId<CkTypeId>>(),
                 It.IsAny<RtEntityQueryOptions>(), It.IsAny<int?>(), It.IsAny<int?>()))
-            .ReturnsAsync((IOctoSession _, RtCkId<CkTypeId> type, RtEntityQueryOptions options, int? skip, int? take) =>
+            .ReturnsAsync((IOctoSession session, RtCkId<CkTypeId> type, RtEntityQueryOptions options, int? skip, int? take) =>
             {
                 // Like the engine: field filters (StartsWith, In), then skip / take over a stable order.
                 _queries++;
-                var items = _entities.Values.Where(e => Equals(e.CkTypeId, type))
+                var items = _entities.Values.Where(e => Equals(e.CkTypeId, type) && Readable(session))
                     .Where(e => (options.FieldFilters ?? []).All(f => Matches(e, f)))
                     .OrderBy(e => e.RtId.ToString(), StringComparer.Ordinal)
                     .ToList();
@@ -76,27 +76,38 @@ public class KnowledgePlatformUpdateToolsTests : TestBase
             });
         MockTenantRepository
             .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
-            .ReturnsAsync((IOctoSession _, RtEntityId id) =>
-                _entities.TryGetValue(id.RtId, out var e) && Equals(e.CkTypeId, id.CkTypeId) ? e : null);
+            .ReturnsAsync((IOctoSession session, RtEntityId id) =>
+                _entities.TryGetValue(id.RtId, out var e) && Equals(e.CkTypeId, id.CkTypeId) && Readable(session)
+                    ? e
+                    : null);
         MockTenantRepository
             .Setup(r => r.GetRtAssociationsAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>(),
                 It.IsAny<RtAssociationExtendedQueryOptions>()))
-            .ReturnsAsync((IOctoSession _, RtEntityId origin, RtAssociationExtendedQueryOptions o) =>
+            .ReturnsAsync((IOctoSession session, RtEntityId origin, RtAssociationExtendedQueryOptions o) =>
             {
-                var items = _associations.Where(a => a.Origin.RtId == origin.RtId && a.Role == o.RoleId!.ToString())
+                var items = _associations.Where(a => Readable(session) && a.Origin.RtId == origin.RtId &&
+                                                     a.Role == o.RoleId!.ToString())
                     .Select(a => new RtAssociation { OriginRtId = a.Origin.RtId, TargetRtId = a.Target.RtId }).ToList();
                 return new ResultSet<RtAssociation>(items, items.Count, null, null);
             });
         MockTenantRepository
             .Setup(r => r.ApplyChangesAsync(It.IsAny<IOctoSession>(), It.IsAny<IReadOnlyList<IEntityUpdateInfo<RtEntity>>>(),
                 It.IsAny<IReadOnlyList<AssociationUpdateInfo>>(), It.IsAny<OperationResult>()))
-            .Returns((IOctoSession _, IReadOnlyList<IEntityUpdateInfo<RtEntity>> updates,
+            .Returns((IOctoSession session, IReadOnlyList<IEntityUpdateInfo<RtEntity>> updates,
                 IReadOnlyList<AssociationUpdateInfo> associations, OperationResult _) =>
             {
                 _writes.AddRange(updates);
+                _writeContexts.Add(session.GetSecurityContext());
                 foreach (var update in updates)
                 {
                     var entity = update.RtEntity!;
+                    // Like the engine (AB#7769): an expected RtVersion that no longer matches writes nothing.
+                    if (update.ExpectedRtVersion is { } expected && _entities.TryGetValue(entity.RtId, out var current) &&
+                        current.RtVersion != expected)
+                    {
+                        throw new RtVersionConflictException(new RtEntityId(entity.CkTypeId!, entity.RtId), expected);
+                    }
+
                     if (update.ModOption == EntityModOptions.Insert || !_entities.TryGetValue(entity.RtId, out var stored))
                     {
                         entity.RtCreationDateTime ??= Tick();
@@ -108,6 +119,8 @@ public class KnowledgePlatformUpdateToolsTests : TestBase
                     {
                         stored.SetAttributeRawValue(attribute.Key, attribute.Value);
                     }
+
+                    stored.RtVersion++;
                 }
 
                 foreach (var a in associations)
@@ -134,7 +147,7 @@ public class KnowledgePlatformUpdateToolsTests : TestBase
     private int _sessionsOpened;
     private int? _failSessionNumber;
 
-    private IOctoSession OneTransactionSession()
+    private IOctoSession OneTransactionSession(RtSecurityContext context)
     {
         if (++_sessionsOpened == _failSessionNumber)
         {
@@ -143,6 +156,8 @@ public class KnowledgePlatformUpdateToolsTests : TestBase
 
         var started = false;
         var session = new Mock<IOctoSession>();
+        // AB#11293: the session carries the context it was opened with, as the engine's sessions do
+        session.As<IOctoSecureSession>().Setup(x => x.SecurityContext).Returns(context);
         _sessions.Add(session);
         session.Setup(x => x.StartTransaction()).Callback(() =>
         {
