@@ -206,6 +206,17 @@ internal static class RuntimeSecurityContextResolver
             : new RuntimeSecurityContextResult(null, resolvedTenantId, error);
     }
 
+    /// <summary>
+    ///     AB#11293: whether the request principal of <paramref name="server" /> is the trusted pair
+    ///     (<see cref="AiServiceClientTrust.IsTrustedPair" />: the AI service client's own service token of the system
+    ///     tenant, no actor). Only <c>knowledge_adopt_platform_updates</c> asks it, for its platform maintenance read.
+    /// </summary>
+    internal static bool IsAiServiceClientOfSystemTenant(McpServer server)
+    {
+        var caller = McpCallerPrincipal.FromServer(server);
+        return caller != null && IsAiServiceClientOfSystemTenant(server, caller);
+    }
+
     private static bool IsAiServiceClientOfSystemTenant(McpServer server, McpCallerPrincipal caller)
     {
         var services = server.Services;
