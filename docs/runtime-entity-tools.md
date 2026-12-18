@@ -174,7 +174,8 @@ The family-2/3 tools read the engine directly, so the asset-repo API guard again
     service registers no read guard, so a new tool that aggregates must use `RuntimeAggregationReader`; calling
     `GetRtEntitiesByTypeAsync` with an aggregation directly is unbounded. Outside this service the mesh adapter's
     `GetQueryById` node aggregates engine-direct under its read guard: with the guard's defaults (`Mode` Warn,
-    `MaxResultTake` not set) the entities it loads are not bounded and too many groups are only reported.
+    `MaxResultTake` not set) the entities it loads are not bounded and too many groups are only reported. This gap is
+    open; AB#11308 closes it in the mesh adapter.
   - Tests: `Tools/RuntimeAggregationLimitTests`.
 - A new tool that returns runtime entities must use `QueryPaging` and append `RuntimeEntityCrudTools.PagingDescription`
   (or an equivalent sentence) to its description. Tests: `Tools/RuntimeQueryPagingTests` (one theory per rule over all

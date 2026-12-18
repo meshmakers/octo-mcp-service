@@ -32,6 +32,13 @@ Every aggregation tool routes through `Services/AggregationMapper.cs`:
 
 When you add a new aggregation tool, **don't bypass these helpers**. The validation outputs are the user-visible error messages — keeping them consistent matters.
 
+### Runtime aggregations read only through `RuntimeAggregationReader`
+
+A tool that aggregates or groups runtime entities calls `Services/RuntimeAggregationReader.ReadAsync`, never
+`GetRtEntitiesByTypeAsync` with an aggregation directly: the reader opens the engine's `RuntimeAggregationBound`, and
+without it the call is unbounded in this service. Limits, the `ASSET1009` error and callers without a scope:
+`runtime-entity-tools.md`, "Aggregation and grouping". Stream-data aggregations do not use it.
+
 ### Engine column key convention (stream-data only)
 
 Stream-data aggregation results come back as `StreamDataRow` instances with `Values` keyed `{column}_{token}` by the CrateDB repository
