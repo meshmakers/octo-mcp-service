@@ -111,6 +111,16 @@ Rules a later change must keep:
   `KnowledgeTools.ApplyAsync` (version re-check in the transaction) and `KnowledgeTools.GuardAsync`.
 - `BuildWrite` takes `highestVersion` (`KnowledgePlatformUpdates.HighestVersionAsync`): a new version gets the next free
   number, never `CurrentVersion + 1` blindly.
+- **Platform maintenance read of the trusted pair** (AB#11293): the AI service's 15-minute pass calls
+  `knowledge_adopt_platform_updates` with its own service token of the system tenant
+  (`RuntimeSecurityContextResolver.IsAiServiceClientOfSystemTenant`, `AiServiceClientTrust.IsTrustedPair`), a client
+  without any role in the tenant; with the default reader rule in Enforce its own session reads no page. For exactly
+  this tool and exactly this caller the reads of the adopt (scan, links, content guard fingerprints, the re-read in the
+  transaction) run on a read-only system session (`PlatformMaintenanceReadContext`); the page write stays on the
+  caller's session with `KnowledgePages.WriteChannel` (audit actor: the AI service client) and names the `RtVersion`
+  the scan read, so a page changed after the scan is skipped with `VersionConflict`, never overwritten. A tenant's own
+  `octo-ai-adapter`, a client of that name in another tenant and every curator read under their own rules; every other
+  tool of the trusted pair reads nothing beyond its own rules either.
 
 Tests: `Tools/KnowledgePlatformUpdateToolsTests` (fixtures unedited, edited, deleted, link change, already current; adopt
 by restore, dismiss, audit, Verified; edit after a newer Blueprint version arrived, chain via restore, legacy versions

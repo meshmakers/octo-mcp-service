@@ -54,6 +54,14 @@
 
 ### Fixed
 
+- AB#11293: `knowledge_adopt_platform_updates` keeps working for the AI service's platform update pass when the default
+  reader rule is in Enforce. For the trusted pair only (the AI service client's own token of the system tenant, no
+  actor) the adopt reads on a read-only system session (scan, links, guard fingerprints, re-read); the page write stays
+  on the caller's session with the knowledge write channel and names the `RtVersion` the scan read (a change in between
+  is skipped as `VersionConflict`). Every other caller, including a tenant's own `octo-ai-adapter`, and every other
+  tool read under their own rules (`docs/knowledge-write-guards.md`). Known limitation until AB#11294: an agent worker
+  that holds the `octo-ai-adapter` token can call this tool and see the Blueprint page slugs of a tenant; its write is
+  the same adoption the pass performs.
 - AB#11110: the knowledge-first server instructions end with a fallback for sessions that receive them without this
   server's tools (a Claude Code agent whose `tools:` list filters them out): say once that the OctoMesh knowledge tools
   are not available in this session and continue, without claiming the server is broken. A new test over the real tool
