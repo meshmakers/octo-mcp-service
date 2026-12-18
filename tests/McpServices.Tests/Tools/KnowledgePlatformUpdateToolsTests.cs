@@ -66,7 +66,8 @@ public partial class KnowledgePlatformUpdateToolsTests : TestBase
             {
                 // Like the engine: field filters (StartsWith, In), then skip / take over a stable order.
                 _queries++;
-                var items = _entities.Values.Where(e => Equals(e.CkTypeId, type) && Readable(session))
+                var items = _entities.Values.Where(e => Equals(e.CkTypeId, type) && Readable(session) &&
+                                                         TypeReadable(session, type))
                     .Where(e => (options.FieldFilters ?? []).All(f => Matches(e, f)))
                     .OrderBy(e => e.RtId.ToString(), StringComparer.Ordinal)
                     .ToList();
@@ -77,7 +78,8 @@ public partial class KnowledgePlatformUpdateToolsTests : TestBase
         MockTenantRepository
             .Setup(r => r.GetRtEntityByRtIdAsync(It.IsAny<IOctoSession>(), It.IsAny<RtEntityId>()))
             .ReturnsAsync((IOctoSession session, RtEntityId id) =>
-                _entities.TryGetValue(id.RtId, out var e) && Equals(e.CkTypeId, id.CkTypeId) && Readable(session)
+                _entities.TryGetValue(id.RtId, out var e) && Equals(e.CkTypeId, id.CkTypeId) && Readable(session) &&
+                TypeReadable(session, id.CkTypeId)
                     ? e
                     : null);
         MockTenantRepository
@@ -85,7 +87,9 @@ public partial class KnowledgePlatformUpdateToolsTests : TestBase
                 It.IsAny<RtAssociationExtendedQueryOptions>()))
             .ReturnsAsync((IOctoSession session, RtEntityId origin, RtAssociationExtendedQueryOptions o) =>
             {
-                var items = _associations.Where(a => Readable(session) && a.Origin.RtId == origin.RtId &&
+                var items = _associations.Where(a => Readable(session) && TypeReadable(session, a.Origin.CkTypeId) &&
+                                                     TypeReadable(session, a.Target.CkTypeId) &&
+                                                     a.Origin.RtId == origin.RtId &&
                                                      a.Role == o.RoleId!.ToString())
                     .Select(a => new RtAssociation { OriginRtId = a.Origin.RtId, TargetRtId = a.Target.RtId }).ToList();
                 return new ResultSet<RtAssociation>(items, items.Count, null, null);
