@@ -71,6 +71,35 @@ public class RuntimeAggregationToolsTests : TestBase
     }
 
     [Fact]
+    public async Task QueryEntitiesAggregation_OverNoEntities_ReturnsNullForMinMaxAvg()
+    {
+        // Over an empty set the engine has no min, max or avg: the row carries the aliases with null.
+        SetupRepoReturning(scalar: MakeScalarResult(
+            count: 0,
+            mins: [Stat("Power", null)],
+            maxs: [Stat("Power", null)],
+            avgs: [Stat("Power", null)]));
+
+        var result = await RuntimeAggregationTools.QueryEntitiesAggregation(
+            MockServer.Object,
+            CkTypeId,
+            aggregations:
+            [
+                new() { Function = AggregationFunctionDto.count },
+                new() { Function = AggregationFunctionDto.min, AttributePath = "Power", Alias = "min" },
+                new() { Function = AggregationFunctionDto.max, AttributePath = "Power", Alias = "max" },
+                new() { Function = AggregationFunctionDto.avg, AttributePath = "Power", Alias = "avg" }
+            ]);
+
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        var row = result.Rows.Should().ContainSingle().Subject;
+        row.Should().ContainKeys("min", "max", "avg");
+        row["min"].Should().BeNull();
+        row["max"].Should().BeNull();
+        row["avg"].Should().BeNull();
+    }
+
+    [Fact]
     public async Task QueryEntitiesAggregation_PassesNullPagingToEngine()
     {
         // AB#4562: take: 0 built a MongoDB $limit(0) stage, which the driver rejects with

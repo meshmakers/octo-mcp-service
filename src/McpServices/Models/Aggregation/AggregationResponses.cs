@@ -37,6 +37,34 @@ public class AggregationResultResponse : AggregationResponse
     ///     next skip; AB#10356). Null for the scalar aggregation, which returns one row.
     /// </summary>
     public QueryPagingInfo? Paging { get; set; }
+
+    /// <summary>
+    ///     Set when the engine refused the aggregation above its bound (AB#11256): which limit, on which CK type. Null
+    ///     otherwise.
+    /// </summary>
+    public AggregationLimitInfo? AggregationLimit { get; set; }
+}
+
+/// <summary>An aggregation the engine refused above its bound (<c>RuntimeAggregationBound</c>, AB#11256).</summary>
+public class AggregationLimitInfo
+{
+    /// <summary>Error code, the same as in the asset repository's GraphQL API: <c>ASSET1009</c>.</summary>
+    public required string Code { get; init; }
+
+    /// <summary>CK type the aggregation reads.</summary>
+    public required string CkTypeId { get; init; }
+
+    /// <summary><c>Entities</c> (too many matching entities) or <c>Groups</c> (too many groups).</summary>
+    public required string LimitKind { get; init; }
+
+    /// <summary>The limit.</summary>
+    public required int Limit { get; init; }
+
+    /// <summary>How many entities or groups were found; a lower bound, the engine stops at the limit + 1.</summary>
+    public required long FoundAtLeast { get; init; }
+
+    /// <summary>Configuration key of the limit.</summary>
+    public required string Setting { get; init; }
 }
 
 /// <summary>Response of the simple stream-data query tool.</summary>
@@ -148,6 +176,12 @@ public class PersistedRuntimeQueryResponse : AggregationResponse
     ///     or of the groups of a grouping aggregation (AB#10356). Null for the scalar aggregation subtype.
     /// </summary>
     public QueryPagingInfo? Paging { get; set; }
+
+    /// <summary>
+    ///     Set when the engine refused the aggregation above its bound (AB#11256): which limit, on which CK type. Null
+    ///     otherwise.
+    /// </summary>
+    public AggregationLimitInfo? AggregationLimit { get; set; }
 }
 
 /// <summary>

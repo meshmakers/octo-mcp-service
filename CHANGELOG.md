@@ -27,6 +27,15 @@
 
 ### Changed
 
+- AB#11256: the aggregation tools (`query_entities_aggregation`, `query_entities_grouping`, the aggregation subtypes of
+  `execute_runtime_query`) are bounded by the engine's `RuntimeAggregationBound`, like the GraphQL API, and no longer
+  count the matching entities with a query of their own first. The bound is always enforced and the default stays 1000
+  entities. A refused call answers with code `ASSET1009` and the new `aggregationLimit` block (CK type, limit kind, limit,
+  found at least, setting); the number found is a lower bound, because the engine stops at the limit + 1. New settings
+  `DynamicTools:AggregationBound:MaxEntities` and `DynamicTools:AggregationBound:MaxGroups` (default 1000; a grouping with
+  more groups is refused, which can only happen when the entity limit was raised above it).
+  `DynamicTools:MaxAggregationEntityCount` is deprecated: a configured value keeps working as alias of `MaxEntities` while
+  that is not set, and a warning is logged at startup. Results within the limits are unchanged.
 - AB#11227: the stream-data tools (`query_stream_data_*`, `execute_stream_data_query`, the archive and rollup
   metadata tools) follow the default reader rule (AB#10501). `DataPermissionStreamGuard` judges the caller with the
   engine's read filter, like the asset-repo GraphQL guard: in Enforce a caller without a role of the type's reader set

@@ -105,21 +105,46 @@ public class DynamicToolOptions
     public int GetEffectiveMaxAssociationTreeNodes() =>
         IsMaxAssociationTreeNodesValid() ? MaxAssociationTreeNodes : DefaultMaxAssociationTreeNodes;
 
+    /// <summary>Configuration key of <see cref="AggregationBoundOptions.MaxEntities" />.</summary>
+    public const string MaxAggregationEntitiesKey = "DynamicTools:AggregationBound:MaxEntities";
+
+    /// <summary>Configuration key of <see cref="AggregationBoundOptions.MaxGroups" />.</summary>
+    public const string MaxAggregationGroupsKey = "DynamicTools:AggregationBound:MaxGroups";
+
     /// <summary>
-    ///     Most entities an aggregation or grouping tool (<c>query_entities_aggregation</c>,
-    ///     <c>query_entities_grouping</c>, the aggregation subtypes of <c>execute_runtime_query</c>) may aggregate in one
-    ///     call (AB#10356). The engine still aggregates in memory over every matching entity document (until AB#8917), so
-    ///     the tools count the matching entities first and refuse the call above this limit. A value of 0 or less falls
-    ///     back to <see cref="GetEffectiveMaxQueryResultLimit" /> (1000).
+    ///     The bound of the aggregation and grouping tools (<c>query_entities_aggregation</c>,
+    ///     <c>query_entities_grouping</c>, the aggregation subtypes of <c>execute_runtime_query</c>; AB#11256). It is always
+    ///     enforced; there is no mode that switches it off.
+    /// </summary>
+    public AggregationBoundOptions AggregationBound { get; set; } = new();
+
+    /// <summary>
+    ///     Deprecated alias of <see cref="AggregationBoundOptions.MaxEntities" /> (AB#10356, AB#11256). A configured value
+    ///     keeps its meaning and applies while <see cref="AggregationBoundOptions.MaxEntities" /> is not set.
     /// </summary>
     public int MaxAggregationEntityCount { get; set; }
 
     /// <summary>
-    ///     The limit the aggregation tools enforce: <see cref="MaxAggregationEntityCount" />, or
-    ///     <see cref="GetEffectiveMaxQueryResultLimit" /> when it is 0 or less.
+    ///     Most entities one aggregation may load: <see cref="AggregationBoundOptions.MaxEntities" />, else the deprecated
+    ///     <see cref="MaxAggregationEntityCount" />, else <see cref="GetEffectiveMaxQueryResultLimit" /> (1000). Never
+    ///     unbounded: 0 or less counts as not set.
     /// </summary>
-    public int GetEffectiveMaxAggregationEntityCount() =>
-        MaxAggregationEntityCount > 0 ? MaxAggregationEntityCount : GetEffectiveMaxQueryResultLimit();
+    public int GetEffectiveMaxAggregationEntities() =>
+        AggregationBound.MaxEntities > 0 ? ClampToEngine(AggregationBound.MaxEntities)
+        : MaxAggregationEntityCount > 0 ? ClampToEngine(MaxAggregationEntityCount)
+        : GetEffectiveMaxQueryResultLimit();
+
+    /// <summary>
+    ///     Most groups one grouping may yield: <see cref="AggregationBoundOptions.MaxGroups" />, or
+    ///     <see cref="AggregationBoundOptions.DefaultMaxGroups" /> when it is 0 or less.
+    /// </summary>
+    public int GetEffectiveMaxAggregationGroups() =>
+        AggregationBound.MaxGroups > 0
+            ? ClampToEngine(AggregationBound.MaxGroups)
+            : AggregationBoundOptions.DefaultMaxGroups;
+
+    // The engine reads and counts up to the limit + 1, which must stay an int.
+    private static int ClampToEngine(int limit) => Math.Min(limit, int.MaxValue - 1);
 
     /// <summary>
     ///     Enable detailed error responses for debugging
@@ -160,6 +185,24 @@ public class DynamicToolOptions
     ///     Enable domain-specific tool categories
     /// </summary>
     public DomainToolOptions DomainTools { get; set; } = new();
+}
+
+/// <summary>
+///     Limits of the engine's <c>RuntimeAggregationBound</c> for the aggregation tools (AB#11256).
+/// </summary>
+public class AggregationBoundOptions
+{
+    /// <summary>Default of <see cref="MaxGroups" />, the same as <c>RuntimeQueryGuard:MaxGroups</c> of the asset repository.</summary>
+    public const int DefaultMaxGroups = 1000;
+
+    /// <summary>
+    ///     Most entities one aggregation may load; more is refused. 0 or less: not set, see
+    ///     <see cref="DynamicToolOptions.GetEffectiveMaxAggregationEntities" />.
+    /// </summary>
+    public int MaxEntities { get; set; }
+
+    /// <summary>Most groups one grouping may yield; more is refused. 0 or less: the default.</summary>
+    public int MaxGroups { get; set; } = DefaultMaxGroups;
 }
 
 /// <summary>

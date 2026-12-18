@@ -304,41 +304,6 @@ public class RuntimeQueryPagingTests : TestBase
     }
 
     [Fact]
-    public async Task ExecuteRuntimeQuery_AggregationSubtypes_OverMoreEntitiesThanTheLimit_AreRefused_OnlyACountRuns()
-    {
-        // AB#10356: the persisted aggregation and grouping subtypes count first, like the transient tools.
-        var aggregation = new RtAggregationRtQuery { QueryCkTypeId = RuntimeId };
-        aggregation.Columns.Add(new RtAggregationQueryColumnRecord
-        {
-            AttributePath = "Power", AggregationType = RtAggregationTypesEnum.Sum
-        });
-        var grouping = new RtGroupingAggregationRtQuery { QueryCkTypeId = RuntimeId, GroupingColumns = new AttributeStringValueList(["Name"]) };
-        grouping.Columns.Add(new RtAggregationQueryColumnRecord
-        {
-            AttributePath = "Power", AggregationType = RtAggregationTypesEnum.Sum
-        });
-        MockTenantRepository
-            .Setup(r => r.CountRtEntitiesByTypeAsync(It.IsAny<IOctoSession>(), It.IsAny<RtCkId<CkTypeId>>(),
-                It.IsAny<RtEntityQueryOptions>()))
-            .ReturnsAsync(1500);
-
-        foreach (RtPersistentQuery query in new RtPersistentQuery[] { aggregation, grouping })
-        {
-            MockTenantRepository
-                .Setup(r => r.GetRtEntityByRtIdAsync<RtPersistentQuery>(It.IsAny<IOctoSession>(),
-                    It.IsAny<OctoObjectId>()))
-                .ReturnsAsync(query);
-
-            var result = await RuntimeAggregationTools.ExecuteRuntimeQuery(MockServer.Object, QueryRtId);
-
-            result.IsSuccess.Should().BeFalse(query.GetType().Name);
-            result.ErrorMessage.Should().Contain("1500 entities").And.Contain(RuntimeId).And.Contain("limit of 1000");
-        }
-
-        _engineCalls.Should().Be(0, "no entity read without take runs");
-    }
-
-    [Fact]
     public async Task ExecuteRuntimeQuery_GroupingSubtype_PagesItsGroups()
     {
         // AB#10356: the groups of a persisted grouping use the take/skip of the tool.
