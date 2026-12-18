@@ -378,6 +378,14 @@ try
                     "the default of {Default} applies", dynamicToolOptions.MaxAssociationTreeNodes,
             DynamicToolOptions.MaxAssociationTreeNodesCeiling, DynamicToolOptions.DefaultMaxAssociationTreeNodes);
     }
+    logger.Info("- Runtime aggregation bound: at most {Entities} entities, {Groups} groups",
+        dynamicToolOptions.GetEffectiveMaxAggregationEntities(), dynamicToolOptions.GetEffectiveMaxAggregationGroups());
+    if (dynamicToolOptions.MaxAggregationEntityCount > 0)
+    {
+        logger.Warn("DynamicTools:MaxAggregationEntityCount is deprecated; use {Setting}. Configured {Configured}, " +
+                    "effective {Effective}", DynamicToolOptions.MaxAggregationEntitiesKey,
+            dynamicToolOptions.MaxAggregationEntityCount, dynamicToolOptions.GetEffectiveMaxAggregationEntities());
+    }
     logger.Info("- Preload models: {Models}", string.Join(", ", dynamicToolOptions.PreloadModels));
 
     app.MapControllerRoute(

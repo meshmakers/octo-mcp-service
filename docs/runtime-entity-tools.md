@@ -149,18 +149,33 @@ The family-2/3 tools read the engine directly, so the asset-repo API guard again
   `childrenNotLoaded: true` and one `QueryPaging.ToNotLoadedChildInfo` block per target type (`nextSkip` 0 and the
   `navigate_associations` call), the response `truncated: true`, `nodeBudget`, `nodeCount` and a `truncationHint`. Tests:
   `Tools/AssociationTreeChildPagingTests`.
-- **Aggregation and grouping** (AB#10356): the engine still aggregates in memory over every matching entity document
-  (`SingleOriginRtQuery.CalculateAggregations`) and needs `skip`/`take` = null (AB#4562), so paging is no bound there.
-  Until AB#8917 pushes the aggregation into MongoDB, `query_entities_aggregation`, `query_entities_grouping` and the
-  aggregation subtypes of `execute_runtime_query` first call `ITenantRepository.CountRtEntitiesByTypeAsync` with the
-  same `RtEntityQueryOptions` in the caller's session (one query construction with the item query, AB#8895; no document
-  loaded) and refuse above `DynamicTools:MaxAggregationEntityCount` (0 = the effective `MaxQueryResultLimit`, 1000):
-  `The filter matches <n> entities of CK type '<type>', more than the aggregation limit of <limit> ...`. For the
-  transient tools (`RunQuery`) the Hidden and Secret checks run before the count; for the persisted subtypes of
-  `execute_runtime_query` only the Hidden check runs before the count, the Secret check of the columns and group-by
-  paths runs in the engine when the aggregation is added (no value is returned either way). The groups are paged in memory (`QueryPaging.Apply`, engine order) with the
-  `paging` block; the scalar aggregation returns one row and no paging block. The pre-count goes once AB#8917 is
-  merged (that acceptance criterion moved to AB#8917). Tests: `Tools/RuntimeAggregationLimitTests`.
+- **Aggregation and grouping** (AB#11256): the engine aggregates in memory over every matching entity document and needs
+  `skip`/`take` = null (AB#4562), so paging is no bound there. `query_entities_aggregation`, `query_entities_grouping`
+  and the aggregation subtypes of `execute_runtime_query` therefore read only through
+  `Services/RuntimeAggregationReader.ReadAsync`, which runs the query inside a `RuntimeAggregationBound` scope of the
+  engine, the same bound the asset repository sets per GraphQL request. There is no separate count query: the engine
+  loads at most the entity limit + 1 documents (after the caller's filters and data permissions) and refuses before it
+  computes anything.
+  - **Always enforced**: the bound has no Off or Warn mode here, unlike `RuntimeQueryGuard:Mode` of the asset repository.
+  - **Limits**: `DynamicTools:AggregationBound:MaxEntities` (not set: the deprecated alias
+    `DynamicTools:MaxAggregationEntityCount`, then the effective `MaxQueryResultLimit`, 1000) and
+    `DynamicTools:AggregationBound:MaxGroups` (default 1000). 0 or less counts as not set, never as unbounded.
+  - **Error**: `ErrorMessage` starts with `ASSET1009` (the code of the GraphQL API) and `aggregationLimit` carries `code`,
+    `ckTypeId`, `limitKind` (`Entities` or `Groups`), `limit`, `foundAtLeast` (a lower bound: the engine stops at the
+    limit + 1) and `setting`.
+  - **Scope**: the bound is an `AsyncLocal` set inside `ReadAsync`; it ends with the call, and parallel calls do not see
+    each other's.
+  - For the transient tools (`RunQuery`) the Hidden and Secret checks run before the engine call; for the persisted
+    subtypes only the Hidden check does, the Secret check of the columns and group-by paths runs in the engine when the
+    aggregation is added (no value is returned either way). The groups are paged in memory (`QueryPaging.Apply`, engine
+    order) with the `paging` block; the scalar aggregation returns one row and no paging block.
+  - **Callers without a scope**: the engine has no default of its own. An engine-direct aggregation without a scope is
+    bounded by the host's runtime read guard (`AddRuntimeReadGuard`) when there is one, else **not bounded**. This
+    service registers no read guard, so a new tool that aggregates must use `RuntimeAggregationReader`; calling
+    `GetRtEntitiesByTypeAsync` with an aggregation directly is unbounded. Outside this service the mesh adapter's
+    `GetQueryById` node aggregates engine-direct under its read guard: with the guard's defaults (`Mode` Warn,
+    `MaxResultTake` not set) the entities it loads are not bounded and too many groups are only reported.
+  - Tests: `Tools/RuntimeAggregationLimitTests`.
 - A new tool that returns runtime entities must use `QueryPaging` and append `RuntimeEntityCrudTools.PagingDescription`
   (or an equivalent sentence) to its description. Tests: `Tools/RuntimeQueryPagingTests` (one theory per rule over all
   five tools).

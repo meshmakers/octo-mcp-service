@@ -421,9 +421,10 @@ public class RuntimeEntityAccessGuardTests : TestBase
         result.IsSuccess.Should().BeFalse();
         result.ErrorMessage.Should().StartWith(AttributeAccessGuard.NotQueryableCode).And.Contain("group-by");
         VerifyNoSessionOpened();
-        // AB#10356: the Hidden check runs before the pre-count; the count is no oracle either.
-        MockTenantRepository.Verify(r => r.CountRtEntitiesByTypeAsync(It.IsAny<IOctoSession>(),
-            It.IsAny<RtCkId<CkTypeId>>(), It.IsAny<RtEntityQueryOptions>()), Times.Never);
+        // The Hidden check runs before any engine query; a refusal of the aggregation bound is no oracle either.
+        MockTenantRepository.Verify(r => r.GetRtEntitiesByTypeAsync(It.IsAny<IOctoSession>(),
+            It.IsAny<RtCkId<CkTypeId>>(), It.IsAny<RtEntityQueryOptions>(), It.IsAny<int?>(), It.IsAny<int?>()),
+            Times.Never);
     }
 
     [Fact]
