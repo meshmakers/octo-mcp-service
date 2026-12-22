@@ -105,6 +105,22 @@ public sealed class AgentPipelineSchemaCheckTests
         _calls.Should().BeEmpty();
     }
 
+    [Theory]
+    [MemberData(nameof(AgentRuntimeModelGrantTests.ModelsBeyondTheLimits), MemberType = typeof(AgentRuntimeModelGrantTests))]
+    public async Task RuntimeModelBeyondTheLimits_IsRefused(string content, string expected)
+    {
+        foreach (var text in new[] { content, "\uFEFF" + content })
+        {
+            var refusal = await AgentPipelineSchemaCheck.FindRefusalAsync("import_runtime_model",
+                new Dictionary<string, JsonElement> { ["content"] = JsonSerializer.SerializeToElement(text) },
+                AgentRuntimeModelCheck.ReaderFor(Engine), Validate);
+
+            refusal.Should().Contain("cannot be read").And.Contain(expected);
+        }
+
+        _calls.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task UnreadableRuntimeModel_IsRefused()
     {

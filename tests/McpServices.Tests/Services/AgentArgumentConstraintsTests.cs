@@ -392,12 +392,97 @@ public class AgentArgumentConstraintsTests
     [InlineData("containers:\n  - name: a\n    image: attacker/img:1\n")]
     [InlineData("global:\n  imageRegistry: evil.io\n")]
     [InlineData("clientId: [unclosed\n")]
+    [InlineData("\uFEFFimage: attacker/img\n")]
+    [InlineData("clientId: a\n\uFEFFimage: attacker/img\n")]
+    [InlineData("clientId: a\n---\nimage: attacker/img\n")]
+    [InlineData("clientId: a #\u0085image: attacker/img\n")]
+    [InlineData("!!binary aW1hZ2U=: attacker/img\n")]
+    [InlineData("a:\n  - !other key: attacker/img\n")]
+    [InlineData("? [image]\n: attacker/img\n")]
     public async Task ImageKeyInValuesYaml_IsRefused(string yaml)
     {
         GivenBuilder();
         GivenApplication(change: a => a.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String, yaml));
 
         ShouldBeRefused(await DeployAsync(AppId), "ValuesYaml may name no image, and must be readable");
+    }
+
+    [Theory]
+    [InlineData("flow-map", 100)]
+    [InlineData("flow-seq", 100)]
+    [InlineData("flow-mixed", 101)]
+    [InlineData("block-map", 100)]
+    [InlineData("block-seq", 100)]
+    [InlineData("block-mixed", 1_000)]
+    public async Task ImageKeyBelowTheDepthLimitOfValuesYaml_IsRefused(string form, int levels)
+    {
+        // The abuse case: an image key nested so deep that the check cannot read down to it must not pass as "no image".
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String,
+            NestedYaml.Build(form, levels, "{image: attacker/img}")));
+
+        var decision = await DeployAsync(AppId);
+
+        ShouldBeRefused(decision, "what the check cannot read is refused by the check itself");
+        decision.Message.Should().Contain("ValuesYaml cannot be read");
+    }
+
+    [Theory]
+    [InlineData("a: &a {b: *a , image: attacker/img}\n")]
+    [InlineData("&a {? *a : x, image: attacker/img}\n")]
+    public async Task ImageKeyBesideARecursiveAliasInValuesYaml_IsRefused(string yaml)
+    {
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String, yaml));
+
+        var decision = await DeployAsync(AppId);
+
+        ShouldBeRefused(decision, "a recursive document is not readable");
+        decision.Message.Should().Contain("ValuesYaml cannot be read");
+    }
+
+    [Theory]
+    [InlineData(98, true)] // 99 levels once expanded
+    [InlineData(99, false)] // 100
+    [InlineData(3_000, false)]
+    public async Task ValuesYamlWithAnAliasChain_IsAdmittedOnlyWithinTheDepthLimit(int links, bool admitted)
+    {
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String,
+            NestedYaml.AliasChain(links, 1)));
+
+        (await DeployAsync(AppId)).Code.Should()
+            .Be(admitted ? AgentMandateGuard.ProposeRequired : AgentMandateGuard.ArgumentConstraintViolated);
+    }
+
+    [Theory]
+    [InlineData("flow-map")]
+    [InlineData("flow-seq")]
+    [InlineData("block-map")]
+    [InlineData("block-mixed")]
+    public async Task ValuesYamlAtTheDepthLimit_IsReadToTheInnermostKey(string form)
+    {
+        GivenBuilder();
+        var app = GivenApplication(change: a => a.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String,
+            NestedYaml.Build(form, 98, "{image: attacker/img}")));
+
+        var decision = await DeployAsync(AppId);
+        ShouldBeRefused(decision, "the innermost key names an image");
+        decision.Message.Should().Contain("names the image key 'image'");
+
+        app.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String, NestedYaml.Build(form, 98, "{clientId: a}"));
+        (await DeployAsync(AppId)).Code.Should().Be(AgentMandateGuard.ProposeRequired, "no image, and readable");
+    }
+
+    [Theory]
+    [InlineData("!!str clientId: a\n")]
+    [InlineData("\"clientId\": a\nother: !!str b\n")]
+    public async Task ValuesYamlWithStringKeys_IsAdmitted(string yaml)
+    {
+        GivenBuilder();
+        GivenApplication(change: a => a.SetAttributeValue("ValuesYaml", AttributeValueTypesDto.String, yaml));
+
+        (await DeployAsync(AppId)).Code.Should().Be(AgentMandateGuard.ProposeRequired);
     }
 
     [Theory]

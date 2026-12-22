@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
 namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
@@ -12,7 +11,8 @@ namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
 ///     The control that closes the write is that the pipeline's service account cannot write System.Communication types
 ///     (AB#10274 criterion A). Refused, fail closed:
 ///     <list type="bullet">
-///         <item>a definition that does not parse, nests deeper than <see cref="MaxDepth" /> or is empty;</item>
+///         <item>a definition that does not parse, exceeds a limit of <see cref="BoundedYamlLoader" />, nests deeper than
+///         <see cref="MaxDepth" /> or is empty;</item>
 ///         <item>a node type of <see cref="ForbiddenNodes" /> (deploys pipelines, runs code or MCP tools, reveals secrets,
 ///         provisions tenants), with or without <c>@version</c>, any casing;</item>
 ///         <item>any key or value that names the System.Communication model (<c>System.Communication/…</c> or
@@ -60,15 +60,10 @@ internal static partial class PipelineNodeHeuristic
             return $"{Prefix}: it is empty";
         }
 
-        var stream = new YamlStream();
-        try
+        var (stream, unreadable) = BoundedYamlLoader.Load(definition);
+        if (stream == null)
         {
-            using var reader = new StringReader(definition);
-            stream.Load(reader);
-        }
-        catch (YamlException)
-        {
-            return $"{Prefix}: it cannot be read as YAML or JSON";
+            return $"{Prefix}: {unreadable?.TrimEnd('.')}";
         }
 
         if (stream.Documents.Count == 0)

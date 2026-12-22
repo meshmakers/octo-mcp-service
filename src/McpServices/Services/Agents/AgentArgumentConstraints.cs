@@ -6,7 +6,6 @@ using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
-using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
 namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
@@ -80,6 +79,8 @@ internal static class AgentArgumentConstraints
     {
         "image", "images", "imageRegistry", "privateRegistry", "registry", "repository", "tag", "digest"
     };
+
+    private const string StringTag = "tag:yaml.org,2002:str";
 
     private static readonly HashSet<string> TopLevelKeys = new(StringComparer.Ordinal)
     {
@@ -613,22 +614,21 @@ internal static class AgentArgumentConstraints
         return null;
     }
 
-    /// <summary>The first image key at any depth of a YAML document, or null; <paramref name="unreadable" /> on a parse error.</summary>
+    /// <summary>
+    ///     The first image key at any depth of a YAML document, or null. <paramref name="unreadable" /> is set when the
+    ///     document cannot be parsed, exceeds a limit of <see cref="BoundedYamlLoader" /> or has a key that is no plain text
+    ///     (a collection, or an explicit tag other than a string); the caller must refuse then.
+    /// </summary>
     internal static string? ImageKeyInYaml(string yaml, out bool unreadable)
     {
-        unreadable = false;
-        var stream = new YamlStream();
-        try
+        var (stream, _) = BoundedYamlLoader.Load(yaml);
+        unreadable = stream == null;
+        if (stream == null)
         {
-            using var reader = new StringReader(yaml);
-            stream.Load(reader);
-        }
-        catch (YamlException)
-        {
-            unreadable = true;
             return null;
         }
 
+        var keysReadable = true;
         foreach (var document in stream.Documents)
         {
             var key = Find(document.RootNode);
@@ -638,15 +638,18 @@ internal static class AgentArgumentConstraints
             }
         }
 
+        unreadable = !keysReadable;
         return null;
 
-        static string? Find(YamlNode node)
+        string? Find(YamlNode node)
         {
             switch (node)
             {
                 case YamlMappingNode mapping:
                     foreach (var (key, value) in mapping.Children)
                     {
+                        keysReadable &= key is YamlScalarNode &&
+                                        (key.Tag.IsEmpty || key.Tag.IsNonSpecific || key.Tag.Value == StringTag);
                         if (key is YamlScalarNode { Value: { } name } && ImageKeys.Contains(name))
                         {
                             return name;

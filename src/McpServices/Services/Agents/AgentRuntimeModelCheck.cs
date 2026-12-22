@@ -407,12 +407,21 @@ internal static class AgentRuntimeModelCheck
         return part;
     }
 
-    /// <summary>The reader of the service: the runtime engine's YAML or JSON serializer, as the import uses them.</summary>
+    /// <summary>
+    ///     The reader of the service: the runtime engine's YAML or JSON serializer, as the import uses them. YAML passes
+    ///     <see cref="BoundedYamlLoader.Check" /> first, so every caller of the reader has the same limits.
+    /// </summary>
     public static RuntimeModelReader ReaderFor(IServiceProvider? services) => async (content, format) =>
     {
         if (services == null)
         {
             return null;
+        }
+
+        if (format != "json")
+        {
+            var (text, refusal) = BoundedYamlLoader.Check(content);
+            content = text ?? throw new InvalidDataException(refusal?.TrimEnd('.'));
         }
 
         IRtSerializer serializer = format == "json"
