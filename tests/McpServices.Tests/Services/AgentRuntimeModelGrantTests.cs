@@ -448,6 +448,96 @@ public class AgentRuntimeModelGrantTests
     public async Task DeployPipeline_WithAnUnreadableDefinition_IsRefused() =>
         ShouldBeRefused(await DeployAsync(MeshAdapter, "triggers: [ {"), "fail closed");
 
+    /// <summary>One document per limit of the YAML scan, with a part of the expected refusal.</summary>
+    public static TheoryData<string, string> ModelsBeyondTheLimits() => new()
+    {
+        { "a: &a [*a ]\n", "recursive" },
+        { "&a {? *a : x}\n", "recursive" },
+        { NestedYaml.Build("block-map", 100, "x"), "the limit is 99" },
+        { NestedYaml.Build("flow-seq", 50_000, "x"), "the limit is 99" },
+        { NestedYaml.AliasChain(99, 1), "the limit is 99" },
+        { NestedYaml.AliasBomb(), "the limit is 200000" }
+    };
+
+    [Theory]
+    [MemberData(nameof(ModelsBeyondTheLimits))]
+    public async Task Import_WithADocumentBeyondTheLimits_IsRefused(string content, string expected)
+    {
+        foreach (var text in new[] { content, "\uFEFF" + content })
+        {
+            var decision = await CheckAsync("import_runtime_model", McpRiskLevel.Medium, ImportArgs(text));
+
+            ShouldBeRefused(decision, "the limits are checked first");
+            decision.Message.Should().Contain(expected);
+        }
+    }
+
+    [Fact]
+    public async Task Import_WithADocumentAtTheDepthLimit_IsJudgedByItsContent()
+    {
+        var decision = await CheckAsync("import_runtime_model", McpRiskLevel.Medium,
+            ImportArgs(NestedYaml.AliasChain(98, 1))); // 99 levels once expanded
+
+        ShouldBeRefused(decision, "it is no runtime model");
+        decision.Message.Should().NotContain("the limit is");
+    }
+
+    [Fact]
+    public async Task Import_WithALeadingByteOrderMark_IsReadLikeWithout() =>
+        (await CheckAsync("import_runtime_model", McpRiskLevel.Medium, ImportArgs("\uFEFF" + Model()))).Code.Should()
+            .Be((await CheckAsync("import_runtime_model", McpRiskLevel.Medium, ImportArgs(Model()))).Code)
+            .And.NotBe(AgentMandateGuard.ArgumentConstraintViolated);
+
+    [Theory]
+    [InlineData("flow-map", 100)]
+    [InlineData("flow-seq", 100)]
+    [InlineData("block-map", 100)]
+    [InlineData("block-mixed", 1_000)]
+    public async Task DeployPipeline_WithAForbiddenNodeBelowTheDepthLimit_IsRefused(string form, int levels)
+    {
+        // Deeper than the YAML library reads: still a refusal of the check, not an unreadable mandate.
+        var decision = await DeployAsync(MeshAdapter, NestedYaml.Build(form, levels, "{type: ExecuteCSharp@1}"));
+
+        ShouldBeRefused(decision, "the heuristic refuses what it cannot read");
+        decision.Message.Should().Contain(PipelineNodeHeuristic.Prefix).And.Contain("the limit is 99");
+    }
+
+    [Theory]
+    [InlineData("\uFEFF\"x: 1\ntransformations:\n  - type: ExecuteCSharp@1\ny: z\"")]
+    [InlineData("\uFEFFtransformations: []\n")]
+    public async Task DeployPipeline_WithAByteOrderMark_IsRefused(string definition)
+    {
+        // The definition is read later with the mark still there, and then it can mean something else.
+        var decision = await DeployAsync(MeshAdapter, definition);
+
+        ShouldBeRefused(decision, "the check would judge another text than the later reader");
+        decision.Message.Should().Contain("byte order mark");
+    }
+
+    [Theory]
+    [InlineData("a: &a [*a ]\n")]
+    [InlineData("&a {? *a : x}\n")]
+    public void Heuristic_RefusesARecursiveAlias(string definition) =>
+        PipelineNodeHeuristic.FindRefusal(definition).Should().StartWith(PipelineNodeHeuristic.Prefix)
+            .And.Contain("recursive");
+
+    [Theory]
+    [InlineData(98, true)] // 99 levels once expanded
+    [InlineData(99, false)] // 100
+    public void Heuristic_CountsAnAliasChainExpanded(int links, bool admitted)
+    {
+        var refusal = PipelineNodeHeuristic.FindRefusal(NestedYaml.AliasChain(links, 1));
+
+        if (admitted)
+        {
+            refusal.Should().BeNull();
+        }
+        else
+        {
+            refusal.Should().Contain("the limit is 99");
+        }
+    }
+
     [Fact]
     public void Heuristic_FollowsAnAliasOnce_AndRefusesDeepNesting()
     {

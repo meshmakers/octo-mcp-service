@@ -574,8 +574,9 @@ public sealed class PipelineTools
         "pointers + node count. Use this BEFORE deploy_pipeline so the agent can iterate " +
         "on the definition without leaving a half-deployed pipeline behind on validation " +
         "failure. Read-only — never touches the adapter's deployed state. A definition above the size limits " +
-        "(1,000,000 characters, 2,000 nodes, node lists nested 32 levels, 200,000 YAML nodes after aliases) is " +
-        "refused with ErrorCode PIPELINE_DEFINITION_LIMIT_EXCEEDED instead of being evaluated. Errors holds at most " +
+        "(1,000,000 characters, 2,000 nodes, node lists nested 32 levels, 99 nested mappings and sequences and " +
+        "200,000 YAML nodes after aliases) is refused with ErrorCode PIPELINE_DEFINITION_LIMIT_EXCEEDED instead of " +
+        "being evaluated. Errors holds at most " +
         "50 entries; TotalErrorCount has the full count and ErrorsTruncated is true when entries were left out. " +
         "Warnings (never errors, the definition stays valid) name GetRtEntitiesByType@1 and GetQueryById@1 nodes " +
         "without take, with a negative take or with a take above 1000 (code RUNTIME_READ_WITHOUT_TAKE): the mesh " +

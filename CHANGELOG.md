@@ -63,6 +63,10 @@
 
 ### Fixed
 
+- AB#11700: one set of YAML limits, checked before a document is loaded, with every YamlDotNet version: 99 nested
+  mappings and sequences (was 256) and 200,000 nodes with aliases expanded, no recursive or forward alias. It applies to
+  `validate_pipeline_definition`, to the agent mandate checks (`forbidImageValues`, `pipelineNodes`, `runtimeModel`; a
+  refusal is `ArgumentConstraintViolated`) and to the pipeline schema check of an `import_runtime_model` proposal.
 - AB#11293: `knowledge_adopt_platform_updates` keeps working for the AI service's platform update pass when the default
   reader rule is in Enforce. For the trusted pair only (the AI service client's own token of the system tenant, no
   actor) the adopt reads on a read-only system session (scan, links, guard fingerprints, re-read); the page write stays

@@ -27,11 +27,12 @@ internal static class PipelineDefinitionLimits
     public const long MaxExpandedYamlNodes = 200_000;
 
     /// <summary>
-    ///     Maximum nesting depth of the YAML (or JSON) document, the depth the YAML-to-JSON converter accepts. The
-    ///     YAML loader builds its node tree recursively before the converter checks the depth, so a deeper document
-    ///     would overflow the stack (an uncatchable crash) instead of being refused.
+    ///     Maximum nesting depth of the YAML (or JSON) document: the mappings and sequences around a value, the root
+    ///     collection included, the value itself not, with every alias expanded where it stands. YamlDotNet loads at most
+    ///     100 nested nodes and counts the innermost value, so 99 collections is the deepest document it reads whatever
+    ///     stands innermost. Checked here first, so the caller gets this limit and not an exception of the library.
     /// </summary>
-    public const int MaxDocumentDepth = 256;
+    public const int MaxDocumentDepth = 99;
 
     /// <summary>Maximum number of pipeline nodes (triggers, transformations and nested node lists).</summary>
     public const int MaxPipelineNodes = 2_000;
@@ -83,25 +84,27 @@ internal static class PipelineDefinitionLimits
     /// <summary>
     ///     Scans <paramref name="text" /> as a YAML token stream and counts its nodes (scalars, sequences, mappings) as
     ///     the conversion to JSON would produce them, with every alias expanded to the size of its anchored node.
-    ///     Fails closed: stops with a refusal once the count exceeds <paramref name="maxNodes" />, the nesting exceeds
-    ///     <paramref name="maxDepth" />, or an alias names an anchor that is not complete yet (still open, i.e.
-    ///     recursive, or not defined before the alias): the loader would resolve both into a cycle or a forward
-    ///     reference the converter expands without bound. Text that stops tokenizing ends the scan without a refusal.
+    ///     Fails closed: stops with a refusal once the count exceeds <paramref name="maxNodes" />, the nesting (every
+    ///     alias expanded where it stands) exceeds <paramref name="maxDepth" />, or an alias names an anchor that is not
+    ///     complete yet (still open, i.e. recursive, or not defined before the alias): the loader would resolve both into
+    ///     a cycle or a forward reference the converter expands without bound. Text that stops tokenizing ends the scan without a refusal.
     /// </summary>
     internal static (long Expanded, string? Refusal) ScanYaml(string text, long maxNodes, int maxDepth)
     {
         var parser = new Parser(new StringReader(text));
-        var anchorSizes = new Dictionary<string, long>(StringComparer.Ordinal);
-        var open = new Stack<(string? Anchor, long Size)>();
+        // Per completed anchor its expanded size (nodes) and height (nested collections; a scalar has height 0).
+        var anchors = new Dictionary<string, (long Size, int Height)>(StringComparer.Ordinal);
+        var open = new Stack<OpenCollection>();
         long total = 0;
+        var tooDeep = $"The definition nests mappings and sequences more than {maxDepth} levels deep (aliases " +
+                      $"expanded); the limit is {maxDepth}.";
 
-        void Add(long size)
+        void AddToParent(long size, int height)
         {
-            total += size;
-            if (open.Count > 0)
+            if (open.TryPeek(out var parent))
             {
-                var (anchor, current) = open.Pop();
-                open.Push((anchor, current + size));
+                parent.Size += size;
+                parent.ChildHeight = Math.Max(parent.ChildHeight, height);
             }
         }
 
@@ -111,11 +114,16 @@ internal static class PipelineDefinitionLimits
             {
                 switch (parser.Current)
                 {
+                    case DocumentStart:
+                        // Anchors are scoped to their document.
+                        anchors.Clear();
+                        break;
                     case Scalar scalar:
-                        Add(1);
+                        total++;
+                        AddToParent(1, 0);
                         if (!scalar.Anchor.IsEmpty)
                         {
-                            anchorSizes[scalar.Anchor.Value] = 1;
+                            anchors[scalar.Anchor.Value] = (1, 0);
                         }
 
                         break;
@@ -125,42 +133,45 @@ internal static class PipelineDefinitionLimits
                         {
                             // Redefining an anchor makes later aliases refer to the new node; until it is complete
                             // an alias to it is recursive.
-                            anchorSizes.Remove(anchor.Value);
+                            anchors.Remove(anchor.Value);
                         }
 
-                        open.Push((anchor.IsEmpty ? null : anchor.Value, 1));
+                        open.Push(new OpenCollection(anchor.IsEmpty ? null : anchor.Value));
                         if (open.Count > maxDepth)
                         {
-                            return (total, $"The definition nests more than {maxDepth} levels deep; the limit is " +
-                                           $"{maxDepth}.");
+                            return (total, tooDeep);
                         }
 
                         break;
                     case SequenceEnd or MappingEnd when open.Count > 0:
                     {
-                        var (anchor, size) = open.Pop();
-                        if (anchor != null)
+                        var completed = open.Pop();
+                        var height = completed.ChildHeight + 1;
+                        if (completed.Anchor != null)
                         {
-                            anchorSizes[anchor] = size;
+                            anchors[completed.Anchor] = (completed.Size, height);
                         }
 
-                        if (open.Count > 0)
-                        {
-                            var (parentAnchor, parentSize) = open.Pop();
-                            open.Push((parentAnchor, parentSize + size));
-                        }
-
+                        AddToParent(completed.Size, height);
                         break;
                     }
                     case AnchorAlias alias:
-                        if (!anchorSizes.TryGetValue(alias.Value.Value, out var aliasSize))
+                        if (!anchors.TryGetValue(alias.Value.Value, out var anchored))
                         {
                             return (total, $"The alias *{alias.Value.Value} refers to an anchor that is not defined " +
                                            "before it or that contains the alias itself; recursive and forward " +
                                            "aliases are not accepted.");
                         }
 
-                        Add(aliasSize);
+                        // An alias nests its anchored node where it stands: a chain of aliases reaches a depth no
+                        // part of the text has.
+                        if (open.Count + anchored.Height > maxDepth)
+                        {
+                            return (total, tooDeep);
+                        }
+
+                        total += anchored.Size;
+                        AddToParent(anchored.Size, anchored.Height);
                         break;
                 }
 
@@ -172,9 +183,10 @@ internal static class PipelineDefinitionLimits
                 }
             }
         }
-        catch (YamlException)
+        catch (Exception ex) when (ex is YamlException or InvalidOperationException or ArgumentException)
         {
-            // Not well-formed from here on: the parser refuses it at the same position and reads no further.
+            // Not well-formed from here on: the parser refuses it at the same position and reads no further, with its
+            // own or a framework exception.
         }
 
         return (total, null);
@@ -246,6 +258,18 @@ internal static class PipelineDefinitionLimits
         }
 
         return (count, deepest);
+    }
+
+    /// <summary>A sequence or mapping of the scan that has not ended yet.</summary>
+    private sealed class OpenCollection(string? anchor)
+    {
+        public string? Anchor { get; } = anchor;
+
+        /// <summary>Nodes so far, the collection itself included, aliases expanded.</summary>
+        public long Size { get; set; } = 1;
+
+        /// <summary>Height of its highest child so far.</summary>
+        public int ChildHeight { get; set; }
     }
 
     // Every property whose name matches case-insensitively: JSON and the YAML converter keep "Transformations" and

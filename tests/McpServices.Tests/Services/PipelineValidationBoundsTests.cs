@@ -279,6 +279,27 @@ public class PipelineValidationBoundsTests : ToolTestBase
         AssertRefused(result, PipelineDefinitionLimits.MaxDocumentDepth.ToString());
     }
 
+    [Theory]
+    [InlineData("flow-map")]
+    [InlineData("flow-seq")]
+    [InlineData("flow-mixed")]
+    [InlineData("block-map")]
+    [InlineData("block-seq")]
+    [InlineData("block-mixed")]
+    public async Task ValidatePipelineDefinition_DocumentDepth_IsDecidedByTheOwnLimit(string form)
+    {
+        GivenSchema("{}");
+
+        var atLimit = await PipelineTools.ValidatePipelineDefinition(MockServer.Object, AdapterId,
+            NestedYaml.Build(form, PipelineDefinitionLimits.MaxDocumentDepth, "x"));
+        var above = await PipelineTools.ValidatePipelineDefinition(MockServer.Object, AdapterId,
+            NestedYaml.Build(form, PipelineDefinitionLimits.MaxDocumentDepth + 1, "x"));
+
+        atLimit.ErrorCode.Should().BeNull(atLimit.Message);
+        atLimit.Errors.Should().NotContain(e => e.Message.Contains("depth", StringComparison.OrdinalIgnoreCase));
+        AssertRefused(above, $"the limit is {PipelineDefinitionLimits.MaxDocumentDepth}");
+    }
+
     [Fact]
     public void MeasureNodes_FollowsEveryCaseVariantOfAContainer()
     {
@@ -385,8 +406,8 @@ public class PipelineValidationBoundsTests : ToolTestBase
                "JsonNode":{"type":"object","properties":{"parent":{"oneOf":[{"type":"null"},{"$ref":"#/$defs/JsonNode"}]}}}}}
             """;
         GivenSchema(schemaJson);
-        // root mapping, transformations sequence, node mapping, body: 4 levels before the parent chain
-        var levels = PipelineDefinitionLimits.MaxDocumentDepth - 5;
+        // root mapping, transformations sequence, node mapping: 3 levels around the parent chain, which fills the rest
+        var levels = PipelineDefinitionLimits.MaxDocumentDepth - 3;
         var json = "{\"transformations\":[{\"type\":\"FromPolling@1\",\"body\":" +
                    string.Concat(Enumerable.Repeat("{\"parent\":", levels)) + "null" + new string('}', levels) + "}]}";
 
