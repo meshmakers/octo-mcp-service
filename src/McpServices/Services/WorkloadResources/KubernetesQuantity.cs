@@ -63,7 +63,7 @@ internal static partial class KubernetesQuantity
                     return false;
                 }
 
-                value = number * (decimal)Math.Pow(10, exponent);
+                value = ScaleByPowerOfTen(number, exponent);
                 return true;
             }
 
@@ -79,6 +79,21 @@ internal static partial class KubernetesQuantity
         {
             return false;
         }
+    }
+
+    /// <summary>
+    ///     Scales <paramref name="number" /> by 10^<paramref name="exponent" /> in exact decimal arithmetic (a
+    ///     <c>(decimal)double</c> power of ten is not exact for negative exponents on .NET 11).
+    /// </summary>
+    private static decimal ScaleByPowerOfTen(decimal number, int exponent)
+    {
+        var power = 1m;
+        for (var i = 0; i < Math.Abs(exponent); i++)
+        {
+            power *= 10m;
+        }
+
+        return exponent >= 0 ? number * power : number / power;
     }
 
     [GeneratedRegex(@"^(?<number>[0-9]+(\.[0-9]*)?|\.[0-9]+)(?<suffix>Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E|[eE][+-]?[0-9]+)?$",

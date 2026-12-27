@@ -39,6 +39,24 @@ public sealed class WorkloadResourceSettingsTests
     [InlineData(null)]
     public void Quantity_Rejects(string? text) => Assert.False(KubernetesQuantity.TryParse(text, out _));
 
+    [Theory]
+    [InlineData("1e-3", "0.001")]
+    [InlineData("100e-3", "0.1")]
+    [InlineData("5e-9", "0.000000005")]
+    [InlineData("2e3", "2000")]
+    public void NegativeAndPositiveExponents_ParseExactly(string text, string expected)
+    {
+        Assert.True(KubernetesQuantity.TryParse(text, out var value));
+        Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture), value);
+    }
+
+    [Fact]
+    public void CpuRequestInExponentForm_EqualToLimit_IsAccepted()
+    {
+        Assert.Empty(new WorkloadResourceSettings("100e-3", "100m", null, null).Validate());
+        Assert.Empty(new WorkloadResourceSettings("1e-3", "1m", null, null).Validate());
+    }
+
     [Fact]
     public void InvalidQuantity_IsNamedWithAttributeAndValue()
     {

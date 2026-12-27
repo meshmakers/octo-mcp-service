@@ -173,7 +173,7 @@ no `enable_*` call; `GET {tenant}/v1/files/capabilities` reports `available:fals
 
 `import_ck_model` and `import_runtime_model` are NOT JSON-only — confirmed accepted formats:
 
-- **Single compiled YAML** from the CK MSBuild output at `bin/<config>/net10.0/octo-ck-libraries/<Project>/out/ck-<name>-<major>.yaml`. Easiest path after a `dotnet build`.
+- **Single compiled YAML** from the CK MSBuild output at `bin/<config>/net11.0/octo-ck-libraries/<Project>/out/ck-<name>-<major>.yaml`. Easiest path after a `dotnet build`.
 - **Single compiled JSON** in the same shape as files under `~/.octo/local-catalog/ck-models/v2/<letter>/<Model>/<major>/ck-<name>-<version>.json`.
 - **Zip of a compiled model** (the first `.json`, else the first `.yaml` entry is read as the compiled model).
 - **Zip of the source `ConstructionKit/` folder** (a zip that holds `ckModel.yaml`, which decides it): the asset repository's
