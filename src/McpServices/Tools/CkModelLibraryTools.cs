@@ -214,7 +214,7 @@ public sealed class CkModelLibraryTools
     [Description(
         "Get the merged library status for the tenant: installed CK models with their catalog availability and " +
         "update flags. failedIndexCount and missingIndexCount say how many indexes the installed model declares that " +
-        "failed or are missing in the database (get_ck_index_states lists them); null or absent means NOT KNOWN, never " +
+        "failed or are missing in the database (get_ck_index_states lists them); null means NOT KNOWN, never " +
         "none. They change neither modelState nor needsAction. Equivalent to octo-cli LibraryStatus.")]
     public static async Task<CkLibraryStatusResponse> GetLibraryStatus(
         McpServer server,
@@ -275,7 +275,7 @@ public sealed class CkModelLibraryTools
         "failed (with errorText), missing, unknown (the indexes of a collection could not be read), noCollection (no " +
         "collection stores the type yet). By default only failed, missing and unknown ones are listed. The indexes are " +
         "fine only when failedCount and missingCount are 0 AND allCollectionsRead is true. Errors carry ErrorCode " +
-        "NoTypeEvaluated (misspelled name, a name with a version, or a model that is not Available: nothing was " +
+        "NoTypeEvaluated (misspelled name, a model name with a version, or a model that is not Available: nothing was " +
         "checked) or CkIndexStatesUnsupported (the asset service is too old). Repair: clean duplicates for a failed " +
         "unique index, then import a NEW version of the CK model; importing the installed version again builds no index. " +
         "Read-only. Equivalent to octo-cli GetIndexStates.")]
@@ -283,7 +283,7 @@ public sealed class CkModelLibraryTools
         McpServer server,
         [Description("Only types of this model, name without version, case-sensitive, e.g. Energy.")]
         string? modelName = null,
-        [Description("Only this type, without versions, e.g. Energy/MeteringPoint.")] string? ckTypeId = null,
+        [Description("Only this type, without the model version, e.g. Energy/MeteringPoint.")] string? ckTypeId = null,
         [Description("List every declared index, also the applied ones.")] bool includeAll = false,
         [Description("Listed indexes to skip (paging).")] int skip = 0,
         [Description("Page size (default 100, max 1000).")] int take = 100,
@@ -315,8 +315,8 @@ public sealed class CkModelLibraryTools
                     IsSuccess = false,
                     TenantId = ctx.TenantId,
                     ErrorCode = NoTypeEvaluated,
-                    ErrorMessage = "No type was checked: no type of an Available model matches. Names are case-sensitive " +
-                                   "and carry no version; get_ck_library_status shows the state of the models."
+                    ErrorMessage = "No type was checked: no type of an Available model matches. Names are case-sensitive, " +
+                                   "and a model name carries no version; get_ck_library_status shows the state of the models."
                 };
             }
 

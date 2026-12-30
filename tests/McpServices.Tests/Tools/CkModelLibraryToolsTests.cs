@@ -1,8 +1,10 @@
 using System.Net;
+using System.Text.Json;
 using FluentAssertions;
 using Meshmakers.Octo.Backend.McpServices.Tools;
 using Meshmakers.Octo.Sdk.ServiceClient;
 using Meshmakers.Octo.Sdk.ServiceClient.AssetRepositoryServices.CkModelCatalog;
+using ModelContextProtocol;
 using Moq;
 using Xunit;
 
@@ -190,6 +192,24 @@ public class CkModelLibraryToolsTests : ToolTestBase
         var result = await CkModelLibraryTools.GetLibraryStatus(MockServer.Object);
 
         result.Message.Should().Contain("2 with failed or missing indexes").And.Contain("The indexes of 1 model(s) are not (all) known");
+    }
+
+    /// <summary>The MCP serializer leaves out nulls; a counter that is not known must still be in the answer.</summary>
+    [Fact]
+    public async Task GetLibraryStatus_WritesAnUnknownIndexCountAsNull()
+    {
+        MockAssetClient.Setup(c => c.GetLibraryStatusAsync(DefaultTenantId))
+            .ReturnsAsync(new CkModelLibraryStatusResponseDto
+            {
+                Items = [new CkModelLibraryStatusItemDto { Name = "M", FailedIndexCount = 1, MissingIndexCount = null }]
+            });
+
+        var result = await CkModelLibraryTools.GetLibraryStatus(MockServer.Object);
+
+        var item = JsonSerializer.SerializeToElement(result, McpJsonUtilities.DefaultOptions)
+            .GetProperty("status").GetProperty("items")[0];
+        item.GetProperty("failedIndexCount").GetInt32().Should().Be(1);
+        item.GetProperty("missingIndexCount").ValueKind.Should().Be(JsonValueKind.Null);
     }
 
     private static CkIndexStatesResponseDto IndexStates()
