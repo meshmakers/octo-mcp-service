@@ -4,6 +4,12 @@
 
 ### Added
 
+- AB#5373: `get_ck_index_states(modelName?, ckTypeId?, includeAll?, skip?, take?)` lists the indexes the CK types of the
+  tenant declare that failed, are missing or have no known state, with the counts of the whole selection, as octo-cli
+  `GetIndexStates` does. `allCollectionsRead` is false when the indexes of a collection could not be read. Error codes
+  `NoTypeEvaluated` and `CkIndexStatesUnsupported` (older asset repository). Risk Low, in the agents' reading list.
+  `get_ck_library_status` returns `failedIndexCount` and `missingIndexCount` per model (null: not known) and names them in
+  its message.
 - AB#11118: `deploy_workload`, `undeploy_workload` and `update_workload_chart_version` handle an `AgentHostWorkload`
   (System.Communication 4.29.0) through its own CK method client; before, it was refused as no Adapter, AdapterPool or
   Application. The descriptions of `deploy_workload` and `undeploy_workload` name AgentHost (host client rotated on

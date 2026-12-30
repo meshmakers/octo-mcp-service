@@ -175,6 +175,167 @@ public class CkModelLibraryToolsTests : ToolTestBase
     }
 
     [Fact]
+    public async Task GetLibraryStatus_NamesIndexProblems_AndUnknownCounts_ButNotModelsThatAreNotAvailable()
+    {
+        static CkModelLibraryStatusItemDto Item(int? failed, int? missing, string state = "Available") => new()
+        {
+            Name = "M", InstalledVersion = "1.0.0", ModelState = state, FailedIndexCount = failed, MissingIndexCount = missing
+        };
+        MockAssetClient.Setup(c => c.GetLibraryStatusAsync(DefaultTenantId))
+            .ReturnsAsync(new CkModelLibraryStatusResponseDto
+            {
+                Items = [Item(1, 0), Item(0, 2), Item(0, 0), Item(null, null), Item(null, null, "ResolveFailed")]
+            });
+
+        var result = await CkModelLibraryTools.GetLibraryStatus(MockServer.Object);
+
+        result.Message.Should().Contain("2 with failed or missing indexes").And.Contain("The indexes of 1 model(s) are not (all) known");
+    }
+
+    private static CkIndexStatesResponseDto IndexStates()
+    {
+        static CkIndexStateItemDto Item(string type, string? state, int collections, params string?[] affected) => new()
+        {
+            CkModelId = "Demo-1.0.0", CkTypeId = type, IndexType = "unique", Fields = ["serial"], IsUnique = true,
+            State = state, CollectionCount = collections,
+            ErrorText = state == "failed" ? "E11000 duplicate key error" : null,
+            AffectedCollections = affected.Select((s, i) => new CkIndexStateCollectionDto { CollectionName = $"C{i}", State = s })
+                .ToList()
+        };
+        return new CkIndexStatesResponseDto
+        {
+            EvaluatedTypeCount = 5, FailedCount = 1, MissingCount = 1, UnknownCount = 1,
+            Items =
+            [
+                Item("Demo/A", "applied", 1), Item("Demo/F", "failed", 1, "failed"), Item("Demo/M", "missing", 1, "missing"),
+                Item("Demo/N", null, 0), Item("Demo/U", null, 1, (string?)null)
+            ]
+        };
+    }
+
+    private void GivenIndexStates(CkIndexStatesResponseDto states, string? modelName = null, string? ckTypeId = null) =>
+        MockAssetClient.Setup(c => c.GetIndexStatesAsync(DefaultTenantId, modelName, ckTypeId, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(states);
+
+    [Fact]
+    public async Task GetIndexStates_ListsFailedMissingAndUnknown_WithTheCountsOfTheWholeSelection()
+    {
+        GivenIndexStates(IndexStates(), "Demo", "Demo/F");
+
+        var result = await CkModelLibraryTools.GetIndexStates(MockServer.Object, "Demo", "Demo/F");
+
+        result.IsSuccess.Should().BeTrue();
+        result.TenantId.Should().Be(DefaultTenantId);
+        result.Items.Select(i => i.State).Should().Equal("failed", "missing", "unknown");
+        result.Items[0].ErrorText.Should().Be("E11000 duplicate key error");
+        result.Items[2].AffectedCollections.Should().ContainSingle().Which.State.Should().Be("unknown");
+        new[]
+        {
+            result.EvaluatedTypeCount, result.DeclaredIndexCount, result.AppliedCount, result.FailedCount, result.MissingCount,
+            result.UnknownCount, result.NoCollectionCount, result.TotalCount
+        }.Should().Equal(5, 5, 1, 1, 1, 1, 1, 3);
+        result.AllCollectionsRead.Should().BeFalse();
+        result.HasMore.Should().BeFalse();
+        result.Message.Should().Contain("1 failed, 1 missing, 1 unknown").And.Contain("could not be read");
+    }
+
+    /// <summary>The service counts such an index as failed only, so its unknown count is 0.</summary>
+    [Fact]
+    public async Task GetIndexStates_AFailedIndexWithAnUnreadCollection_IsNotReportedAsComplete()
+    {
+        var states = IndexStates();
+        states.UnknownCount = 0;
+        states.Items = [states.Items[1]];
+        states.Items[0].CollectionCount = 2;
+        states.Items[0].AffectedCollections.Add(new CkIndexStateCollectionDto { CollectionName = "Other" });
+        GivenIndexStates(states);
+
+        var result = await CkModelLibraryTools.GetIndexStates(MockServer.Object);
+
+        result.UnknownCount.Should().Be(0);
+        result.AllCollectionsRead.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetIndexStates_IncludeAll_IsPaged()
+    {
+        GivenIndexStates(IndexStates());
+        var first = await CkModelLibraryTools.GetIndexStates(MockServer.Object, includeAll: true, take: 4);
+        GivenIndexStates(IndexStates());
+        var second = await CkModelLibraryTools.GetIndexStates(MockServer.Object, includeAll: true, skip: 4, take: 4);
+
+        first.Items.Select(i => i.State).Should().Equal("applied", "failed", "missing", "noCollection");
+        first.TotalCount.Should().Be(5);
+        first.HasMore.Should().BeTrue();
+        first.Message.Should().Contain("skip=4");
+        second.Items.Should().ContainSingle();
+        second.HasMore.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetIndexStates_EveryIndexApplied_ListsNothing()
+    {
+        var states = IndexStates();
+        states.FailedCount = states.MissingCount = states.UnknownCount = 0;
+        states.Items = [states.Items[0], states.Items[3]];
+        GivenIndexStates(states);
+
+        var result = await CkModelLibraryTools.GetIndexStates(MockServer.Object);
+
+        result.Items.Should().BeEmpty();
+        result.AllCollectionsRead.Should().BeTrue();
+        result.Message.Should().NotContain("could not be read");
+    }
+
+    [Fact]
+    public async Task GetIndexStates_NoCheckedType_IsAnError_NotAHealthyTenant()
+    {
+        GivenIndexStates(new CkIndexStatesResponseDto(), "Demo-1.0.0");
+
+        var result = await CkModelLibraryTools.GetIndexStates(MockServer.Object, "Demo-1.0.0");
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(CkModelLibraryTools.NoTypeEvaluated);
+    }
+
+    [Fact]
+    public async Task GetIndexStates_AnOlderAssetService_IsNamed()
+    {
+        MockAssetClient.Setup(c => c.GetIndexStatesAsync(DefaultTenantId, null, null, null, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new CkIndexStatesUnsupportedException());
+
+        var result = await CkModelLibraryTools.GetIndexStates(MockServer.Object);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorCode.Should().Be(CkModelLibraryTools.IndexStatesUnsupported);
+        result.ErrorMessage.Should().Contain("does not offer the index states");
+    }
+
+    [Theory]
+    [InlineData(-1, 100)]
+    [InlineData(0, 0)]
+    [InlineData(0, 1001)]
+    public async Task GetIndexStates_APageOutsideTheBounds_IsRefusedWithoutACall(int skip, int take)
+    {
+        var result = await CkModelLibraryTools.GetIndexStates(MockServer.Object, skip: skip, take: take);
+
+        result.IsSuccess.Should().BeFalse();
+        MockAssetClient.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task GetIndexStates_Unauthenticated_ReturnsAuthError()
+    {
+        GivenUnauthenticated();
+
+        var result = await CkModelLibraryTools.GetIndexStates(MockServer.Object);
+
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("Not authenticated");
+        MockAssetClient.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task CheckDependencies_MissingFields_ReturnsValidationError()
     {
         var result = await CkModelLibraryTools.CheckDependencies(MockServer.Object, "", "");
