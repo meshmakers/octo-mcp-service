@@ -79,6 +79,29 @@ public class UpdateBlueprintResponse : AssetResponse
     public BlueprintUpdateResultDto? Result { get; set; }
 }
 
+/// <summary>Response of list_blueprint_snapshots.</summary>
+public class ListBlueprintSnapshotsResponse : AssetResponse
+{
+    /// <summary>The snapshots, newest first, without their entities.</summary>
+    public List<BlueprintSnapshotDto> Snapshots { get; set; } = [];
+
+    /// <summary>Number of snapshots.</summary>
+    public int TotalCount { get; set; }
+}
+
+/// <summary>Response of get_blueprint_snapshot.</summary>
+public class BlueprintSnapshotResponse : AssetResponse
+{
+    /// <summary>The snapshot with one page of its entities.</summary>
+    public BlueprintSnapshotDetailsDto? Snapshot { get; set; }
+
+    /// <summary>True when more entities follow this page.</summary>
+    public bool HasMore { get; set; }
+
+    /// <summary>The <c>skip</c> of the next page; null on the last one.</summary>
+    public int? NextSkip { get; set; }
+}
+
 /// <summary>Response of list_blueprint_installations.</summary>
 public class ListBlueprintInstallationsResponse : AssetResponse
 {

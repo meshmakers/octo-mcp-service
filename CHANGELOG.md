@@ -4,6 +4,13 @@
 
 ### Added
 
+- AB#11302: `preview_blueprint_update`, `update_blueprint` and `install_blueprint` say whether the change can be undone, with one
+  reason per cause (null: not known, never yes), name the attributes whose old value is lost and the snapshot with the
+  overwritten values. `allowWithoutSnapshot` runs also when these values cannot be saved. New tools
+  `list_blueprint_snapshots(blueprintName?)` (Low, in the agents' reading list) and
+  `get_blueprint_snapshot(snapshotId, skip?, take?)` (Medium): old and new value per entity and attribute. Error codes
+  `BLUEPRINT_UPDATE_RUNNING`, `BLUEPRINT_SNAPSHOT_TOO_LARGE`, `BLUEPRINT_SNAPSHOT_FAILED` and `BlueprintSnapshotsUnsupported`
+  (older asset repository).
 - AB#5373: `get_ck_index_states(modelName?, ckTypeId?, includeAll?, skip?, take?)` lists the indexes the CK types of the
   tenant declare that failed, are missing or have no known state, with the counts of the whole selection, as octo-cli
   `GetIndexStates` does. `allCollectionsRead` is false when the indexes of a collection could not be read. Error codes
