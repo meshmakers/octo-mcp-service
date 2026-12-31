@@ -177,9 +177,11 @@ Tests: `BlueprintToolsTests` (refresh section), `DataModelManagementRequiredTest
   `snapshots` always, so the answer still carries the null. Keep that: a missing member reads like "no problem".
 - `allowWithoutSnapshot` (default false) sends `snapshot: AllowWithout`. An asset repository older than the snapshots ignores it: the
   operation runs and `Message` says that it is not known whether the values were saved.
-- `Message` of an update and an install names the backup state: the snapshot id, not saved, or not known. For an install with an
-  empty `snapshots` it is one sentence for both reasons (no installed blueprint changed, or nothing is saved here): the answer
-  does not tell them apart.
+- `Message` of an update and an install names the backup state: saved as snapshot `<id>`, not saved, or not known. "Saved" needs a
+  proof (`HoldsOverwrittenValues`), an id alone is none: with the causes `NoSnapshot`, `MigrationMode` and `SnapshotTooLarge` the
+  snapshot holds none or only a part of the values; without a verdict, or with a cause this version does not know, it is not known.
+- For an install with an empty `snapshots` it is one sentence for both reasons (no installed blueprint changed, or nothing is saved
+  here), because the answer does not tell them apart: if one changed, there is no way back.
 - An operation stopped because of its snapshot fails with `ErrorCode` `BLUEPRINT_UPDATE_RUNNING`, `BLUEPRINT_SNAPSHOT_TOO_LARGE` or
   `BLUEPRINT_SNAPSHOT_FAILED`. The text is the detail of the service, which says whether something was changed; add no such claim.
 - `list_blueprint_snapshots` (Low, agents may call it) returns no values. `get_blueprint_snapshot` (Medium; an agent is

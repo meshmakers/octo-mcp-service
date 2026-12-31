@@ -94,9 +94,67 @@ public class BlueprintSnapshotToolsTests : ToolTestBase
 
         var result = await BlueprintTools.UpdateBlueprint(MockServer.Object, Target, confirm: true);
 
-        result.Message.Should().Contain("Can it be undone: yes.").And.Contain($"snapshot {SnapshotId}");
+        result.Message.Should().Contain("Can it be undone: yes.")
+            .And.Contain($"The overwritten values are saved as snapshot {SnapshotId}.");
         MockAssetClient.Verify(c => c.ApplyBlueprintUpdateAsync(DefaultTenantId,
             It.Is<BlueprintUpdateRequestDto>(r => r.Snapshot == null)), Times.Once);
+    }
+
+    /// <summary>Migration mode, and a snapshot that could not be completed without one allowed: the service answers with an id.</summary>
+    [Theory]
+    [InlineData("MigrationMode")]
+    [InlineData("NoSnapshot")]
+    [InlineData("SnapshotTooLarge", "NoSnapshot")]
+    [InlineData("CkMigration", "NoSnapshot")]
+    public async Task ASnapshotWithoutTheValues_IsNeverCalledSaved(params string[] causes)
+    {
+        GivenUpdate(new BlueprintUpdateResultDto { Success = true, SnapshotId = SnapshotId, Reversibility = No(causes) });
+        MockAssetClient.Setup(c => c.ApplyBlueprintAsync(DefaultTenantId, It.IsAny<BlueprintApplyRequestDto>()))
+            .ReturnsAsync(new BlueprintApplyResultDto
+            {
+                Success = true,
+                Snapshots = [new BlueprintSnapshotReferenceDto { BlueprintName = "Shop", SnapshotId = SnapshotId, Reversibility = No(causes) }]
+            });
+
+        var update = await BlueprintTools.UpdateBlueprint(MockServer.Object, Target, confirm: true, allowWithoutSnapshot: true);
+        var install = await BlueprintTools.InstallBlueprint(MockServer.Object, Target, force: true, allowWithoutSnapshot: true);
+
+        foreach (var message in new[] { update.Message, install.Message })
+        {
+            message.Should().Contain($"Snapshot {SnapshotId} was created, but holds none or only a part of the overwritten values")
+                .And.NotContain("are saved");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASnapshotTheAnswerDoesNotJudge_IsNotKnown(bool newCause)
+    {
+        GivenUpdate(new BlueprintUpdateResultDto
+        {
+            Success = true, SnapshotId = SnapshotId, Reversibility = newCause ? No("CkMigration", "SomethingNew") : null
+        });
+
+        var result = await BlueprintTools.UpdateBlueprint(MockServer.Object, Target, confirm: true);
+
+        result.Message.Should().Contain($"Whether snapshot {SnapshotId} holds the overwritten values is not known.")
+            .And.NotContain("are saved");
+    }
+
+    [Fact]
+    public async Task Update_NamesWhatIsMissingInASavedSnapshot()
+    {
+        GivenUpdate(new BlueprintUpdateResultDto
+        {
+            Success = true, SnapshotId = SnapshotId, Reversibility = No("CkMigration", "ArchiveChange"),
+            NotRestorable = [new BlueprintNotRestorableAttributeDto { EntityId = "e1", AttributeName = "password" }]
+        });
+
+        var result = await BlueprintTools.UpdateBlueprint(MockServer.Object, Target, confirm: true);
+
+        result.Message.Should().Contain(
+            $"are saved as snapshot {SnapshotId}, except what the CK model migration changed and the attributes in notRestorable.");
     }
 
     [Fact]
@@ -142,8 +200,9 @@ public class BlueprintSnapshotToolsTests : ToolTestBase
         var result = await BlueprintTools.InstallBlueprint(MockServer.Object, Target, force: true, allowWithoutSnapshot: true);
 
         result.IsSuccess.Should().BeTrue();
-        result.Message.Should().Contain($"'Shop': Can it be undone: yes. Overwritten values: snapshot {SnapshotId}.")
-            .And.Contain("'Base': Can it be undone: NO (NoSnapshot). The overwritten values were not saved.");
+        result.Message.Should().Contain($"'Shop': Can it be undone: yes. The overwritten values are saved as snapshot {SnapshotId}, " +
+                "except values a warning names as not restorable.")
+            .And.Contain("'Base': Can it be undone: NO (NoSnapshot). The overwritten values were not saved; there is no way back");
     }
 
     /// <summary>An empty list is the answer of a first install and of an installation that saves nothing.</summary>
@@ -155,7 +214,8 @@ public class BlueprintSnapshotToolsTests : ToolTestBase
 
         var result = await BlueprintTools.InstallBlueprint(MockServer.Object, Target, force: true);
 
-        result.Message.Should().Contain("No snapshot: ").And.Contain("overwritten values are not saved here")
+        result.Message.Should().Contain("No snapshot. ")
+            .And.Contain("If the install changed an installed blueprint, the overwritten values were not saved and there is no way back")
             .And.NotContain("NOT KNOWN");
     }
 

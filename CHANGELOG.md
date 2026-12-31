@@ -76,6 +76,8 @@
 
 ### Fixed
 
+- AB#11302: the before-values of an agent's proposal record hidden attributes as `{ "isSet": true|false }`, as they do for
+  Secret attributes. A proposal stored by an older version can end as `ProposalStale` and is then proposed again.
 - AB#11700: one set of YAML limits, checked before a document is loaded, with every YamlDotNet version: 99 nested
   mappings and sequences (was 256) and 200,000 nodes with aliases expanded, no recursive or forward alias. It applies to
   `validate_pipeline_definition`, to the agent mandate checks (`forbidImageValues`, `pipelineNodes`, `runtimeModel`; a

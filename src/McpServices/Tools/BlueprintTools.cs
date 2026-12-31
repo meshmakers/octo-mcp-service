@@ -60,8 +60,9 @@ public sealed class BlueprintTools
         "Apply a blueprint to the tenant for the first time. With force=true, re-applies seed data via upsert " +
         "(recovery path). The result lists the archives of the blueprint seed (activated, skipped with a reason, " +
         "failed, backfill job of new rollups) and the warnings. snapshots has one entry per installed blueprint the " +
-        "install changed: the snapshot with the overwritten values (get_blueprint_snapshot) and whether the change can be " +
-        "undone; snapshots null means NOT KNOWN, never yes. An install that cannot save the overwritten values stops with " +
+        "install changed: its snapshot (get_blueprint_snapshot; the message says whether it holds the overwritten values) and " +
+        "whether the change can be undone; snapshots null means NOT KNOWN, never yes. Empty: it changed none, or nothing is " +
+        "saved here and there is no way back to values it overwrote. An install that cannot save the overwritten values stops with " +
         "ErrorCode BLUEPRINT_SNAPSHOT_FAILED or BLUEPRINT_SNAPSHOT_TOO_LARGE, a parallel update of the blueprint with " +
         "BLUEPRINT_UPDATE_RUNNING. Equivalent to octo-cli InstallBlueprint. " +
         "Requires the tenant role DataModelManagement (AB#8529); without it the call fails with ErrorCode " +
@@ -235,8 +236,8 @@ public sealed class BlueprintTools
                     DescribeVerdict(preview.Reversibility, preview.NotRestorable) +
                     (string.IsNullOrWhiteSpace(preview.SnapshotError)
                         ? ""
-                        : " The overwritten values cannot be saved (snapshotError), so the update is refused unless " +
-                          "allowWithoutSnapshot is true.")
+                        : " The preview could not make sure that the overwritten values can be saved (snapshotError). If they " +
+                          "cannot, the update is refused unless allowWithoutSnapshot is true; try it without that first.")
             };
         }
         catch (Exception ex)
@@ -252,8 +253,8 @@ public sealed class BlueprintTools
         "Apply a blueprint update. DESTRUCTIVE — requires confirm=true unless dryRun is also true. The result lists " +
         "the archives the update activated or skipped (with backfill job ids of new rollups) and the warnings. " +
         "reversibility says whether the change can be undone, with one reason per cause; " +
-        "null means NOT KNOWN, never yes. snapshotId names the snapshot with the overwritten " +
-        "values (get_blueprint_snapshot). An update that cannot save them stops with ErrorCode BLUEPRINT_SNAPSHOT_FAILED " +
+        "null means NOT KNOWN, never yes. snapshotId names the snapshot (get_blueprint_snapshot); an id alone does not prove that " +
+        "it holds the overwritten values, the message says it. An update that cannot save them stops with ErrorCode BLUEPRINT_SNAPSHOT_FAILED " +
         "or BLUEPRINT_SNAPSHOT_TOO_LARGE, a parallel update of the blueprint with BLUEPRINT_UPDATE_RUNNING. " +
         "Equivalent to octo-cli UpdateBlueprint. " +
         "Requires the tenant role DataModelManagement (AB#8529); without it the call fails with ErrorCode " +
@@ -311,7 +312,8 @@ public sealed class BlueprintTools
                       DescribeVerdict(result?.Reversibility, result?.NotRestorable)
                     : $"Blueprint updated to '{targetVersion}' (mode '{updateMode}')." +
                       DescribeVerdict(result?.Reversibility, result?.NotRestorable) +
-                      DescribeSnapshot(result?.SnapshotId, result?.Reversibility) +
+                      DescribeSnapshot(result?.SnapshotId, result?.Reversibility,
+                          result?.NotRestorable is { Count: > 0 } ? "the attributes in notRestorable" : null) +
                       DescribeOutcome(result?.ArchiveActivations, result?.Warnings)
             };
         }
@@ -344,20 +346,74 @@ public sealed class BlueprintTools
             : text;
     }
 
-    private static string DescribeSnapshot(string? snapshotId, BlueprintReversibilityDto? verdict) =>
-        !string.IsNullOrEmpty(snapshotId) ? $" Overwritten values: snapshot {snapshotId}." :
-        verdict == null ? " Whether the overwritten values were saved is not known." :
-        " The overwritten values were not saved.";
+    // Causes that do not keep the blueprint's overwritten values out of the snapshot. Any other cause is one of the next list or new.
+    private static readonly string[] CausesWithSavedValues =
+        [CkMigration, "ArchiveChange", "PreviousVersionRejectsCkModel", "PreviousVersionUnavailable"];
+
+    // Causes with which a snapshot holds none or only a part of the overwritten values, although it has an id.
+    private static readonly string[] CausesWithoutSavedValues = ["NoSnapshot", "MigrationMode", "SnapshotTooLarge"];
+
+    private const string CkMigration = "CkMigration";
+
+    /// <summary>
+    ///     Whether a snapshot with an id holds the overwritten values: true only when the verdict proves it, false when a
+    ///     cause says that they are missing, null when the answer does not tell (no verdict, or a cause this version does
+    ///     not know).
+    /// </summary>
+    private static bool? HoldsOverwrittenValues(BlueprintReversibilityDto? verdict)
+    {
+        if (verdict == null)
+        {
+            return null;
+        }
+
+        var causes = verdict.Reasons.Select(r => r.Cause).ToList();
+        if (causes.Any(CausesWithoutSavedValues.Contains))
+        {
+            return false;
+        }
+
+        return causes.All(CausesWithSavedValues.Contains) && (verdict.IsReversible || causes.Count > 0) ? true : null;
+    }
+
+    /// <summary>What the answer proves about the overwritten values; <paramref name="except" /> names the ones not saved.</summary>
+    private static string DescribeSnapshot(string? snapshotId, BlueprintReversibilityDto? verdict, string? except = null)
+    {
+        if (string.IsNullOrEmpty(snapshotId))
+        {
+            return verdict == null
+                ? " Whether the overwritten values were saved is not known."
+                : " The overwritten values were not saved; there is no way back to them.";
+        }
+
+        switch (HoldsOverwrittenValues(verdict))
+        {
+            case true:
+                var missing = new[]
+                {
+                    verdict!.Reasons.Any(r => r.Cause == CkMigration) ? "what the CK model migration changed" : null, except
+                }.OfType<string>().ToList();
+                return $" The overwritten values are saved as snapshot {snapshotId}" +
+                       (missing.Count == 0 ? "." : $", except {string.Join(" and ", missing)}.");
+            case false:
+                return $" Snapshot {snapshotId} was created, but holds none or only a part of the overwritten values; there is no " +
+                       "way back to the others.";
+            default:
+                return $" Whether snapshot {snapshotId} holds the overwritten values is not known.";
+        }
+    }
 
     /// <summary>The snapshots of an install: null is not known, an empty list changed nothing or saves nothing.</summary>
     private static string DescribeSnapshots(IReadOnlyCollection<BlueprintSnapshotReferenceDto>? snapshots) =>
         snapshots == null
             ? DescribeVerdict(null) + DescribeSnapshot(null, null)
             : snapshots.Count == 0
-            ? " No snapshot: the install changed no installed blueprint, or overwritten values are not saved here."
+            ? " No snapshot. If the install changed an installed blueprint, the overwritten values were not saved and there is " +
+              "no way back to them."
             : string.Concat(snapshots.Select(s =>
                 $" Change of installed blueprint '{s.BlueprintName}':{DescribeVerdict(s.Reversibility)}" +
-                DescribeSnapshot(s.SnapshotId, s.Reversibility)));
+                // The answer of an install names lost attributes only in the text of its warnings.
+                DescribeSnapshot(s.SnapshotId, s.Reversibility, "values a warning names as not restorable")));
 
     /// <summary>What the service said about an operation it stopped because of its snapshot, and the next step.</summary>
     private static string DescribeStopped(BlueprintSnapshotException stopped) =>
