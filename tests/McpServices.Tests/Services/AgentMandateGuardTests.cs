@@ -736,6 +736,7 @@ public class AgentMandateGuardTests
     [InlineData("knowledge_set_status", McpRiskLevel.Low, false)]
     [InlineData("whoami", McpRiskLevel.Low, true)]
     [InlineData("get_ck_catalog_model_types", McpRiskLevel.Low, true)] // AB#9370: reads a catalog model, imports nothing
+    [InlineData("get_ck_index_states", McpRiskLevel.Low, true)]
     public void IsReading_NeedsTheExactAllowListAndLowRisk(string tool, McpRiskLevel risk, bool expected) =>
         AgentMandateGuard.IsReading(tool, risk).Should().Be(expected);
 

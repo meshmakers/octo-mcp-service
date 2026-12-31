@@ -213,7 +213,9 @@ public sealed class CkModelLibraryTools
     [McpServerTool(Name = "get_ck_library_status")]
     [Description(
         "Get the merged library status for the tenant: installed CK models with their catalog availability and " +
-        "update flags. Equivalent to octo-cli LibraryStatus.")]
+        "update flags. failedIndexCount and missingIndexCount say how many indexes the installed model declares that " +
+        "failed or are missing in the database (get_ck_index_states lists them); null means NOT KNOWN, never " +
+        "none. They change neither modelState nor needsAction. Equivalent to octo-cli LibraryStatus.")]
     public static async Task<CkLibraryStatusResponse> GetLibraryStatus(
         McpServer server,
         [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null)
@@ -233,12 +235,142 @@ public sealed class CkModelLibraryTools
                 TenantId = ctx.TenantId,
                 Status = status,
                 Message =
-                    $"{status.Items.Count} model(s), {status.ModelsNeedingActionCount} need action."
+                    $"{status.Items.Count} model(s), {status.ModelsNeedingActionCount} need action." + IndexSummary(status.Items)
             };
         }
         catch (Exception ex)
         {
             return new CkLibraryStatusResponse { IsSuccess = false, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <summary>What the index counters of the installed, Available models say; empty when every index is applied.</summary>
+    private static string IndexSummary(List<CkModelLibraryStatusItemDto> items)
+    {
+        var evaluated = items.Where(i => i is { InstalledVersion: not null, ModelState: "Available" }).ToList();
+        var affected = evaluated.Count(i => i.FailedIndexCount > 0 || i.MissingIndexCount > 0);
+        var unknown = evaluated.Count(i => i.FailedIndexCount == null || i.MissingIndexCount == null);
+        return (affected > 0 ? $" {affected} with failed or missing indexes (get_ck_index_states lists them)." : "") +
+               (unknown > 0
+                   ? $" The indexes of {unknown} model(s) are not (all) known: they could not be read, or the asset " +
+                     "repository is too old to report them."
+                   : "");
+    }
+
+    /// <summary>Error code when the asset service has no route for the index states yet.</summary>
+    public const string IndexStatesUnsupported = "CkIndexStatesUnsupported";
+
+    /// <summary>Error code when no type matched, so nothing was checked.</summary>
+    public const string NoTypeEvaluated = "NoTypeEvaluated";
+
+    /// <summary>Largest page of get_ck_index_states.</summary>
+    private const int MaxIndexStatePage = 1000;
+
+    /// <summary>List the declared indexes of the tenant that failed, are missing or have no known state.</summary>
+    [McpServerTool(Name = "get_ck_index_states")]
+    [McpRisk(McpRiskLevel.Low)]
+    [Description(
+        "List which indexes the CK types of the tenant declare and whether the database holds them. A failed index " +
+        "build does not fail a model import, so a unique index can be missing without anyone noticing. States: applied, " +
+        "failed (with errorText), missing, unknown (the indexes of a collection could not be read), noCollection (no " +
+        "collection stores the type yet). By default only failed, missing and unknown ones are listed. The indexes are " +
+        "fine only when failedCount and missingCount are 0 AND allCollectionsRead is true. Errors carry ErrorCode " +
+        "NoTypeEvaluated (misspelled name, a model name with a version, or a model that is not Available: nothing was " +
+        "checked) or CkIndexStatesUnsupported (the asset service is too old). Repair: clean duplicates for a failed " +
+        "unique index, then import a NEW version of the CK model; importing the installed version again builds no index. " +
+        "Read-only. Equivalent to octo-cli GetIndexStates.")]
+    public static async Task<CkIndexStatesResponse> GetIndexStates(
+        McpServer server,
+        [Description("Only types of this model, name without version, case-sensitive, e.g. Energy.")]
+        string? modelName = null,
+        [Description("Only this type, without the model version, e.g. Energy/MeteringPoint.")] string? ckTypeId = null,
+        [Description("List every declared index, also the applied ones.")] bool includeAll = false,
+        [Description("Listed indexes to skip (paging).")] int skip = 0,
+        [Description("Page size (default 100, max 1000).")] int take = 100,
+        [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null)
+    {
+        if (skip < 0 || take is < 1 or > MaxIndexStatePage)
+        {
+            return new CkIndexStatesResponse
+            {
+                IsSuccess = false,
+                ErrorMessage = $"skip must not be negative and take must be between 1 and {MaxIndexStatePage}."
+            };
+        }
+
+        var ctx = await AssetClientContext.TryBuildAsync(server, tenantId);
+        if (ctx.Error != null)
+        {
+            return new CkIndexStatesResponse { IsSuccess = false, ErrorMessage = ctx.Error };
+        }
+
+        try
+        {
+            // Without a state filter: no filter value selects the indexes whose state is not known.
+            var states = await ctx.Client!.GetIndexStatesAsync(ctx.TenantId!, modelName, ckTypeId);
+            if (states.EvaluatedTypeCount == 0)
+            {
+                return new CkIndexStatesResponse
+                {
+                    IsSuccess = false,
+                    TenantId = ctx.TenantId,
+                    ErrorCode = NoTypeEvaluated,
+                    ErrorMessage = "No type was checked: no type of an Available model matches. Names are case-sensitive, " +
+                                   "and a model name carries no version; get_ck_library_status shows the state of the models."
+                };
+            }
+
+            var allRead = states.UnknownCount == 0 && !states.Items.Exists(i => i.HasUnreadCollection);
+            foreach (var item in states.Items)
+            {
+                item.State = item.EffectiveState;
+                item.AffectedCollections.ForEach(c => c.State ??= CkIndexStateNames.Unknown);
+            }
+
+            int Count(string state) => states.Items.Count(i => i.State == state);
+            var listed = includeAll
+                ? states.Items
+                : states.Items.Where(i => i.State is not (CkIndexStateNames.Applied or CkIndexStateNames.NoCollection))
+                    .ToList();
+            var page = listed.Skip(skip).Take(take).ToList();
+            var hasMore = skip + (long)page.Count < listed.Count;
+            return new CkIndexStatesResponse
+            {
+                IsSuccess = true,
+                TenantId = ctx.TenantId,
+                EvaluatedTypeCount = states.EvaluatedTypeCount,
+                DeclaredIndexCount = states.Items.Count,
+                AppliedCount = Count(CkIndexStateNames.Applied),
+                FailedCount = states.FailedCount,
+                MissingCount = states.MissingCount,
+                UnknownCount = states.UnknownCount,
+                NoCollectionCount = Count(CkIndexStateNames.NoCollection),
+                AllCollectionsRead = allRead,
+                Items = page,
+                TotalCount = listed.Count,
+                HasMore = hasMore,
+                Message = $"{states.FailedCount} failed, {states.MissingCount} missing, {states.UnknownCount} unknown of " +
+                          $"{states.Items.Count} index(es) declared by {states.EvaluatedTypeCount} type(s)." +
+                          (allRead
+                              ? ""
+                              : " The indexes of at least one collection could not be read: more can be failed or missing.") +
+                          (hasMore ? $" More: skip={skip + page.Count}." : "")
+            };
+        }
+        catch (CkIndexStatesUnsupportedException ex)
+        {
+            return new CkIndexStatesResponse
+            {
+                IsSuccess = false, TenantId = ctx.TenantId, ErrorCode = IndexStatesUnsupported, ErrorMessage = ex.Message
+            };
+        }
+        catch (Exception ex)
+        {
+            var problem = ServiceProblemMessage.From(ex);
+            return new CkIndexStatesResponse
+            {
+                IsSuccess = false, TenantId = ctx.TenantId, ErrorCode = problem.Code, ErrorMessage = problem.Message
+            };
         }
     }
 

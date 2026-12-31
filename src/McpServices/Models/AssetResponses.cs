@@ -143,6 +143,46 @@ public class CkLibraryStatusResponse : AssetResponse
     public CkModelLibraryStatusResponseDto? Status { get; set; }
 }
 
+/// <summary>Response of get_ck_index_states. The counts cover the whole selection, not only the returned page.</summary>
+public class CkIndexStatesResponse : AssetResponse
+{
+    /// <summary>Number of selected CK types that were checked (types of Available models).</summary>
+    public int EvaluatedTypeCount { get; set; }
+
+    /// <summary>Number of indexes these types declare.</summary>
+    public int DeclaredIndexCount { get; set; }
+
+    /// <summary>Number of declared indexes the database holds.</summary>
+    public int AppliedCount { get; set; }
+
+    /// <summary>Number of declared indexes whose last build failed.</summary>
+    public int FailedCount { get; set; }
+
+    /// <summary>Number of declared indexes the database does not hold, without a recorded failure.</summary>
+    public int MissingCount { get; set; }
+
+    /// <summary>Number of declared indexes without a known state because the indexes of a collection could not be read.</summary>
+    public int UnknownCount { get; set; }
+
+    /// <summary>Number of declared indexes no collection needs yet.</summary>
+    public int NoCollectionCount { get; set; }
+
+    /// <summary>
+    ///     False when the indexes of a collection could not be read: more can be failed or missing than reported, also when
+    ///     <see cref="UnknownCount" /> is 0.
+    /// </summary>
+    public bool AllCollectionsRead { get; set; }
+
+    /// <summary>One page of the listed indexes; <c>state</c> is never null here (<c>unknown</c>, <c>noCollection</c>).</summary>
+    public List<CkIndexStateItemDto> Items { get; set; } = [];
+
+    /// <summary>Number of listed indexes over all pages.</summary>
+    public int TotalCount { get; set; }
+
+    /// <summary>True when more indexes follow this page.</summary>
+    public bool HasMore { get; set; }
+}
+
 /// <summary>Response of check_ck_dependencies.</summary>
 public class CkDependenciesResponse : AssetResponse
 {

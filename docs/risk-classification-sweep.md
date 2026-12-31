@@ -133,9 +133,9 @@ _Low=1_  ·  **Owner reviewed:** ☐
 | `validate_ck_model` | **L** | read-only validation of a CK model draft, nothing imported or written |
 | `validate_blueprint` | **L** | read-only validation of a blueprint draft (AB#9371), nothing installed or written |
 
-### CkModelLibraryTools (8 tools)
+### CkModelLibraryTools (10 tools)
 
-_High=1 · Low=5 · Medium=2_  ·  **Owner reviewed:** ☐
+_High=1 · Low=7 · Medium=2_  ·  **Owner reviewed:** ☐
 
 | Tool | Current | Notes for review |
 |------|---------|------------------|
@@ -144,6 +144,7 @@ _High=1 · Low=5 · Medium=2_  ·  **Owner reviewed:** ☐
 | `get_ck_catalog_model_types` | **L** | AB#9370: reads a catalog model version (types, attributes, roles, enums) without importing; paged, take ≤ 50 |
 | `refresh_ck_catalogs` | **M** — owner: confirm | |
 | `get_ck_library_status` | **L** | |
+| `get_ck_index_states` | **L** | reads which declared indexes failed or are missing; paged, take ≤ 1000 |
 | `check_ck_dependencies` | **L** — owner: confirm | |
 | `check_ck_upgrade` | **L** — owner: confirm | |
 | `import_ck_from_catalog` | **M** | |
