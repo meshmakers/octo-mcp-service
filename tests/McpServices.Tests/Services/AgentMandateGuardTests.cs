@@ -530,8 +530,41 @@ public class AgentMandateGuardTests
     {
         AgentForbiddenTools.All.Should().Contain(["add_scope_to_client", "update_client_secret",
             "add_client_credentials_client", "add_client_to_role", "create_agent", "update_agent", "set_agent_enabled",
-            "restore_tenant", "restore_secret_sweep_dump", "set_ai_spend_cap"]);
-        AgentForbiddenTools.All.Should().NotContain(["knowledge_get", "query_entities", "whoami"]);
+            "restore_tenant", "restore_secret_sweep_dump", "set_ai_spend_cap", "get_blueprint_snapshot"]);
+        AgentForbiddenTools.All.Should().NotContain(["knowledge_get", "query_entities", "whoami",
+            "list_blueprint_snapshots", "preview_blueprint_update", "update_blueprint"]);
+    }
+
+    // ---- a blueprint snapshot holds overwritten values of the tenant: no agent reads one -----------------------------
+
+    [Theory]
+    [InlineData(0, "get_blueprint_snapshot")] // Propose
+    [InlineData(1, "get_blueprint_snapshot")] // Direct
+    [InlineData(1, "get_*")]
+    public async Task BlueprintSnapshot_IsRefusedForEveryAgent_InBothWriteModes(int writeMode, string grant)
+    {
+        _tenant.WriteMode = writeMode;
+        _tenant.AddAgent("Builder", AgentClient, High, (grant, High), ("list_blueprint_snapshots", Low));
+
+        var single = await CheckAsync(Client(AgentClient, Tenant, "DataModelManagement"), "get_blueprint_snapshot",
+            McpRiskLevel.Medium);
+        var list = await CheckAsync(Client(AgentClient, Tenant, "DataModelManagement"), "list_blueprint_snapshots");
+
+        single.Allowed.Should().BeFalse();
+        single.Code.Should().Be(AgentMandateGuard.ForbiddenForAgents);
+        single.Message.Should().Contain("get_blueprint_snapshot").And.Contain("a blueprint update overwrote");
+        list.Allowed.Should().BeTrue("the list returns no values");
+    }
+
+    [Fact]
+    public async Task BlueprintSnapshot_IsAllowedForAUser()
+    {
+        _tenant.AddAgent("Builder", AgentClient, High, ("get_blueprint_snapshot", High));
+
+        var decision = await CheckAsync(new McpCallerPrincipal("user-7", "octo-studio", Tenant, ["DataModelManagement"]),
+            "get_blueprint_snapshot", McpRiskLevel.Medium);
+
+        decision.Should().Be(AgentMandateDecision.NotAnAgent);
     }
 
     // ---- AB#9729: resources/read -------------------------------------------------------------------------------------
@@ -737,6 +770,9 @@ public class AgentMandateGuardTests
     [InlineData("whoami", McpRiskLevel.Low, true)]
     [InlineData("get_ck_catalog_model_types", McpRiskLevel.Low, true)] // AB#9370: reads a catalog model, imports nothing
     [InlineData("get_ck_index_states", McpRiskLevel.Low, true)]
+    [InlineData("list_blueprint_snapshots", McpRiskLevel.Low, true)]
+    [InlineData("get_blueprint_snapshot", McpRiskLevel.Medium, false)] // returns overwritten values
+    [InlineData("get_blueprint_snapshot", McpRiskLevel.Low, false)]
     public void IsReading_NeedsTheExactAllowListAndLowRisk(string tool, McpRiskLevel risk, bool expected) =>
         AgentMandateGuard.IsReading(tool, risk).Should().Be(expected);
 

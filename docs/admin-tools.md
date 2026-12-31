@@ -1,5 +1,5 @@
 ---
-description: Adapter pool queue, blueprint catalog refresh, scratch tenants with AI toggles and delete_tenant disableFeatures, role in API secret write errors.
+description: Adapter pool queue, blueprint catalog refresh and snapshots, scratch tenants with AI toggles, delete_tenant disableFeatures, API secret write errors.
 applies_to: **/Tools/{DataFlowTriggerDeploymentSite,TenantManagement,AiLifecycle,ApiSecret,Blueprint}Tools.cs, **/Services/{IdentityForbiddenMessage,AiClientContext}.cs
 ---
 
@@ -167,6 +167,29 @@ everything else goes through `ServiceProblemMessage` (403 becomes `DataModelMana
 asset-repository replica that answers; the tool description says so - drop that sentence once the asset repository
 refreshes every replica.
 Tests: `BlueprintToolsTests` (refresh section), `DataModelManagementRequiredTests`.
+
+## Blueprint snapshots: can a change be undone, which values did it overwrite
+
+- `preview_blueprint_update`, `update_blueprint` (also `dryRun`) and `install_blueprint` return the verdict of the asset repository
+  (`reversibility`; the install one per changed blueprint in `snapshots`), the attributes whose old value is lost (`notRestorable`),
+  `snapshotError` in the preview and `snapshotId` in the result. `Message` says the verdict in words.
+- **A null verdict means not known, never yes.** The MCP serializer leaves out nulls; the SDK DTOs write `reversibility` and
+  `snapshots` always, so the answer still carries the null. Keep that: a missing member reads like "no problem".
+- `allowWithoutSnapshot` (default false) sends `snapshot: AllowWithout`. An asset repository older than the snapshots ignores it: the
+  operation runs and `Message` says that it is not known whether the values were saved.
+- `Message` of an update and an install names the backup state: saved as snapshot `<id>`, not saved, or not known. "Saved" needs a
+  proof (`HoldsOverwrittenValues`), an id alone is none: with the causes `NoSnapshot`, `MigrationMode` and `SnapshotTooLarge` the
+  snapshot holds none or only a part of the values; without a verdict, or with a cause this version does not know, it is not known.
+- For an install with an empty `snapshots` it is one sentence for both reasons (no installed blueprint changed, or nothing is saved
+  here), because the answer does not tell them apart: if one changed, there is no way back.
+- An operation stopped because of its snapshot fails with `ErrorCode` `BLUEPRINT_UPDATE_RUNNING`, `BLUEPRINT_SNAPSHOT_TOO_LARGE` or
+  `BLUEPRINT_SNAPSHOT_FAILED`. The text is the detail of the service, which says whether something was changed; add no such claim.
+- `list_blueprint_snapshots` (Low, agents may call it) returns no values. `get_blueprint_snapshot` (Medium; an agent is
+  always refused with `ForbiddenForAgents`, whatever its mandate grants) returns the overwritten values, paged by entity
+  (`take` 100, at most 1000, larger refused); the asset repository withholds what the caller may not read (`isWithheld`, `isIncomplete`). An asset repository without the endpoints:
+  `ErrorCode = BlueprintSnapshotsUnsupported`.
+
+Tests: `BlueprintSnapshotToolsTests`.
 
 ## API secret writes: 403 names the missing role
 

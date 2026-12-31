@@ -59,13 +59,21 @@ public sealed class BlueprintTools
     [Description(
         "Apply a blueprint to the tenant for the first time. With force=true, re-applies seed data via upsert " +
         "(recovery path). The result lists the archives of the blueprint seed (activated, skipped with a reason, " +
-        "failed, backfill job of new rollups) and the warnings. Equivalent to octo-cli InstallBlueprint. " +
+        "failed, backfill job of new rollups) and the warnings. snapshots has one entry per installed blueprint the " +
+        "install changed: its snapshot (get_blueprint_snapshot; the message says whether it holds the overwritten values) and " +
+        "whether the change can be undone; snapshots null means NOT KNOWN, never yes. Empty: it changed none, or nothing is " +
+        "saved here and there is no way back to values it overwrote. An install that cannot save the overwritten values stops with " +
+        "ErrorCode BLUEPRINT_SNAPSHOT_FAILED or BLUEPRINT_SNAPSHOT_TOO_LARGE, a parallel update of the blueprint with " +
+        "BLUEPRINT_UPDATE_RUNNING. Equivalent to octo-cli InstallBlueprint. " +
         "Requires the tenant role DataModelManagement (AB#8529); without it the call fails with ErrorCode " +
         "DataModelManagementRequired.")]
     public static async Task<InstallBlueprintResponse> InstallBlueprint(
         McpServer server,
         [Description("Blueprint ID (e.g. 'MyBlueprint-1.0.0').")] string blueprintId,
         [Description("Re-apply seed data via upsert. Effectively a recovery action.")] bool force = false,
+        [Description("Run also when the overwritten values cannot be saved: there is then no way back to them. Set it only " +
+                     "when the user has agreed to that.")]
+        bool allowWithoutSnapshot = false,
         [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null)
     {
         if (string.IsNullOrWhiteSpace(blueprintId))
@@ -81,7 +89,12 @@ public sealed class BlueprintTools
 
         try
         {
-            var result = await ctx.Client!.ApplyBlueprintAsync(ctx.TenantId!, blueprintId, force);
+            var result = allowWithoutSnapshot
+                ? await ctx.Client!.ApplyBlueprintAsync(ctx.TenantId!, new BlueprintApplyRequestDto
+                {
+                    BlueprintId = blueprintId, Force = force, Snapshot = BlueprintSnapshotOptions.AllowWithout
+                })
+                : await ctx.Client!.ApplyBlueprintAsync(ctx.TenantId!, blueprintId, force);
             return new InstallBlueprintResponse
             {
                 IsSuccess = true,
@@ -90,8 +103,16 @@ public sealed class BlueprintTools
                 Message = result.Success
                     ? $"Blueprint '{blueprintId}' applied (mode '{result.ApplicationMode}', " +
                       $"{result.SeedDataFilesApplied} seed file(s), {result.LoadedCkModels.Count} CK model(s))." +
+                      DescribeSnapshots(result.Snapshots) +
                       DescribeOutcome(result.ArchiveActivations, result.Warnings)
                     : $"Blueprint '{blueprintId}' application reported Success=false."
+            };
+        }
+        catch (BlueprintSnapshotException ex)
+        {
+            return new InstallBlueprintResponse
+            {
+                IsSuccess = false, TenantId = ctx.TenantId, ErrorCode = ex.Code, ErrorMessage = DescribeStopped(ex)
             };
         }
         catch (Exception ex)
@@ -173,8 +194,10 @@ public sealed class BlueprintTools
     /// <summary>Preview the changes a blueprint update would apply without applying them.</summary>
     [McpServerTool(Name = "preview_blueprint_update")]
     [Description(
-        "Preview the changes a blueprint update would make without applying them. Equivalent to octo-cli " +
-        "PreviewBlueprintUpdate.")]
+        "Preview the changes a blueprint update would make without applying them. reversibility says whether the change can be undone, with one reason per cause; " +
+        "null means NOT KNOWN, never yes. notRestorable lists the attributes whose old value is lost, " +
+        "snapshotError why the overwritten values cannot be saved. Tell the user before update_blueprint when the update " +
+        "cannot be undone or when that is not known. Equivalent to octo-cli PreviewBlueprintUpdate.")]
     public static async Task<BlueprintUpdatePreviewResponse> PreviewBlueprintUpdate(
         McpServer server,
         [Description("Target blueprint version (e.g. 'MyBlueprint-2.0.0').")] string targetVersion,
@@ -209,7 +232,12 @@ public sealed class BlueprintTools
                 Message =
                     $"Preview to {targetVersion} ({updateMode}): " +
                     $"+{preview.EntitiesToAdd} / ~{preview.EntitiesToUpdate} / -{preview.EntitiesToDelete}, " +
-                    $"{preview.Conflicts.Count} conflict(s), {preview.Warnings.Count} warning(s)."
+                    $"{preview.Conflicts.Count} conflict(s), {preview.Warnings.Count} warning(s)." +
+                    DescribeVerdict(preview.Reversibility, preview.NotRestorable) +
+                    (string.IsNullOrWhiteSpace(preview.SnapshotError)
+                        ? ""
+                        : " The preview could not make sure that the overwritten values can be saved (snapshotError). If they " +
+                          "cannot, the update is refused unless allowWithoutSnapshot is true; try it without that first.")
             };
         }
         catch (Exception ex)
@@ -224,6 +252,10 @@ public sealed class BlueprintTools
     [Description(
         "Apply a blueprint update. DESTRUCTIVE — requires confirm=true unless dryRun is also true. The result lists " +
         "the archives the update activated or skipped (with backfill job ids of new rollups) and the warnings. " +
+        "reversibility says whether the change can be undone, with one reason per cause; " +
+        "null means NOT KNOWN, never yes. snapshotId names the snapshot (get_blueprint_snapshot); an id alone does not prove that " +
+        "it holds the overwritten values, the message says it. An update that cannot save them stops with ErrorCode BLUEPRINT_SNAPSHOT_FAILED " +
+        "or BLUEPRINT_SNAPSHOT_TOO_LARGE, a parallel update of the blueprint with BLUEPRINT_UPDATE_RUNNING. " +
         "Equivalent to octo-cli UpdateBlueprint. " +
         "Requires the tenant role DataModelManagement (AB#8529); without it the call fails with ErrorCode " +
         "DataModelManagementRequired.")]
@@ -233,6 +265,9 @@ public sealed class BlueprintTools
         [Description("Update mode: 'Merge' (default), 'Safe' or 'Full'.")] string updateMode = "Merge",
         [Description("Dry run: no persistent changes. Useful for validation.")] bool dryRun = false,
         [Description("Required to actually apply changes (no-op for dryRun=true).")] bool confirm = false,
+        [Description("Run also when the overwritten values cannot be saved: there is then no way back to them. Set it only " +
+                     "when the user has agreed to that.")]
+        bool allowWithoutSnapshot = false,
         [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null)
     {
         if (string.IsNullOrWhiteSpace(targetVersion))
@@ -261,7 +296,8 @@ public sealed class BlueprintTools
             {
                 TargetVersion = targetVersion,
                 UpdateMode = updateMode,
-                DryRun = dryRun
+                DryRun = dryRun,
+                Snapshot = allowWithoutSnapshot ? BlueprintSnapshotOptions.AllowWithout : null
             });
 
             return new UpdateBlueprintResponse
@@ -272,9 +308,20 @@ public sealed class BlueprintTools
                 DryRun = dryRun,
                 Result = result,
                 Message = dryRun
-                    ? $"Dry run completed for target '{targetVersion}' (mode '{updateMode}')."
+                    ? $"Dry run completed for target '{targetVersion}' (mode '{updateMode}')." +
+                      DescribeVerdict(result?.Reversibility, result?.NotRestorable)
                     : $"Blueprint updated to '{targetVersion}' (mode '{updateMode}')." +
+                      DescribeVerdict(result?.Reversibility, result?.NotRestorable) +
+                      DescribeSnapshot(result?.SnapshotId, result?.Reversibility,
+                          result?.NotRestorable is { Count: > 0 } ? "the attributes in notRestorable" : null) +
                       DescribeOutcome(result?.ArchiveActivations, result?.Warnings)
+            };
+        }
+        catch (BlueprintSnapshotException ex)
+        {
+            return new UpdateBlueprintResponse
+            {
+                IsSuccess = false, TenantId = ctx.TenantId, ErrorCode = ex.Code, ErrorMessage = DescribeStopped(ex)
             };
         }
         catch (Exception ex)
@@ -282,6 +329,231 @@ public sealed class BlueprintTools
             var problem = ServiceProblemMessage.From(ex);
             return new UpdateBlueprintResponse { IsSuccess = false, ErrorMessage = problem.Message, ErrorCode = problem.Code };
         }
+    }
+
+    /// <summary>Whether a change can be undone, in words; a verdict the service did not give is "not known", never "yes".</summary>
+    private static string DescribeVerdict(BlueprintReversibilityDto? verdict,
+        IReadOnlyCollection<BlueprintNotRestorableAttributeDto>? notRestorable = null)
+    {
+        var text = verdict switch
+        {
+            null => " Can it be undone: NOT KNOWN, the asset service gave no verdict (it may be older than this check).",
+            { IsReversible: true } => " Can it be undone: yes.",
+            _ => $" Can it be undone: NO ({string.Join(", ", verdict.Reasons.Select(r => r.Cause).Distinct())})."
+        };
+        return notRestorable is { Count: > 0 }
+            ? $"{text} The old value of {notRestorable.Count} attribute(s) cannot be restored (notRestorable)."
+            : text;
+    }
+
+    // Causes that do not keep the blueprint's overwritten values out of the snapshot. Any other cause is one of the next list or new.
+    private static readonly string[] CausesWithSavedValues =
+        [CkMigration, "ArchiveChange", "PreviousVersionRejectsCkModel", "PreviousVersionUnavailable"];
+
+    // Causes with which a snapshot holds none or only a part of the overwritten values, although it has an id.
+    private static readonly string[] CausesWithoutSavedValues = ["NoSnapshot", "MigrationMode", "SnapshotTooLarge"];
+
+    private const string CkMigration = "CkMigration";
+
+    /// <summary>
+    ///     Whether a snapshot with an id holds the overwritten values: true only when the verdict proves it, false when a
+    ///     cause says that they are missing, null when the answer does not tell (no verdict, or a cause this version does
+    ///     not know).
+    /// </summary>
+    private static bool? HoldsOverwrittenValues(BlueprintReversibilityDto? verdict)
+    {
+        if (verdict == null)
+        {
+            return null;
+        }
+
+        var causes = verdict.Reasons.Select(r => r.Cause).ToList();
+        if (causes.Any(CausesWithoutSavedValues.Contains))
+        {
+            return false;
+        }
+
+        return causes.All(CausesWithSavedValues.Contains) && (verdict.IsReversible || causes.Count > 0) ? true : null;
+    }
+
+    /// <summary>What the answer proves about the overwritten values; <paramref name="except" /> names the ones not saved.</summary>
+    private static string DescribeSnapshot(string? snapshotId, BlueprintReversibilityDto? verdict, string? except = null)
+    {
+        if (string.IsNullOrEmpty(snapshotId))
+        {
+            return verdict == null
+                ? " Whether the overwritten values were saved is not known."
+                : " The overwritten values were not saved; there is no way back to them.";
+        }
+
+        switch (HoldsOverwrittenValues(verdict))
+        {
+            case true:
+                var missing = new[]
+                {
+                    verdict!.Reasons.Any(r => r.Cause == CkMigration) ? "what the CK model migration changed" : null, except
+                }.OfType<string>().ToList();
+                return $" The overwritten values are saved as snapshot {snapshotId}" +
+                       (missing.Count == 0 ? "." : $", except {string.Join(" and ", missing)}.");
+            case false:
+                return $" Snapshot {snapshotId} was created, but holds none or only a part of the overwritten values; there is no " +
+                       "way back to the others.";
+            default:
+                return $" Whether snapshot {snapshotId} holds the overwritten values is not known.";
+        }
+    }
+
+    /// <summary>The snapshots of an install: null is not known, an empty list changed nothing or saves nothing.</summary>
+    private static string DescribeSnapshots(IReadOnlyCollection<BlueprintSnapshotReferenceDto>? snapshots) =>
+        snapshots == null
+            ? DescribeVerdict(null) + DescribeSnapshot(null, null)
+            : snapshots.Count == 0
+            ? " No snapshot. If the install changed an installed blueprint, the overwritten values were not saved and there is " +
+              "no way back to them."
+            : string.Concat(snapshots.Select(s =>
+                $" Change of installed blueprint '{s.BlueprintName}':{DescribeVerdict(s.Reversibility)}" +
+                // The answer of an install names lost attributes only in the text of its warnings.
+                DescribeSnapshot(s.SnapshotId, s.Reversibility, "values a warning names as not restorable")));
+
+    /// <summary>What the service said about an operation it stopped because of its snapshot, and the next step.</summary>
+    private static string DescribeStopped(BlueprintSnapshotException stopped) =>
+        $"{stopped.Message.TrimEnd('.')}. " + (stopped.Code == BlueprintSnapshotException.UpdateRunning
+            ? "Wait until the other update has finished, then call again."
+            : "With allowWithoutSnapshot=true it runs without a way back to the overwritten values; ask the user first.");
+
+    /// <summary>Error code when the asset service has no endpoints for blueprint snapshots yet.</summary>
+    public const string SnapshotsUnsupported = "BlueprintSnapshotsUnsupported";
+
+    /// <summary>Largest page of get_blueprint_snapshot.</summary>
+    private const int MaxSnapshotPage = 1000;
+
+    /// <summary>List the snapshots of the tenant: the values blueprint updates overwrote, without the values.</summary>
+    [McpServerTool(Name = "list_blueprint_snapshots")]
+    [McpRisk(McpRiskLevel.Low)]
+    [Description(
+        "List the snapshots of the tenant, newest first: one per blueprint update or install that saved the values it " +
+        "overwrote, with id, blueprint, fromVersion, toVersion, mode, time, state (Pending: still running, or failed), " +
+        "entityCount and reversibility (null means NOT KNOWN, never yes). It returns no attribute values; " +
+        "get_blueprint_snapshot does. Snapshots exist only where the installation saves them (off by default), so an empty " +
+        "list does not mean that no update ran. ErrorCode BlueprintSnapshotsUnsupported: the asset service is too old. " +
+        "Requires the tenant role DataModelManagement. Read-only. Equivalent to octo-cli ListBlueprintSnapshots.")]
+    public static async Task<ListBlueprintSnapshotsResponse> ListBlueprintSnapshots(
+        McpServer server,
+        [Description("Only snapshots of this blueprint, name without version, e.g. MyBlueprint.")]
+        string? blueprintName = null,
+        [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null)
+    {
+        var ctx = await AssetClientContext.TryBuildAsync(server, tenantId);
+        if (ctx.Error != null)
+        {
+            return new ListBlueprintSnapshotsResponse { IsSuccess = false, ErrorMessage = ctx.Error };
+        }
+
+        try
+        {
+            var snapshots = await ctx.Client!.ListBlueprintSnapshotsAsync(ctx.TenantId!, blueprintName);
+            return new ListBlueprintSnapshotsResponse
+            {
+                IsSuccess = true,
+                TenantId = ctx.TenantId,
+                Snapshots = snapshots,
+                TotalCount = snapshots.Count,
+                Message = snapshots.Count == 0
+                    ? "No blueprint snapshot. The installation may not save overwritten values."
+                    : $"{snapshots.Count} snapshot(s)."
+            };
+        }
+        catch (Exception ex)
+        {
+            var (code, message) = SnapshotReadError(ex);
+            return new ListBlueprintSnapshotsResponse
+            {
+                IsSuccess = false, TenantId = ctx.TenantId, ErrorCode = code, ErrorMessage = message
+            };
+        }
+    }
+
+    /// <summary>Show one snapshot: per entity and attribute the value before the update and the value it wrote.</summary>
+    [McpServerTool(Name = "get_blueprint_snapshot")]
+    [McpRisk(McpRiskLevel.Medium)]
+    [Description(
+        "Show one blueprint snapshot: per entity and attribute the value before the update (before) and the value it wrote " +
+        "(written), plus the changed associations. The values can be confidential. before missing does not mean that there " +
+        "was no value: hadValue tells it, isWithheld means not shown (a Secret), isOmitted means not saved. isIncomplete true: " +
+        "the caller may not read every type in the snapshot, also on other pages. reversibility null means NOT KNOWN, never " +
+        "yes. Paged by entity: call again with skip=nextSkip while hasMore is true. ErrorCode BlueprintSnapshotsUnsupported: " +
+        "the asset service is too old. Requires the tenant role DataModelManagement. Read-only. Equivalent to octo-cli " +
+        "GetBlueprintSnapshot. An agent never runs it, whatever its mandate grants (ErrorCode ForbiddenForAgents).")]
+    public static async Task<BlueprintSnapshotResponse> GetBlueprintSnapshot(
+        McpServer server,
+        [Description("Id of the snapshot (list_blueprint_snapshots, or snapshotId of update_blueprint).")] string snapshotId,
+        [Description("Entities to skip (paging).")] int skip = 0,
+        [Description("Entities per page (default 100, max 1000).")] int take = 100,
+        [Description("Tenant to operate on. Falls back to URL route.")] string? tenantId = null)
+    {
+        if (!RouteSegment.IsSafe(snapshotId))
+        {
+            return new BlueprintSnapshotResponse
+            {
+                IsSuccess = false, ErrorCode = InvalidRouteSegment, ErrorMessage = RouteSegment.Refusal("snapshotId")
+            };
+        }
+
+        if (skip < 0 || take is < 1 or > MaxSnapshotPage)
+        {
+            return new BlueprintSnapshotResponse
+            {
+                IsSuccess = false,
+                ErrorMessage = $"skip must not be negative and take must be between 1 and {MaxSnapshotPage}."
+            };
+        }
+
+        var ctx = await AssetClientContext.TryBuildAsync(server, tenantId);
+        if (ctx.Error != null)
+        {
+            return new BlueprintSnapshotResponse { IsSuccess = false, ErrorMessage = ctx.Error };
+        }
+
+        try
+        {
+            var snapshot = await ctx.Client!.GetBlueprintSnapshotAsync(ctx.TenantId!, snapshotId, skip, take);
+            var next = skip + (long)snapshot.Entities.Count;
+            var hasMore = snapshot.Entities.Count > 0 && next < snapshot.EntityCount;
+            return new BlueprintSnapshotResponse
+            {
+                IsSuccess = true,
+                TenantId = ctx.TenantId,
+                Snapshot = snapshot,
+                HasMore = hasMore,
+                NextSkip = hasMore ? (int)next : null,
+                Message = $"{snapshot.BlueprintName} {snapshot.FromVersion} to {snapshot.ToVersion}: {snapshot.Entities.Count} of " +
+                          $"{snapshot.EntityCount} entity(ies)." + DescribeVerdict(snapshot.Reversibility) +
+                          (snapshot.IsIncomplete
+                              ? $" NOT SHOWN COMPLETELY: {snapshot.HiddenEntityCount} entity(ies) are hidden because the caller " +
+                                "may not read their type; associations can be hidden too."
+                              : "") +
+                          (hasMore ? $" More: skip={next}." : "")
+            };
+        }
+        catch (Exception ex)
+        {
+            var (code, message) = SnapshotReadError(ex);
+            return new BlueprintSnapshotResponse
+            {
+                IsSuccess = false, TenantId = ctx.TenantId, ErrorCode = code, ErrorMessage = message
+            };
+        }
+    }
+
+    private static (string? Code, string Message) SnapshotReadError(Exception exception)
+    {
+        if (exception is BlueprintSnapshotsUnsupportedException)
+        {
+            return (SnapshotsUnsupported, exception.Message);
+        }
+
+        var problem = ServiceProblemMessage.From(exception);
+        return (problem.Code, problem.Message);
     }
 
     /// <summary>

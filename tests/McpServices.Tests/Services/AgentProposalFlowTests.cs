@@ -256,6 +256,33 @@ public class AgentProposalFlowTests
         _executions.Should().Be(0);
     }
 
+    /// <summary>A before-value recorded as isSet only: an unchanged entity passes the confirm, a changed one is stale.</summary>
+    [Theory]
+    [InlineData(7ul, true, null)]
+    [InlineData(8ul, true, AgentProposals.ProposalStale)]
+    [InlineData(7ul, false, AgentProposals.ProposalStale)]
+    public async Task MaskedBeforeValue_ConfirmStillDetectsAChange(ulong versionAtConfirm, bool setAtConfirm,
+        string? expectedCode)
+    {
+        ProposalBeforeReader Masked(ulong version, bool isSet) => (rtId, ckTypeId, _, _) =>
+            Task.FromResult(new ProposalBeforeEntity(rtId, ckTypeId, true, version,
+                new Dictionary<string, JsonNode?> { ["name"] = new JsonObject { ["isSet"] = isSet } }));
+
+        var proposed = await Flow.ProposeAsync(RunToken(), "update_entity", McpRiskLevel.Medium, UpdateArgs(),
+            ProposeRequired, Masked(7, true), NoSecretParameters, NoSecretPaths, CancellationToken.None);
+        var id = JsonNode.Parse(Text(proposed))!["proposalId"]!.GetValue<string>();
+        var payload = _store.Records[id].Payload!;
+        payload.Changes[0].Before!.ToJsonString().Should().Be("{\"isSet\":true}");
+        payload.Affected.Should().ContainSingle().Which.DisplayName.Should().Be(EntityId, "a masked name is not shown");
+
+        var result = await Flow.ExecutePinnedAsync(ConfirmToken(AgentProposals.Binding(id, payload.PayloadHash)),
+            "update_entity", UpdateArgs(), MandateAllowsPropose, Masked(versionAtConfirm, setAtConfirm), ExecuteOk,
+            CancellationToken.None);
+
+        Code(result).Should().Be(expectedCode);
+        _executions.Should().Be(expectedCode == null ? 1 : 0);
+    }
+
     /// <summary>P8/A9: the entity changed since the proposal: ProposalStale, nothing runs.</summary>
     [Fact]
     public async Task P8_ChangedEntity_IsStale()

@@ -4,6 +4,13 @@
 
 ### Added
 
+- AB#11302: `preview_blueprint_update`, `update_blueprint` and `install_blueprint` say whether the change can be undone, with one
+  reason per cause (null: not known, never yes), name the attributes whose old value is lost and the snapshot with the
+  overwritten values. `allowWithoutSnapshot` runs also when these values cannot be saved. New tools
+  `list_blueprint_snapshots(blueprintName?)` (Low, in the agents' reading list) and
+  `get_blueprint_snapshot(snapshotId, skip?, take?)` (Medium, never for agents: `ForbiddenForAgents`): old and new value per
+  entity and attribute. Error codes `BLUEPRINT_UPDATE_RUNNING`, `BLUEPRINT_SNAPSHOT_TOO_LARGE`, `BLUEPRINT_SNAPSHOT_FAILED` and `BlueprintSnapshotsUnsupported`
+  (older asset repository).
 - AB#5373: `get_ck_index_states(modelName?, ckTypeId?, includeAll?, skip?, take?)` lists the indexes the CK types of the
   tenant declare that failed, are missing or have no known state, with the counts of the whole selection, as octo-cli
   `GetIndexStates` does. `allCollectionsRead` is false when the indexes of a collection could not be read. Error codes
@@ -69,6 +76,9 @@
 
 ### Fixed
 
+- AB#11302: the before-values of an agent's proposal record only what the generic read tools return; everything else, also inside
+  records, is `{ "isSet": true|false }`, or `{ "isSet": null }` when it is not known. A proposal stored by an older version can end as `ProposalStale` and is
+  then proposed again.
 - AB#11700: one set of YAML limits, checked before a document is loaded, with every YamlDotNet version: 99 nested
   mappings and sequences (was 256) and 200,000 nodes with aliases expanded, no recursive or forward alias. It applies to
   `validate_pipeline_definition`, to the agent mandate checks (`forbidImageValues`, `pipelineNodes`, `runtimeModel`; a

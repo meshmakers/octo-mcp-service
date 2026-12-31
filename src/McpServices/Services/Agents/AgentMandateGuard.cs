@@ -102,7 +102,7 @@ internal static class AgentMandateGuard
         "get_tenant_features", "get_tenants", "get_tool_details", "get_tool_risk_metadata", "get_tool_statistics",
         "get_type_schema", "get_users", "get_workload_resources", "get_workloads_by_chart", "knowledge_context", "knowledge_get",
         "knowledge_list_platform_updates", "knowledge_search", "list_agents", "list_available_tools",
-        "list_blueprint_installations", "list_blueprints", "list_ck_catalog_models", "list_ck_catalogs", "list_files",
+        "list_blueprint_installations", "list_blueprint_snapshots", "list_blueprints", "list_ck_catalog_models", "list_ck_catalogs", "list_files",
         "list_kendo_components", "list_recompute_jobs", "list_rollups_for_archive", "list_tenants",
         "preview_blueprint_uninstall", "preview_blueprint_update", "query_entities", "query_entities_aggregation", "query_entities_grouping",
         "query_entities_simple", "query_stream_data_aggregation", "query_stream_data_downsampling",
@@ -120,7 +120,8 @@ internal static class AgentMandateGuard
     public const string AgentScopeMissing = "AgentScopeMissing";
 
     /// <summary>
-    ///     AB#9729: the tool administers identity, agents, tenant backups, secrets or the LLM spend cap
+    ///     AB#9729: the tool administers identity, agents, tenant backups, secrets or the LLM spend cap, or returns the
+    ///     values a blueprint update overwrote
     ///     (<see cref="AgentForbiddenTools" />), which an agent never runs, whatever its mandate grants.
     /// </summary>
     public const string ForbiddenForAgents = "ForbiddenForAgents";
@@ -248,12 +249,13 @@ internal static class AgentMandateGuard
 
         // AB#9729: an agent never administers identity, agents, tenant backups, secrets or the LLM spend cap, so it can
         // never widen its own client, roles, scopes, mandate or budget, nor take over the exchange client - even when a
-        // (prefix) grant covers the tool.
+        // (prefix) grant covers the tool. Nor does it read the values a blueprint update overwrote.
         if (decision.AgentName != null && (decision.Allowed || decision.Code == ProposeRequired) &&
             AgentForbiddenTools.Contains(toolName))
         {
             return AgentMandateDecision.Refuse(ForbiddenForAgents,
-                $"Tool '{toolName}' administers identity, agents, tenant backups, secrets or the LLM spend cap; agent " +
+                $"Tool '{toolName}' administers identity, agents, tenant backups, secrets or the LLM spend cap, or returns " +
+                "values a blueprint update overwrote; agent " +
                 $"'{decision.AgentName}' never runs it, whatever " +
                 "its mandate grants. The call is refused.", decision.AgentName);
         }
