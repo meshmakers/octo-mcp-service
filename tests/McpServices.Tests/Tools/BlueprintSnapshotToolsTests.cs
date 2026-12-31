@@ -77,7 +77,11 @@ public class BlueprintSnapshotToolsTests : ToolTestBase
             message.Should().Contain("NOT KNOWN").And.NotContain("undone: yes");
         }
 
-        update.Message.Should().Contain("Whether the overwritten values were saved is not known");
+        foreach (var message in new[] { update.Message, install.Message })
+        {
+            message.Should().Contain("Whether the overwritten values were saved is not known");
+        }
+
         Wire(preview).GetProperty("preview").GetProperty("reversibility").ValueKind.Should().Be(JsonValueKind.Null);
         Wire(update).GetProperty("result").GetProperty("reversibility").ValueKind.Should().Be(JsonValueKind.Null);
         Wire(install).GetProperty("result").GetProperty("snapshots").ValueKind.Should().Be(JsonValueKind.Null);
@@ -140,6 +144,19 @@ public class BlueprintSnapshotToolsTests : ToolTestBase
         result.IsSuccess.Should().BeTrue();
         result.Message.Should().Contain($"'Shop': Can it be undone: yes. Overwritten values: snapshot {SnapshotId}.")
             .And.Contain("'Base': Can it be undone: NO (NoSnapshot). The overwritten values were not saved.");
+    }
+
+    /// <summary>An empty list is the answer of a first install and of an installation that saves nothing.</summary>
+    [Fact]
+    public async Task Install_WithoutASnapshot_SaysSo()
+    {
+        MockAssetClient.Setup(c => c.ApplyBlueprintAsync(DefaultTenantId, Target, true))
+            .ReturnsAsync(new BlueprintApplyResultDto { Success = true, Snapshots = [] });
+
+        var result = await BlueprintTools.InstallBlueprint(MockServer.Object, Target, force: true);
+
+        result.Message.Should().Contain("No snapshot: ").And.Contain("overwritten values are not saved here")
+            .And.NotContain("NOT KNOWN");
     }
 
     [Theory]

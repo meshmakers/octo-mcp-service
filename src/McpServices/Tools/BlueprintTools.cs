@@ -352,7 +352,9 @@ public sealed class BlueprintTools
     /// <summary>The snapshots of an install: null is not known, an empty list changed nothing or saves nothing.</summary>
     private static string DescribeSnapshots(IReadOnlyCollection<BlueprintSnapshotReferenceDto>? snapshots) =>
         snapshots == null
-            ? DescribeVerdict(null)
+            ? DescribeVerdict(null) + DescribeSnapshot(null, null)
+            : snapshots.Count == 0
+            ? " No snapshot: the install changed no installed blueprint, or overwritten values are not saved here."
             : string.Concat(snapshots.Select(s =>
                 $" Change of installed blueprint '{s.BlueprintName}':{DescribeVerdict(s.Reversibility)}" +
                 DescribeSnapshot(s.SnapshotId, s.Reversibility)));
@@ -425,7 +427,7 @@ public sealed class BlueprintTools
         "the caller may not read every type in the snapshot, also on other pages. reversibility null means NOT KNOWN, never " +
         "yes. Paged by entity: call again with skip=nextSkip while hasMore is true. ErrorCode BlueprintSnapshotsUnsupported: " +
         "the asset service is too old. Requires the tenant role DataModelManagement. Read-only. Equivalent to octo-cli " +
-        "GetBlueprintSnapshot.")]
+        "GetBlueprintSnapshot. An agent never runs it, whatever its mandate grants (ErrorCode ForbiddenForAgents).")]
     public static async Task<BlueprintSnapshotResponse> GetBlueprintSnapshot(
         McpServer server,
         [Description("Id of the snapshot (list_blueprint_snapshots, or snapshotId of update_blueprint).")] string snapshotId,

@@ -120,7 +120,8 @@ internal static class AgentMandateGuard
     public const string AgentScopeMissing = "AgentScopeMissing";
 
     /// <summary>
-    ///     AB#9729: the tool administers identity, agents, tenant backups, secrets or the LLM spend cap
+    ///     AB#9729: the tool administers identity, agents, tenant backups, secrets or the LLM spend cap, or returns the
+    ///     values a blueprint update overwrote
     ///     (<see cref="AgentForbiddenTools" />), which an agent never runs, whatever its mandate grants.
     /// </summary>
     public const string ForbiddenForAgents = "ForbiddenForAgents";
@@ -248,12 +249,13 @@ internal static class AgentMandateGuard
 
         // AB#9729: an agent never administers identity, agents, tenant backups, secrets or the LLM spend cap, so it can
         // never widen its own client, roles, scopes, mandate or budget, nor take over the exchange client - even when a
-        // (prefix) grant covers the tool.
+        // (prefix) grant covers the tool. Nor does it read the values a blueprint update overwrote.
         if (decision.AgentName != null && (decision.Allowed || decision.Code == ProposeRequired) &&
             AgentForbiddenTools.Contains(toolName))
         {
             return AgentMandateDecision.Refuse(ForbiddenForAgents,
-                $"Tool '{toolName}' administers identity, agents, tenant backups, secrets or the LLM spend cap; agent " +
+                $"Tool '{toolName}' administers identity, agents, tenant backups, secrets or the LLM spend cap, or returns " +
+                "values a blueprint update overwrote; agent " +
                 $"'{decision.AgentName}' never runs it, whatever " +
                 "its mandate grants. The call is refused.", decision.AgentName);
         }

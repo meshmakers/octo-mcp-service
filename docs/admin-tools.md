@@ -177,11 +177,14 @@ Tests: `BlueprintToolsTests` (refresh section), `DataModelManagementRequiredTest
   `snapshots` always, so the answer still carries the null. Keep that: a missing member reads like "no problem".
 - `allowWithoutSnapshot` (default false) sends `snapshot: AllowWithout`. An asset repository older than the snapshots ignores it: the
   operation runs and `Message` says that it is not known whether the values were saved.
+- `Message` of an update and an install names the backup state: the snapshot id, not saved, or not known. For an install with an
+  empty `snapshots` it is one sentence for both reasons (no installed blueprint changed, or nothing is saved here): the answer
+  does not tell them apart.
 - An operation stopped because of its snapshot fails with `ErrorCode` `BLUEPRINT_UPDATE_RUNNING`, `BLUEPRINT_SNAPSHOT_TOO_LARGE` or
   `BLUEPRINT_SNAPSHOT_FAILED`. The text is the detail of the service, which says whether something was changed; add no such claim.
-- `list_blueprint_snapshots` (Low, agents may call it) returns no values. `get_blueprint_snapshot` (Medium, not in the agents'
-  reading list) returns the overwritten values, paged by entity (`take` 100, at most 1000, larger refused); the asset repository
-  withholds what the caller may not read (`isWithheld`, `isIncomplete`). An asset repository without the endpoints:
+- `list_blueprint_snapshots` (Low, agents may call it) returns no values. `get_blueprint_snapshot` (Medium; an agent is
+  always refused with `ForbiddenForAgents`, whatever its mandate grants) returns the overwritten values, paged by entity
+  (`take` 100, at most 1000, larger refused); the asset repository withholds what the caller may not read (`isWithheld`, `isIncomplete`). An asset repository without the endpoints:
   `ErrorCode = BlueprintSnapshotsUnsupported`.
 
 Tests: `BlueprintSnapshotToolsTests`.

@@ -109,7 +109,7 @@ _High=2 · Low=7 · Medium=3_  ·  **Owner reviewed:** ☐
 | `preview_blueprint_update` | **L** | |
 | `update_blueprint` | **M** | |
 | `list_blueprint_snapshots` | **L** | metadata and verdict only, no attribute values; in the agents' reading list |
-| `get_blueprint_snapshot` | **M** | read-only, but returns overwritten attribute values; not in the agents' reading list; paged, take ≤ 1000 |
+| `get_blueprint_snapshot` | **M** | read-only, but returns overwritten attribute values; always refused for agents (`ForbiddenForAgents`); paged, take ≤ 1000 |
 | `list_blueprint_installations` | **L** | |
 | `preview_blueprint_uninstall` | **L** | AB#9034: dry run via the preview route only (deleted vs. kept entities); an old server gives ErrorCode BlueprintUninstallPreviewUnsupported, never an uninstall |
 | `uninstall_blueprint` | **H** | |
