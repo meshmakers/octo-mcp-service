@@ -940,18 +940,154 @@ public class RuntimeEntityAccessGuardTests : TestBase
         Json(before).Should().NotContain(content);
     }
 
+    /// <summary>A path is followed like the write follows it; one that cannot be followed is not known, never "not set".</summary>
     [Theory]
-    [InlineData("Profile.RecoveryCode")]
-    [InlineData("Logins[0].ProviderKey")]
-    public async Task ProposalBeforeReader_PathToAHiddenMember_ShowsNoValue(string path)
+    [InlineData("Profile.RecoveryCode", "{\"isSet\":true}")]
+    [InlineData("profile.recoveryCode", "{\"isSet\":true}")]
+    [InlineData("Logins[0].ProviderKey", "{\"isSet\":true}")]
+    [InlineData("Logins[0]", "{\"isSet\":true}")]
+    [InlineData("Logins[1].ProviderKey", "{\"isSet\":false}")]
+    [InlineData("UserTokens[0].Name", "{\"isSet\":true}")] // a readable member of a Hidden record
+    [InlineData("PASSWORDHASH", "{\"isSet\":true}")]
+    [InlineData("Profile.Unknown", "{\"isSet\":false}")]
+    [InlineData("Logins[*].ProviderKey", "{\"isSet\":null}")]
+    [InlineData("Logins[-1].ProviderKey", "{\"isSet\":null}")]
+    [InlineData("Logins[Provider=dummy-idp].ProviderKey", "{\"isSet\":null}")]
+    [InlineData("Logins[99999999999].ProviderKey", "{\"isSet\":null}")]
+    [InlineData("Logins.ProviderKey", "{\"isSet\":null}")]
+    [InlineData("Email.Part", "{\"isSet\":null}")]
+    [InlineData("System.Identity/PasswordHash", "{\"isSet\":null}")] // an attribute id, not a path
+    [InlineData("Profile.Nickname", "\"tester\"")]
+    [InlineData("Logins[0].Provider", "\"dummy-idp\"")]
+    public async Task ProposalBeforeReader_Path_ShowsAReadableValue_OrWhetherItIsSet(string path, string expected)
     {
         var user = GivenStoredUser();
         var reader = Meshmakers.Octo.Backend.McpServices.Services.Agents.ProposalBeforeValues.For(MockServer.Object);
 
         var before = await reader(user.RtId.ToString(), UserFullId, [path], null);
 
-        before.Values[path]!.AsObject().Select(p => p.Key).Should().Equal("isSet");
-        Json(before).Should().NotContain(DummyRecoveryCode).And.NotContain(DummyProviderKey);
+        Assert.Equal(expected, before.Values[path]?.ToJsonString());
+    }
+
+    private const string Canary = "dummy-canary-value";
+    private static readonly CkId<CkRecordId> EntryId = new("TestModule-1.0.0/Entry-1");
+    private static readonly CkId<CkRecordId> SpecialEntryId = new("TestModule-1.0.0/SpecialEntry-1");
+    private static readonly CkId<CkRecordId> PartId = new("TestModule-1.0.0/Part-1");
+
+    private static RtRecord Raw(CkId<CkRecordId>? id, params (string Name, object? Value)[] values)
+    {
+        var record = new RtRecord { CkRecordId = id?.ToRtCkId()! };
+        foreach (var (name, value) in values)
+        {
+            record.SetAttributeRawValue(name, value);
+        }
+
+        return record;
+    }
+
+    /// <summary>A stored record value and whether it may be shown: only the declared types with known, readable members.</summary>
+    public static TheoryData<string, bool> StoredRecords => new()
+    {
+        { "declared type", true }, { "nested declared types", true }, { "empty array", true }, { "unset member", true },
+        { "derived type", false }, { "derived type without extra members", false }, { "unknown type", false }, { "no type", false },
+        { "unknown member", false }, { "mixed types", false }, { "a null element", false }, { "a text element", false },
+        { "a text instead of the array", false }, { "nested unknown member", false }, { "nested derived type", false },
+        { "nested unknown type", false }, { "a record in a text member", false }, { "a list of records in a text member", false },
+        { "a dictionary in a text member", false }, { "a secret in a text member", false }
+    };
+
+    private static object StoredRecordValue(string value)
+    {
+        var plain = Raw(EntryId, ("Title", "Readable"));
+        RtRecord Entry(string name, object? member) => Raw(EntryId, ("Title", "Readable"), (name, member));
+        return value switch
+        {
+            "declared type" => new List<object> { plain, plain },
+            "nested declared types" => new List<object> { Entry("Part", Raw(PartId, ("Note", "n"), ("Sizes", new List<int> { 1, 2 }))) },
+            "empty array" => new List<object>(),
+            "unset member" => new List<object> { Entry("Part", null) },
+            "derived type" => new List<object> { Raw(SpecialEntryId, ("Title", "Readable"), ("Key", Canary)) },
+            "derived type without extra members" => new List<object> { Raw(SpecialEntryId, ("Title", Canary)) },
+            "unknown type" => new List<object> { Raw(new CkId<CkRecordId>("TestModule-1.0.0/Gone-1"), ("Title", Canary)) },
+            "no type" => new List<object> { Raw(null, ("Title", Canary)) },
+            "unknown member" => new List<object> { Entry("Retired", Canary) },
+            "mixed types" => new List<object> { plain, Raw(SpecialEntryId, ("Title", "Readable"), ("Key", Canary)) },
+            "a null element" => new List<object?> { plain, null },
+            "a text element" => new List<object> { plain, Canary },
+            "a text instead of the array" => Canary,
+            "nested unknown member" => new List<object> { Entry("Part", Raw(PartId, ("Retired", Canary))) },
+            "nested derived type" => new List<object> { Entry("Part", Raw(SpecialEntryId, ("Key", Canary))) },
+            "nested unknown type" => new List<object> { Entry("Part", Raw(new CkId<CkRecordId>("TestModule-1.0.0/Gone-1"), ("Note", Canary))) },
+            "a record in a text member" => new List<object> { Raw(EntryId, ("Title", Raw(SpecialEntryId, ("Key", Canary)))) },
+            "a list of records in a text member" =>
+                new List<object> { Raw(EntryId, ("Title", new List<object> { Raw(SpecialEntryId, ("Key", Canary)) })) },
+            "a dictionary in a text member" =>
+                new List<object> { Raw(EntryId, ("Title", new Dictionary<string, object> { ["Key"] = Canary })) },
+            "a secret in a text member" => new List<object> { Raw(EntryId, ("Title", RtSecretValue.LegacyPlaintext(Canary))) },
+            _ => throw new ArgumentOutOfRangeException(nameof(value), value, null)
+        };
+    }
+
+    private RtEntity GivenStoredBox(object entries)
+    {
+        _records.Add(CkGraphTestBuilder.BuildRecordWithAccess(EntryId,
+            ("Title", AttributeValueTypesDto.String, null, null), ("Part", AttributeValueTypesDto.Record, PartId, null)));
+        _records.Add(CkGraphTestBuilder.BuildRecordWithAccess(SpecialEntryId,
+            ("Title", AttributeValueTypesDto.String, null, null), ("Part", AttributeValueTypesDto.Record, PartId, null),
+            ("Key", AttributeValueTypesDto.String, null, CkAttributeAccessDto.Hidden)));
+        _records.Add(CkGraphTestBuilder.BuildRecordWithAccess(PartId,
+            ("Note", AttributeValueTypesDto.String, null, null), ("Sizes", AttributeValueTypesDto.IntegerArray, null, null)));
+        _types.Add(CkGraphTestBuilder.BuildTypeWithAccess("TestModule-1.0.0/Box-1", [], [], [],
+            ("Entries", AttributeValueTypesDto.RecordArray, EntryId, null)));
+        var stored = GivenStored("TestModule/Box");
+        stored.SetAttributeRawValue("Entries", entries);
+        return stored;
+    }
+
+    [Theory]
+    [MemberData(nameof(StoredRecords))]
+    public async Task ProposalBeforeReader_RecordValue_IsShownOnlyWhenEveryStoredPartIsKnownAndReadable(string value, bool isShown)
+    {
+        var stored = GivenStoredBox(StoredRecordValue(value));
+        var reader = Meshmakers.Octo.Backend.McpServices.Services.Agents.ProposalBeforeValues.For(MockServer.Object);
+
+        var before = await reader(stored.RtId.ToString(), "TestModule/Box", ["Entries"], null);
+
+        if (isShown)
+        {
+            before.Values["Entries"].Should().BeOfType<System.Text.Json.Nodes.JsonArray>();
+        }
+        else
+        {
+            Assert.Equal("{\"isSet\":true}", before.Values["Entries"]?.ToJsonString());
+        }
+
+        Json(before).Should().NotContain(Canary);
+    }
+
+    [Theory]
+    [InlineData(true, "{\"isSet\":null}")]
+    [InlineData(false, "{\"isSet\":true}")]
+    public async Task ProposalBeforeReader_RecordTypeThatDoesNotResolve_ShowsNoValue(bool throws, string expected)
+    {
+        var stored = GivenStoredBox(new List<object> { Raw(EntryId, ("Title", Canary)) });
+        var setup = MockCkCacheService
+            .Setup(c => c.TryGetCkRecord(It.IsAny<string>(), It.IsAny<CkId<CkRecordId>>(), out It.Ref<CkRecordGraph?>.IsAny));
+        if (throws)
+        {
+            setup.Throws(new InvalidOperationException("model not loaded"));
+        }
+        else
+        {
+            setup.Returns(false);
+        }
+
+        var reader = Meshmakers.Octo.Backend.McpServices.Services.Agents.ProposalBeforeValues.For(MockServer.Object);
+
+        var before = await reader(stored.RtId.ToString(), "TestModule/Box", ["Entries"], null);
+
+        Assert.Equal(expected, before.Values["Entries"]?.ToJsonString());
+        Json(before).Should().NotContain(Canary);
     }
 
     [Fact]

@@ -1,8 +1,6 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Meshmakers.Octo.Backend.McpServices.Tools;
 using Meshmakers.Octo.ConstructionKit.Contracts;
-using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
@@ -14,8 +12,8 @@ namespace Meshmakers.Octo.Backend.McpServices.Services.Agents;
 /// <summary>
 ///     The <see cref="ProposalBeforeReader" /> of a live request (AB#8480): reads the entity with the caller's own rights
 ///     (<see cref="RuntimeSecurityContextResolver" />, the same context the entity tools use), so a proposal never shows
-///     a value the run could not read. Secret attributes, and attributes the generic read tools do not return (Hidden or
-///     withheld, also inside a record), are recorded as <c>{ "isSet": … }</c> only, never their value.
+///     a value the run could not read. What the generic read tools do not return is recorded as
+///     <c>{ "isSet": … }</c> only (<see cref="ProposalBeforeValue" />).
 ///     Besides the changed attributes it records <c>name</c> (for the proposal card) and the entity's version.
 /// </summary>
 internal static class ProposalBeforeValues
@@ -61,15 +59,8 @@ internal static class ProposalBeforeValues
         }
 
         // The stored type decides what may be shown: the call may name a base type that does not have the attribute.
-        var storedTypeId = StoredTypeCheck.RuntimeName(entity.CkTypeId!);
-        var values = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
-        foreach (var attribute in attributes.Append("name").Distinct(StringComparer.Ordinal))
-        {
-            var raw = Read(entity, attribute);
-            values[attribute] = IsMasked(ckCache, repository.TenantId, storedTypeId, attribute, raw != null)
-                ? new JsonObject { ["isSet"] = raw != null }
-                : ToNode(raw);
-        }
+        var values = attributes.Append("name").Distinct(StringComparer.Ordinal).ToDictionary(attribute => attribute,
+            attribute => ProposalBeforeValue.Of(ckCache, repository.TenantId, entity, attribute), StringComparer.Ordinal);
 
         return new ProposalBeforeEntity(rtId, ckTypeId, true, entity.RtVersion, values);
     };
@@ -116,43 +107,4 @@ internal static class ProposalBeforeValues
             .Where(attribute => SecretAttributePaths.MayCarrySecret(ckCache, repository.TenantId, type.FullId, attribute))
             .ToList();
     };
-
-    /// <summary>
-    ///     Whether only <c>isSet</c> of <paramref name="attribute" /> is recorded: it can carry a secret, it reaches an
-    ///     attribute that is not readable outside a method (<see cref="CkTypeAttributeGraph.IsReadableOutsideMethod" />,
-    ///     also as a member of a record), or a value is stored under a name the type does not know (fail closed).
-    /// </summary>
-    private static bool IsMasked(ICkCacheService ckCache, string tenantId, string storedTypeId, string attribute,
-        bool hasValue) =>
-        SecretAttributePaths.MayCarrySecret(ckCache, tenantId, storedTypeId, attribute) ||
-        AttributeAccessGuard.FindHiddenUsage(ckCache, tenantId, storedTypeId, [(attribute, "a before-value")]) != null ||
-        (hasValue && !SecretAttributePaths.IsKnownPath(ckCache, tenantId, storedTypeId, attribute));
-
-    private static object? Read(RtEntity entity, string attribute)
-    {
-        var value = entity.GetAttributeValueOrDefault(attribute);
-        if (value == null && attribute.Length > 0)
-        {
-            value = entity.GetAttributeValueOrDefault(char.ToUpperInvariant(attribute[0]) + attribute[1..]);
-        }
-
-        return value;
-    }
-
-    private static JsonNode? ToNode(object? value)
-    {
-        if (value == null)
-        {
-            return null;
-        }
-
-        try
-        {
-            return JsonSerializer.SerializeToNode(value, AgentProposals.JsonOptions);
-        }
-        catch (Exception ex) when (ex is NotSupportedException or JsonException or InvalidOperationException)
-        {
-            return JsonValue.Create(value.ToString());
-        }
-    }
 }

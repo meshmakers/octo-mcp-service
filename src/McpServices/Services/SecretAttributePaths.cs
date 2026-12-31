@@ -48,10 +48,6 @@ internal static class SecretAttributePaths
         return HoldsSecret(ckCache, tenantId, attribute!, new HashSet<string>(StringComparer.Ordinal));
     }
 
-    /// <summary>Returns true when <paramref name="path" /> resolves to an attribute of the type (through records).</summary>
-    public static bool IsKnownPath(ICkCacheService ckCache, string tenantId, string ckTypeId, string path) =>
-        TryResolve(ckCache, tenantId, ckTypeId, path, out _, out _);
-
     private static bool HoldsSecret(ICkCacheService ckCache, string tenantId, CkTypeAttributeGraph attribute,
         HashSet<string> visited)
     {

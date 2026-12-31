@@ -234,7 +234,7 @@ is written on a system session (System.Ai 4.15.0 admits no other writer), linked
 |---|---|
 | `Tool`, `ChangeKind`, `TargetRef` | the tool, its kind of change (`create_` Create, `delete_` Delete, pipeline deploy, CK import, blueprint, else Update), `<ckTypeId>/<rtId>` of an entity call |
 | `After` | the payload JSON (`ProposalPayload`): tool, canonical arguments, tenant, `payloadHash`, title, description, affected entities, per-attribute changes (before/after), risk, run, user, agent client, `proposedAt`, `expiresAt` (24 h), and while or after it runs `executingBy`, `outcomeCode`, `outcomeSummary`, and for an executed `deploy_workload` `installedChartVersion` (step 9) |
-| `Before` | per affected entity its `RtVersion` and the values of the changed attributes and `name`, read with the run's own rights; Secret attributes only as `{ "isSet": … }` |
+| `Before` | per affected entity its `RtVersion` and the values of the changed attributes and `name`, read with the run's own rights; what the generic read tools do not return only as `{ "isSet": … }` (`runtime-entity-tools.md`) |
 | `Status` | Proposed → Executed or Refused; `DecidedBy` the confirming user |
 
 (System.Ai 4.15 names; the CK model's definition ids are `ActionRecord.Tool`, `.After`, `.Before`, `.Status`.)

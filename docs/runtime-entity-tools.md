@@ -87,11 +87,13 @@ a sibling id passed the pre-read and was answered by the engine's different "is 
 caller could tell that the id exists under another type (an existence oracle).
 
 The before-values of an agent's proposal (`ProposalBeforeValues`) apply the same check and skip archived entities, so a
-proposal for a sibling id shows nothing of it. Secret attributes and attributes the generic read tools do not return
-(`Hidden` or withheld, also inside a record) are recorded as `{ "isSet": true|false }`, never with their value; the stored
-type of the entity decides. The pinned entities of a constrained agent grant (`AgentArgumentConstraints`) and the
-agent's mandate (`AgentModel.GetMandateAsync`) must be live and stored as exactly the pinned type (`StoredTypeCheck.IsLiveAndExactly`): an archive date or the archive state each count as archived on
-their own. A model version on a stored type id (`Model-1.0.0/Type`) is ignored; the model name is read by the rule the
+proposal for a sibling id shows nothing of it. A value is recorded only when it is proven readable (`ProposalBeforeValue`, the
+one place that decides): every attribute on the path and every member of a record value, at any depth, is known to the CK model
+of the stored type, is no Secret and is not `Hidden` or withheld, and every stored record has exactly the declared record type.
+Everything else is recorded as `{ "isSet": true|false }`, or `{ "isSet": null }` (not known) when the path cannot be followed.
+The pinned entities of a constrained agent grant (`AgentArgumentConstraints`) and the agent's mandate
+(`AgentModel.GetMandateAsync`) must be live and stored as exactly the pinned type (`StoredTypeCheck.IsLiveAndExactly`): an
+archive date or the archive state each count as archived on their own. A model version on a stored type id (`Model-1.0.0/Type`) is ignored; the model name is read by the rule the
 engine parses a model id (`CkModelId`, the name ends at the first `-`), so no look-alike model name matches another.
 
 The agent and knowledge reads by id apply the same rule with `StoredTypeCheck.IsOfType` (model and type
