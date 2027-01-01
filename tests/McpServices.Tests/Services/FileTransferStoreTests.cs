@@ -1,4 +1,5 @@
 using FluentAssertions;
+using McpServices.Tests.Tools;
 using Meshmakers.Octo.Backend.McpServices.Services;
 using Xunit;
 
@@ -566,5 +567,19 @@ public class FileTransferStoreTests
         values.OfType<string>().Should().NotContain(v => v.Contains(key), "no clear key in the store");
         values.OfType<byte[]>().Should().ContainSingle()
             .Which.Should().Equal(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)));
+    }
+
+    [Theory]
+    [MemberData(nameof(SuppliedFileNameCases.All), MemberType = typeof(SuppliedFileNameCases))]
+    public void ReserveUpload_SuppliedFileName_IsReducedToBareNameInStoreDirectory(string fileName, string? expected)
+    {
+        var store = new FileTransferStore();
+
+        var (_, path) = store.ReserveUpload(O("sess-1"), fileName);
+
+        var name = expected ?? "upload.bin";
+        var baseDir = Path.Combine(Path.GetFullPath(Path.GetTempPath()), "octo-mcp-file-transfer");
+        Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(path))).Should().Be(baseDir);
+        Path.GetFileName(path).Should().EndWith("_" + name);
     }
 }

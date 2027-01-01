@@ -502,8 +502,8 @@ public sealed class CustomAppGenerationTools
         var introspectionClient = server.Services!.GetRequiredService<IRuntimeGraphqlIntrospectionClient>();
         var store = server.Services!.GetRequiredService<IFileTransferStore>();
 
-        var fileName = $"schema-{resolvedTenantId}.json";
-        var tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}_{fileName}");
+        var fileName = SafeFileName.Sanitize($"schema-{resolvedTenantId}.json", "schema.json");
+        var tempPath = SafeFileName.TempPathFor(fileName);
         RuntimeGraphqlIntrospectionResult outcome;
         try
         {

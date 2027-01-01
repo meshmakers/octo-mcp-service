@@ -232,4 +232,31 @@ public class TenantBackupToolsTests : ToolTestBase
             "", "", "");
         result.IsSuccess.Should().BeFalse();
     }
+
+    [Theory]
+    [MemberData(nameof(SuppliedFileNameCases.All), MemberType = typeof(SuppliedFileNameCases))]
+    public async Task DumpTenant_SuppliedFileName_IsReducedToBareNameInTempDirectory(string fileName, string? expected)
+    {
+        MockBotClient.Setup(c => c.StartDumpRepositoryAsync("t1"))
+            .ReturnsAsync(new JobResponseDto("dump-job-n"));
+        GivenJobSucceeds("dump-job-n");
+        string? writtenPath = null;
+        MockBotClient.Setup(c => c.DownloadDumpToFileAsync(
+                "t1", "dump-job-n", It.IsAny<string>(),
+                It.IsAny<Action<long>?>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, string _, string path, Action<long>? _, CancellationToken _) =>
+            {
+                writtenPath = path;
+                File.WriteAllText(path, "x");
+                return Task.CompletedTask;
+            });
+
+        var result = await TenantBackupTools.DumpTenant(MockServer.Object, "t1", fileName: fileName);
+
+        var name = expected ?? "t1-dump.tar.gz";
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.FileName.Should().Be(name);
+        FileTransferStore.GetDownload(result.TransferId!, CallerPrincipal)!.FileName.Should().Be(name);
+        SuppliedFileNameCases.AssertDirectlyInTempWithName(writtenPath, name);
+    }
 }

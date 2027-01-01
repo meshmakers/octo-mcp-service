@@ -490,4 +490,64 @@ public class CkModelFileToolsTests : ToolTestBase
         var result = await CkModelFileTools.ExportRuntimeModelByDeepGraph(MockServer.Object, [], "");
         result.IsSuccess.Should().BeFalse();
     }
+
+    [Theory]
+    [MemberData(nameof(SuppliedFileNameCases.All), MemberType = typeof(SuppliedFileNameCases))]
+    public async Task ExportRuntimeModelByQuery_SuppliedFileName_IsReducedToBareNameInTempDirectory(string fileName,
+        string? expected)
+    {
+        MockAssetClient.Setup(c => c.ExportRtModelByQueryAsync(DefaultTenantId,
+                It.Is<OctoObjectId>(o => o.ToString() == QueryId)))
+            .ReturnsAsync("job-export-n");
+        GivenJobSucceeds("job-export-n");
+        string? writtenPath = null;
+        MockBotClient.Setup(c => c.DownloadDumpToFileAsync(
+                DefaultTenantId, "job-export-n", It.IsAny<string>(),
+                It.IsAny<Action<long>?>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, string _, string path, Action<long>? _, CancellationToken _) =>
+            {
+                writtenPath = path;
+                File.WriteAllText(path, "x");
+                return Task.CompletedTask;
+            });
+
+        var result = await CkModelFileTools.ExportRuntimeModelByQuery(MockServer.Object, QueryId, fileName: fileName);
+
+        var name = expected ?? "export.zip";
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.FileName.Should().Be(name);
+        FileTransferStore.GetDownload(result.TransferId!, CallerPrincipal)!.FileName.Should().Be(name);
+        SuppliedFileNameCases.AssertDirectlyInTempWithName(writtenPath, name);
+    }
+
+    [Theory]
+    [MemberData(nameof(SuppliedFileNameCases.All), MemberType = typeof(SuppliedFileNameCases))]
+    public async Task ExportRuntimeModelByDeepGraph_SuppliedFileName_IsReducedToBareNameInTempDirectory(
+        string fileName, string? expected)
+    {
+        MockAssetClient.Setup(c => c.ExportRtModelByDeepGraphAsync(
+                It.IsAny<string>(),
+                It.IsAny<IEnumerable<OctoObjectId>>(),
+                It.IsAny<RtCkId<CkTypeId>>()))
+            .ReturnsAsync("job-export-g");
+        GivenJobSucceeds("job-export-g");
+        string? writtenPath = null;
+        MockBotClient.Setup(c => c.DownloadDumpToFileAsync(
+                DefaultTenantId, "job-export-g", It.IsAny<string>(),
+                It.IsAny<Action<long>?>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, string _, string path, Action<long>? _, CancellationToken _) =>
+            {
+                writtenPath = path;
+                File.WriteAllText(path, "x");
+                return Task.CompletedTask;
+            });
+
+        var result = await CkModelFileTools.ExportRuntimeModelByDeepGraph(MockServer.Object,
+            [OriginRtId], "MyNs-1/MyType-1", fileName: fileName);
+
+        var name = expected ?? "export.zip";
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.FileName.Should().Be(name);
+        SuppliedFileNameCases.AssertDirectlyInTempWithName(writtenPath, name);
+    }
 }

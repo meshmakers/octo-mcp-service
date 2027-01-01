@@ -101,12 +101,10 @@ public sealed class TenantBackupTools
                 jobId = startResponse.JobId;
             }
 
-            var effectiveFileName = string.IsNullOrWhiteSpace(fileName)
-                ? $"{targetTenantId}-dump.tar.gz"
-                : fileName!;
+            var effectiveFileName = SafeFileName.Sanitize(fileName, $"{targetTenantId}-dump.tar.gz");
 
             var store = server.Services!.GetRequiredService<IFileTransferStore>();
-            var tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}_{effectiveFileName}");
+            var tempPath = SafeFileName.TempPathFor(effectiveFileName);
 
             await bot.Client!.DownloadDumpToFileAsync(targetTenantId, jobId, tempPath);
             var handout = FileTransferHandout.RegisterDownload(server, store, tempPath, effectiveFileName);

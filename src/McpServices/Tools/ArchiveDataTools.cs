@@ -111,10 +111,10 @@ public sealed class ArchiveDataTools
                 jobId = startResponse.JobId;
             }
 
-            var effectiveFileName = string.IsNullOrWhiteSpace(fileName) ? "archive-export.zip" : fileName;
+            var effectiveFileName = SafeFileName.Sanitize(fileName, "archive-export.zip");
 
             var store = server.Services!.GetRequiredService<IFileTransferStore>();
-            var tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}_{effectiveFileName}");
+            var tempPath = SafeFileName.TempPathFor(effectiveFileName);
 
             await bot.Client!.DownloadDumpToFileAsync(bot.TenantId!, jobId, tempPath);
             var handout = FileTransferHandout.RegisterDownload(server, store, tempPath, effectiveFileName);

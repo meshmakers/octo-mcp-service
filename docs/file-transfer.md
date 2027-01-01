@@ -1,6 +1,6 @@
 ---
 description: File transfer channel with session binding, platform file tools, CK and runtime model import formats, validate_ck_model, service-managed models.
-applies_to: **/Routing/**, **/Services/*FileTransferStore.cs, **/Services/{EndTrackingStream,DeliveryTrackingResponseStream,FileTransferHandout,CkDraftInlinePackager}.cs, **/Tools/{FileTransfer,PlatformFile,CkModel*}Tools.cs
+applies_to: **/Routing/**, **/Services/*FileTransferStore.cs, **/Services/{EndTrackingStream,DeliveryTrackingResponseStream,FileTransferHandout,CkDraftInlinePackager,SafeFileName}.cs, **/Tools/{FileTransfer,PlatformFile,CkModel*}Tools.cs
 ---
 
 # File transfer and model import
@@ -142,6 +142,14 @@ ever appears in a URL, log record, span attribute or error body.
   keeps the entry so the owner can resume with a range request; the entry is then deleted when the resume reaches
   the end, or by the TTL sweeper at the latest. Parallel chunked downloads: the chunk that reaches the end deletes
   the file for the others — download sequentially.
+- **Server-side file names.** A file name a caller or a backend answer supplies (`fileName` of the export and dump
+  tools, the name of a platform file download, the name of `prepare_file_upload`) is only a hint. `Services/SafeFileName`
+  reduces it to a bare name before any path is built: the part after the last `/` or `\` (on every platform), invalid
+  characters (also `:` and control characters) replaced by `_`, surrounding white space and trailing dots removed; an
+  empty name, white space or only dots becomes the tool's default name. The `FileName` of the result and of the
+  download is that reduced name. `SafeFileName.TempPathFor` builds the temporary path and refuses one that does not
+  lie directly in `Path.GetTempPath()`. Every tool that creates a temporary file from a supplied name uses both.
+  Tests: `Services/SafeFileNameTests` and one theory per tool over the shared cases of `Tools/SuppliedFileNameCases`.
 - **Expiry.** Reservations and downloads live 30 minutes from creation; an expired id answers 404.
 - **Known limitation:** no per-caller disk quota or limit of concurrent reservations; with the token required this is
   no longer open to anonymous callers.

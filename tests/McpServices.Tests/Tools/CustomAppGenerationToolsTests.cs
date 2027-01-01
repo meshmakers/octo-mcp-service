@@ -600,6 +600,7 @@ public class CustomAppGenerationToolsTests : ToolTestBase
         var download = FileTransferStore.GetDownload(result.TransferId!, CallerPrincipal);
         download.Should().NotBeNull();
         download!.FileName.Should().Be("schema-test-tenant.json");
+        SuppliedFileNameCases.AssertDirectlyInTempWithName(download.FilePath, "schema-test-tenant.json");
         File.Exists(download.FilePath).Should().BeTrue();
         File.ReadAllText(download.FilePath).Should().Be(payload);
 
