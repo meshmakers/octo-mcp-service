@@ -76,9 +76,9 @@ internal sealed class FileTransferStore : IFileTransferStore
         FileTransferOwner owner, string fileName, TimeSpan? ttl = null)
     {
         var id = Guid.NewGuid().ToString("N");
-        // Strip path separators from the suggested file name; keep just the extension as a hint. The disk name
+        // Reduce the suggested file name to a bare safe name (SafeFileName); keep it only as a hint. The disk name
         // carries no transfer id: it is a fresh random value.
-        var safeName = string.IsNullOrWhiteSpace(fileName) ? "upload.bin" : Path.GetFileName(fileName);
+        var safeName = SafeFileName.Sanitize(fileName, "upload.bin");
         var target = Path.Combine(_baseDir, Guid.NewGuid().ToString("N") + "_" + safeName);
         _pending[id] = new PendingUpload(owner.SessionLabel, owner.Principal, target, safeName,
             DateTime.UtcNow.Add(ttl ?? DefaultTtl), Claimed: false);

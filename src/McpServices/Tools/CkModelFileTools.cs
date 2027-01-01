@@ -683,7 +683,8 @@ public sealed class CkModelFileTools
     {
         var store = server.Services!.GetRequiredService<IFileTransferStore>();
 
-        var tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}_{fileName}");
+        fileName = SafeFileName.Sanitize(fileName, "export.zip");
+        var tempPath = SafeFileName.TempPathFor(fileName);
         await bot.DownloadDumpToFileAsync(tenantId, jobId, tempPath);
         var handout = FileTransferHandout.RegisterDownload(server, store, tempPath, fileName);
         if (handout == null)

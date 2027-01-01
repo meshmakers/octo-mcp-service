@@ -189,8 +189,8 @@ public sealed class PlatformFileTools
                 ? await files.DownloadByIdAsync(rtId!)
                 : await files.DownloadAsync(root!, NormalizePath(path)!);
 
-            var fileName = SafeFileName(download.FileName ?? (byPath ? Path.GetFileName(NormalizePath(path)!) : rtId!));
-            tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}_{fileName}");
+            var fileName = SafeFileName.Sanitize(download.FileName, byPath ? NormalizePath(path) : rtId);
+            tempPath = SafeFileName.TempPathFor(fileName);
             await using (var target = File.Create(tempPath))
             {
                 await download.Content.CopyToAsync(target);
@@ -367,17 +367,6 @@ public sealed class PlatformFileTools
     }
 
     private static string? CodeOf(Exception ex) => (ex as FilesApiException)?.Code;
-
-    private static string SafeFileName(string name)
-    {
-        var clean = Path.GetFileName(name);
-        foreach (var c in Path.GetInvalidFileNameChars())
-        {
-            clean = clean.Replace(c, '_');
-        }
-
-        return string.IsNullOrWhiteSpace(clean) ? "download.bin" : clean;
-    }
 
     private static bool TryParseConflict(string? value, out FileConflictMode mode)
     {

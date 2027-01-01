@@ -216,4 +216,32 @@ public class ArchiveDataToolsTests : ToolTestBase
         result.IsSuccess.Should().BeFalse();
         result.ErrorMessage.Should().Contain("archive is not Disabled");
     }
+
+    [Theory]
+    [MemberData(nameof(SuppliedFileNameCases.All), MemberType = typeof(SuppliedFileNameCases))]
+    public async Task ExportArchiveData_SuppliedFileName_IsReducedToBareNameInTempDirectory(string fileName,
+        string? expected)
+    {
+        MockBotClient.Setup(c => c.StartExportArchiveDataAsync("test-tenant", "arch-1", null, null))
+            .ReturnsAsync(new JobResponseDto("exp-job-n"));
+        GivenJobSucceeds("exp-job-n");
+        string? writtenPath = null;
+        MockBotClient.Setup(c => c.DownloadDumpToFileAsync(
+                "test-tenant", "exp-job-n", It.IsAny<string>(),
+                It.IsAny<Action<long>?>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, string _, string path, Action<long>? _, CancellationToken _) =>
+            {
+                writtenPath = path;
+                File.WriteAllText(path, "x");
+                return Task.CompletedTask;
+            });
+
+        var result = await ArchiveDataTools.ExportArchiveData(MockServer.Object, "arch-1", fileName: fileName);
+
+        var name = expected ?? "archive-export.zip";
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.FileName.Should().Be(name);
+        FileTransferStore.GetDownload(result.TransferId!, CallerPrincipal)!.FileName.Should().Be(name);
+        SuppliedFileNameCases.AssertDirectlyInTempWithName(writtenPath, name);
+    }
 }

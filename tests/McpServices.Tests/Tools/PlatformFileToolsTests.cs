@@ -203,6 +203,23 @@ public class PlatformFileToolsTests : ToolTestBase
     }
 
     [Theory]
+    [MemberData(nameof(SuppliedFileNameCases.All), MemberType = typeof(SuppliedFileNameCases))]
+    public async Task DownloadFile_ServerSentFileName_IsReducedToBareNameInTempDirectory(string fileName,
+        string? expected)
+    {
+        _files.Setup(f => f.DownloadByIdAsync(FileRtId, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FileDownload(new MemoryStream([1, 2, 3]), fileName, null, 3));
+
+        var result = await PlatformFileTools.DownloadFile(MockServer.Object, rtId: FileRtId);
+
+        var name = expected ?? FileRtId;
+        result.IsSuccess.Should().BeTrue(result.ErrorMessage ?? "");
+        result.FileName.Should().Be(name);
+        var stored = FileTransferStore.GetDownload(result.TransferId!, CallerPrincipal);
+        SuppliedFileNameCases.AssertDirectlyInTempWithName(stored!.FilePath, name);
+    }
+
+    [Theory]
     [InlineData(null, null, null)]
     [InlineData("Files", null, null)]
     [InlineData("Files", "a.txt", FileRtId)]
